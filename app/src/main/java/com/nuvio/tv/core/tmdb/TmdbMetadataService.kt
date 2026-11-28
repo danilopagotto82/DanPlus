@@ -755,7 +755,7 @@ class TmdbMetadataService(
 
     /** Separate selection from generic art, which may contain an English or untagged logo. */
     internal suspend fun fetchFocusDockLogo(
-        tmdbId: String, type: ContentType, original: String?, language: String
+        tmdbId: String, type: ContentType, original: String?, language: String = "pt-BR"
     ): String? =
         withContext(ioDispatcher) {
             val id = tmdbId.toIntOrNull() ?: return@withContext null
