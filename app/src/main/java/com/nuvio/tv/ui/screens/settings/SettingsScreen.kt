@@ -1168,7 +1168,7 @@ private fun SettingsDetailPane(
                 null
             }
         )
-        SettingsCategory.SCOUT -> ScoutSettingsContent(
+        SettingsCategory.SCOUT -> if (com.nuvio.tv.domain.model.ScoutFeature.available) ScoutSettingsContent(
             initialFocusRequester = if (allowDetailAutofocus) {
                 contentFocusRequesters[SettingsCategory.SCOUT]
             } else {

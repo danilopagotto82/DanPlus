@@ -76,11 +76,8 @@ class TmdbMetadataService(
     private val entityRailCache = ConcurrentHashMap<String, List<MetaPreview>>()
     private val entityBrowseCache = ConcurrentHashMap<String, TmdbEntityBrowseData>()
 
-    internal fun cachedBrowseCredits(tmdbId: String, type: ContentType): TmdbEnrichment? {
-        val prefix = "$tmdbId:${type.name}:"
-        return enrichmentCache["${prefix}pt-BR"]
-            ?: enrichmentCache.entries.firstOrNull { it.key.startsWith(prefix) }?.value
-    }
+    internal fun cachedBrowseAgeRating(tmdbId: String, type: ContentType, language: String): String? =
+        enrichmentCache["$tmdbId:${type.name}:${normalizeTmdbLanguage(language)}"]?.ageRating
 
     /** The original title from an enrichment that is already in memory; TMDB is not asked. */
     fun cachedOriginalTitle(tmdbId: String, contentType: ContentType): String? {
@@ -734,7 +731,8 @@ class TmdbMetadataService(
                     rating = details.voteAverage?.toFloat(),
                     status = details.status,
                     episodeCount = details.episodeCount,
-                    seasonCount = details.seasonCount ?: details.seasons?.count { (it.seasonNumber ?: 0) > 0 }
+                    seasonCount = details.seasonCount ?: details.seasons?.count { (it.seasonNumber ?: 0) > 0 },
+                    title = (if (tmdbType == "tv") details.name else details.title)?.takeIf(String::isNotBlank)
                 )
                 currentCoroutineContext().ensureActive()
                 posterArtCache[cacheKey] = art
@@ -756,12 +754,15 @@ class TmdbMetadataService(
         }
 
     /** Separate selection from generic art, which may contain an English or untagged logo. */
-    internal suspend fun fetchFocusDockLogo(tmdbId: String, type: ContentType, original: String?): String? =
+    internal suspend fun fetchFocusDockLogo(
+        tmdbId: String, type: ContentType, original: String?, language: String
+    ): String? =
         withContext(ioDispatcher) {
             val id = tmdbId.toIntOrNull() ?: return@withContext null
             val tv = type == ContentType.SERIES || type == ContentType.TV
+            val preferred = normalizeTmdbLanguage(language)
             val originalTag = focusLogoTag(original)
-            val key = "$tmdbId:$tv:pt-BR:$originalTag"
+            val key = "$tmdbId:$tv:$preferred:$originalTag"
             val pending = CompletableDeferred<String?>()
             while (true) {
                 val now = System.nanoTime() / 1_000_000L
@@ -775,13 +776,13 @@ class TmdbMetadataService(
                     focusDockLogoInFlight.remove(key, existing)
                 }
             }
-            val variants = listOfNotNull("pt-BR", "pt", originalTag, originalTag?.substringBefore('-'))
+            val variants = listOfNotNull(preferred, preferred.substringBefore('-'), originalTag, originalTag?.substringBefore('-'))
                 .distinct().joinToString(",")
             try {
                 val response = if (tv) tmdbApi.getTvImages(id, TMDB_API_KEY, variants)
                 else tmdbApi.getMovieImages(id, TMDB_API_KEY, variants)
                 val logos = response.body()?.takeIf { response.isSuccessful }?.logos.orEmpty()
-                val url = buildImageUrl(focusDockLogoPath(logos, originalTag), "original")
+                val url = buildImageUrl(focusDockLogoPath(logos, originalTag, preferred), "original")
                 currentCoroutineContext().ensureActive()
                 if (url != null) {
                     if (focusDockLogos.size >= 96) focusDockLogos.keys.firstOrNull()?.let(focusDockLogos::remove)
@@ -1946,7 +1947,8 @@ data class TmdbPosterArt(
     val rating: Float? = null,
     val status: String? = null,
     val episodeCount: Int? = null,
-    val seasonCount: Int? = null
+    val seasonCount: Int? = null,
+    val title: String? = null
 )
 
 internal fun focusLogoTag(value: String?): String? =
@@ -1958,7 +1960,7 @@ internal fun isTalkShowGuestCredit(genres: List<Int>, character: String?): Boole
     return character?.trim()?.lowercase(Locale.ROOT) in setOf("self", "himself", "herself", "self - guest", "guest")
 }
 
-internal fun focusDockLogoPath(logos: List<TmdbImage>, original: String?): String? {
+internal fun focusDockLogoPath(logos: List<TmdbImage>, original: String?, language: String = "pt-BR"): String? {
     val tagged = logos.mapNotNull { image ->
         val path = image.filePath?.takeIf(String::isNotBlank) ?: return@mapNotNull null
         val language = focusLogoTag(image.iso6391) ?: return@mapNotNull null
@@ -1966,8 +1968,13 @@ internal fun focusDockLogoPath(logos: List<TmdbImage>, original: String?): Strin
         val tag = if ('-' in language || region.isNullOrEmpty()) language else "$language-$region"
         tag to path
     }
-    val brazilian = tagged.firstOrNull { it.first == "pt-br" }?.second
-    if (brazilian != null) return brazilian
+    val preferred = focusLogoTag(language)
+    if (preferred != null) {
+        val localized = tagged.firstOrNull { it.first == preferred }
+            ?: tagged.firstOrNull { preferred != "pt-br" && it.first == preferred.substringBefore('-') }
+            ?: tagged.firstOrNull { '-' !in preferred && it.first.substringBefore('-') == preferred }
+        if (localized != null) return localized.second
+    }
     val official = focusLogoTag(original) ?: return null
     return tagged.firstOrNull { it.first == official }?.second
         ?: tagged.firstOrNull { '-' !in official && it.first.substringBefore('-') == official }?.second

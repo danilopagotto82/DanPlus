@@ -4,13 +4,13 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.geometry.Offset
 import com.nuvio.tv.ui.components.DeviceSystemClock
 import com.nuvio.tv.ui.navigation.Screen
 import com.nuvio.tv.ui.v2.appearance.LocalV2Appearance
 import com.nuvio.tv.ui.v2.components.V2Wordmark
-import com.nuvio.tv.ui.v2.components.nuvioV2Focus
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
@@ -172,6 +172,13 @@ fun V2TopNavigation(
             }
         }
         if (visible) {
+            Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(84.dp).background(
+                Brush.verticalGradient(
+                    0f to Color.Black.copy(alpha = .68f),
+                    .56f to Color.Black.copy(alpha = .60f),
+                    1f to Color.Transparent
+                )
+            ))
             val transparency = LocalV2Appearance.current?.glassTransparencyPercent ?: 60
             val centerAlpha = signatureGlassAlpha(transparency)
             val capsule = RoundedCornerShape(50)
@@ -253,7 +260,8 @@ fun V2TopNavigation(
                                     if (settingsFocus != null) {
                                         if (rtl) right = settingsFocus else left = settingsFocus
                                     }
-                                }.onFocusChanged { focused = it.isFocused }.nuvioV2Focus(focused, capsule),
+                                }.onFocusChanged { focused = it.isFocused }
+                                    .border(1.dp, Color.White.copy(alpha = if (focused) .55f else 0f), capsule),
                                 shape = ButtonDefaults.shape(capsule),
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                 scale = ButtonDefaults.scale(focusedScale = 1f),

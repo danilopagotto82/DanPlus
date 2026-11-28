@@ -1218,9 +1218,9 @@ open class MainActivity : ComponentActivity() {
                     val calendarInMenu by calendarInMenuFlow.collectAsState(
                         initial = com.nuvio.tv.ui.screens.calendar.calendarMenuVisible(calendarSettingsDataStore.settings.value)
                     )
-                    val scoutInMenu by key(activeProfileId) {
+                    val scoutInMenu = if (com.nuvio.tv.domain.model.ScoutFeature.available) key(activeProfileId) {
                         remember(activeProfileId) { scoutStore.observeShowInMenu(activeProfileId) }.collectAsState(initial = true)
-                    }
+                    }.value else false
                     val rootRoutes = remember(discoverLocation, calendarInMenu, scoutInMenu) {
                         appRootRoutes(
                             discoverInSidebar = discoverLocation == DiscoverLocation.IN_SIDEBAR,

@@ -319,7 +319,8 @@ internal fun DiscoverSection(
                 val focusedItem = visibleResults.getOrNull(focusedItemIndex) ?: visibleResults.firstOrNull()
                 val artwork = focusedItem?.let {
                     rememberBrowseArtwork(
-                        it.id, it.apiType, it.background ?: it.landscapePoster, it.imdbId, withLogo = showFocusDock
+                        it.id, it.apiType, it.background ?: it.landscapePoster, it.imdbId, withLogo = showFocusDock,
+                        sourceDescription = it.description.takeIf { showFocusDock }
                     )
                 }
                 LaunchedEffect(focusedItem?.id, focusedItem?.apiType, artwork?.backdrop) {

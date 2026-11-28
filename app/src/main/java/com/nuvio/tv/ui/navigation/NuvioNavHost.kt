@@ -306,8 +306,7 @@ private fun PlaybackNavHost(
                     val scoutTile = collectionId == com.nuvio.tv.core.scout.ScoutCatalogProvider.TILES_COLLECTION_ID
                     val surprise = if (scoutTile && folderId == com.nuvio.tv.core.scout.ScoutCatalogProvider.FOLDER_SURPRISE) scoutNav?.surprisePick() else null
                     when {
-                        !scoutEnabled && (scoutTile ||
-                            collectionId == com.nuvio.tv.core.scout.ScoutMixCatalogProvider.COLLECTION_ID) -> Unit
+                        !scoutEnabled && isScoutCollection(collectionId) -> Unit
                         collectionId == com.nuvio.tv.core.scout.ScoutMixCatalogProvider.COLLECTION_ID &&
                             folderId == com.nuvio.tv.core.scout.ScoutMixCatalogProvider.FOLDER_MORE ->
                             navController.navigate(Screen.ScoutMixes.route)
@@ -1346,7 +1345,9 @@ private fun PlaybackNavHost(
                 androidx.hilt.navigation.compose.hiltViewModel(backStackEntry)
             SearchScreen(
                 viewModel = searchViewModel,
-                onAskScout = { question -> navController.navigate(Screen.ScoutAskQuestion.createRoute(question)) },
+                onAskScout = { question ->
+                    if (scoutEnabled) navController.navigate(Screen.ScoutAskQuestion.createRoute(question))
+                },
                 onNavigateToDetail = { itemId, itemType, addonBaseUrl ->
                     val heroBackdrop = HeroBackdropState.consumeAndClear()
                     navController.navigate(
@@ -1624,7 +1625,11 @@ private fun PlaybackNavHost(
                 navArgument("collectionId") { type = NavType.StringType },
                 navArgument("folderId") { type = NavType.StringType }
             )
-        ) {
+        ) { backStackEntry ->
+            if (!scoutEnabled && isScoutCollection(backStackEntry.arguments?.getString("collectionId"))) {
+                DisabledScoutDestination(navController)
+                return@composable
+            }
             com.nuvio.tv.ui.screens.collection.FolderDetailScreen(
                 onNavigateToDetail = { itemId, itemType, addonBaseUrl ->
                     val heroBackdrop = HeroBackdropState.consumeAndClear()
@@ -1690,6 +1695,12 @@ private fun PlaybackNavHost(
         ) { backStackEntry ->
             val catalogId = backStackEntry.arguments?.getString("catalogId") ?: ""
             val addonId = backStackEntry.arguments?.getString("addonId") ?: ""
+            if (!scoutEnabled && (addonId == com.nuvio.tv.core.scout.ScoutCatalogProvider.ADDON_ID ||
+                    addonId == com.nuvio.tv.core.scout.ask.AskCatalogProvider.ADDON_ID)
+            ) {
+                DisabledScoutDestination(navController)
+                return@composable
+            }
             val type = backStackEntry.arguments?.getString("type") ?: ""
             val fromSearch = backStackEntry.arguments?.getBoolean("fromSearch") ?: false
             if (ServerCatalog.isServerAddonId(addonId) && !fromSearch) {
@@ -1792,6 +1803,10 @@ private fun ScoutPageRoute(navController: androidx.navigation.NavHostController,
         onMixOwn = { recipe -> navController.navigate(Screen.ScoutMixOwn.createRoute(recipe)) }
     )
 }
+
+private fun isScoutCollection(collectionId: String?): Boolean =
+    collectionId == com.nuvio.tv.core.scout.ScoutCatalogProvider.TILES_COLLECTION_ID ||
+        collectionId == com.nuvio.tv.core.scout.ScoutMixCatalogProvider.COLLECTION_ID
 
 @Composable
 private fun DisabledScoutDestination(navController: NavHostController) {

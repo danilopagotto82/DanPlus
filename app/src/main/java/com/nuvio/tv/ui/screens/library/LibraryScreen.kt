@@ -678,7 +678,8 @@ fun LibraryScreen(
                     item = preview,
                     artwork = rememberBrowseArtwork(
                         preview.id, preview.apiType, preview.background ?: preview.landscapePoster,
-                        preview.imdbId, withLogo = true, tmdbId = item.tmdbId, traktId = item.traktId
+                        preview.imdbId, withLogo = true, tmdbId = item.tmdbId, traktId = item.traktId,
+                        sourceDescription = preview.description
                     ),
                     modifier = Modifier.padding(horizontal = NuvioTheme.spacing.xxxl)
                 )

@@ -55,7 +55,9 @@ internal fun MediaMetadataChips(
     lastAirYear: String? = null,
     maxLines: Int = 2,
     onArtwork: Boolean = false,
-    includeGenres: Boolean = false
+    includeGenres: Boolean = false,
+    showSeriesStatus: Boolean = true,
+    formatGenreLabels: Boolean = true
 ) {
     val series = item.type == ContentType.SERIES || item.type == ContentType.TV
     val status = item.status?.takeIf { series }?.let(::mediaSeriesStatus)
@@ -87,7 +89,11 @@ internal fun MediaMetadataChips(
         null -> null
     }
     val certification = item.ageRating?.trim()?.takeIf(String::isNotEmpty)
-    val labels = listOfNotNull(year, duration, rating, certification, episodes, seasons, state)
+    val labels = if (includeGenres) {
+        listOfNotNull(year, duration, certification, rating, seasons, episodes, state.takeIf { showSeriesStatus })
+    } else {
+        listOfNotNull(year, duration, rating, certification, episodes, seasons, state.takeIf { showSeriesStatus })
+    }
     if (labels.isEmpty() && (!includeGenres || item.genres.none(String::isNotBlank))) return
     val foreground = if (onArtwork) Color.White else NuvioTheme.colors.TextPrimary
     val background = if (onArtwork) Color.Black.copy(alpha = .72f) else foreground.copy(alpha = .12f)
@@ -118,17 +124,19 @@ internal fun MediaMetadataChips(
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             )
         }
-        if (includeGenres) MediaGenres(item.genres, onArtwork = onArtwork)
+        if (includeGenres) MediaGenres(item.genres, onArtwork = onArtwork, formatLabels = formatGenreLabels)
     }
 }
 
 @Composable
-internal fun MediaGenres(genres: List<String>, modifier: Modifier = Modifier, onArtwork: Boolean = false) {
+internal fun MediaGenres(
+    genres: List<String>, modifier: Modifier = Modifier, onArtwork: Boolean = false, formatLabels: Boolean = true
+) {
     val context = LocalContext.current
     val labels = genres.filter(String::isNotBlank).distinct().take(3)
     if (labels.isEmpty()) return
     Text(
-        text = labels.joinToString(" · ") { localizedGenreLabel(context, it) },
+        text = labels.joinToString(" · ") { if (formatLabels) localizedGenreLabel(context, it) else it },
         style = MaterialTheme.typography.labelLarge,
         color = if (onArtwork) Color(0xFFC3D4EB) else NuvioTheme.colors.TextSecondary,
         maxLines = 1,

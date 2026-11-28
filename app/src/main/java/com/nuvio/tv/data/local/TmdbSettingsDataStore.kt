@@ -49,6 +49,10 @@ class TmdbSettingsDataStore @Inject constructor(
     private val useCollectionsKey = booleanPreferencesKey("tmdb_use_collections")
     private val showCommentsKey = booleanPreferencesKey("tmdb_show_comments")
 
+    fun observeLanguage(profileId: Int): Flow<String> = store(profileId).data.map { prefs ->
+        tmdbLanguageOrDefault(prefs[languageKey])
+    }
+
     val settings: StateFlow<TmdbSettings> = profileManager.activeProfileId.flatMapLatest { pid ->
         factory.get(pid, FEATURE).data.map { prefs ->
             TmdbSettings(

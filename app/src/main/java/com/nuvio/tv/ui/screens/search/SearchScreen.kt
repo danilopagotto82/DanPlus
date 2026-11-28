@@ -159,9 +159,10 @@ fun SearchScreen(
     onNavigateToSeeAll: (catalogId: String, addonId: String, type: String) -> Unit = { _, _, _ -> },
     onOpenDiscover: () -> Unit = {},
     onAskScout: (String) -> Unit = {},
-    askAccess: com.nuvio.tv.ui.screens.scout.ask.AskAccessViewModel = hiltViewModel()
+    askAccess: com.nuvio.tv.ui.screens.scout.ask.AskAccessViewModel? =
+        if (com.nuvio.tv.core.scout.ask.ScoutAskFeature.available) hiltViewModel() else null
 ) {
-    val askHasKey by askAccess.hasKey.collectAsState()
+    val askHasKey = askAccess?.hasKey?.collectAsState()?.value == true
     var askLineFocusCount by remember { mutableStateOf(0) }
     val askLineFocus = remember { FocusRequester() }
     val isV2 = com.nuvio.tv.ui.v2.appearance.LocalV2Appearance.current != null

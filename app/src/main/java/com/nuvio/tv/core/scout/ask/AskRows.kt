@@ -256,7 +256,7 @@ class AskCatalogProvider @Inject constructor(
         extraArgs: Map<String, String>,
         posterPattern: String
     ): CatalogRow {
-        val row = rowsStore.rows.first().firstOrNull { it.id == catalogId }
+        val row = if (ScoutAskFeature.available) rowsStore.rows.first().firstOrNull { it.id == catalogId } else null
         if (row != null && row.dueForRefresh(System.currentTimeMillis())) scope.launch { refresh(row) }
         return CatalogRow(
             addonId = addonId,

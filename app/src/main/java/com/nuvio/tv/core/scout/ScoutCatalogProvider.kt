@@ -112,7 +112,7 @@ class ScoutCatalogProvider @Inject constructor(
         merge(folderSupport.changes, engine.pool.drop(1).map { })
 
     override val defaultFirstKeys: List<String>
-        get() = listOf(
+        get() = if (!ScoutFeature.available) emptyList() else listOf(
             catalogRowLegacyKey(ADDON_ID, ROW_TYPE, CATALOG_PICKED),
             catalogRowLegacyKey(ADDON_ID, ROW_TYPE, CATALOG_NEW),
             catalogRowLegacyKey(ADDON_ID, ROW_TYPE, CATALOG_TRENDING),
@@ -208,7 +208,7 @@ class ScoutCatalogProvider @Inject constructor(
     }
 
     override fun collectionForFolders(collectionId: String): Collection? =
-        allSlicesCollection().takeIf { collectionId == TILES_COLLECTION_ID }
+        if (ScoutFeature.available && collectionId == TILES_COLLECTION_ID) allSlicesCollection() else null
 
     override fun handles(baseUrl: String?): Boolean = baseUrl == BASE_URL
 
@@ -393,6 +393,10 @@ class ScoutCatalogProvider @Inject constructor(
         extraArgs: Map<String, String>,
         posterPattern: String
     ): CatalogRow {
+        if (!ScoutFeature.available) return CatalogRow(
+            addonId, addonName, addonBaseUrl, catalogId, catalogName, ContentType.UNKNOWN,
+            rawType = ROW_TYPE, items = emptyList(), hasMore = false
+        )
         if (catalogId.startsWith(CATALOG_SAVED)) return savedRow(addonBaseUrl, addonId, addonName, catalogId, catalogName, skip, posterPattern)
         val scope = engine.scopeFor()
         val profile = scope?.let { store.profileOf(it.selection.profileId) }
