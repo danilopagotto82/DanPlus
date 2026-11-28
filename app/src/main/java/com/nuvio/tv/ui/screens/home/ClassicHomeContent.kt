@@ -547,6 +547,7 @@ fun ClassicHomeContent(
         modifier = Modifier
             .sidebarPageContent()
             .fillMaxSize()
+            .padding(top = com.nuvio.tv.ui.v2.navigation.LocalV2HomeContentInset.current)
             .onFocusChanged { contentHasFocus.value = it.hasFocus }
             .focusRequester(contentFocusRequester)
             .focusRestorer()

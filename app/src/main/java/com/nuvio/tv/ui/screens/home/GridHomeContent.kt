@@ -383,7 +383,8 @@ fun GridHomeContent(
         return
     }
 
-    Box(modifier = Modifier.sidebarPageContent().fillMaxSize().background(NuvioTheme.colors.Background)) {
+    Box(modifier = Modifier.sidebarPageContent().fillMaxSize().background(NuvioTheme.colors.Background)
+        .padding(top = com.nuvio.tv.ui.v2.navigation.LocalV2HomeContentInset.current)) {
         val contentFocusRequester = LocalContentFocusRequester.current
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val gridWidth = maxWidth

@@ -1167,8 +1167,10 @@ open class MainActivity : ComponentActivity() {
                             }
                             AppDeepLink.ScoutAsk -> {
                                 pendingDeepLinkUrl.value = null
-                                navController.navigate(Screen.ScoutAsk.route) {
-                                    launchSingleTop = true
+                                if (com.nuvio.tv.domain.model.ScoutFeature.available) {
+                                    navController.navigate(Screen.ScoutAsk.route) {
+                                        launchSingleTop = true
+                                    }
                                 }
                             }
                             is AppDeepLink.AddonInstall -> {

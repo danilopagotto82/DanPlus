@@ -54,7 +54,8 @@ internal fun MediaMetadataChips(
     episodeCount: Int? = null,
     lastAirYear: String? = null,
     maxLines: Int = 2,
-    onArtwork: Boolean = false
+    onArtwork: Boolean = false,
+    includeGenres: Boolean = false
 ) {
     val series = item.type == ContentType.SERIES || item.type == ContentType.TV
     val status = item.status?.takeIf { series }?.let(::mediaSeriesStatus)
@@ -87,7 +88,7 @@ internal fun MediaMetadataChips(
     }
     val certification = item.ageRating?.trim()?.takeIf(String::isNotEmpty)
     val labels = listOfNotNull(year, duration, rating, certification, episodes, seasons, state)
-    if (labels.isEmpty()) return
+    if (labels.isEmpty() && (!includeGenres || item.genres.none(String::isNotBlank))) return
     val foreground = if (onArtwork) Color.White else NuvioTheme.colors.TextPrimary
     val background = if (onArtwork) Color.Black.copy(alpha = .72f) else foreground.copy(alpha = .12f)
     FlowRow(
@@ -117,6 +118,7 @@ internal fun MediaMetadataChips(
                     .padding(horizontal = 6.dp, vertical = 2.dp)
             )
         }
+        if (includeGenres) MediaGenres(item.genres, onArtwork = onArtwork)
     }
 }
 

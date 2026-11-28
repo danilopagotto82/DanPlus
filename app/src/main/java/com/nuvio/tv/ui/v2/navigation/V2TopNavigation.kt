@@ -3,9 +3,9 @@ package com.nuvio.tv.ui.v2.navigation
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.geometry.Offset
 import com.nuvio.tv.ui.components.DeviceSystemClock
 import com.nuvio.tv.ui.navigation.Screen
 import com.nuvio.tv.ui.v2.appearance.LocalV2Appearance
@@ -64,17 +64,17 @@ import androidx.tv.material3.Text
 import com.nuvio.tv.DrawerItem
 import com.nuvio.tv.LocalContentFocusRequester
 import com.nuvio.tv.LocalSidebarExpanded
-import com.nuvio.tv.ui.theme.NuvioTheme
 import com.nuvio.tv.ui.v2.components.AvatarModel
 import com.nuvio.tv.ui.v2.components.NuvioAvatar
 
 val LocalV2TopChrome = staticCompositionLocalOf { false }
+internal val LocalV2HomeContentInset = staticCompositionLocalOf { 0.dp }
 private val TopChromeInset = 54.dp
 
 /** Paint a destination's backdrop through the navigation inset without moving its controls. */
 @Composable
 internal fun Modifier.behindTopNavigation(): Modifier {
-    if (!LocalV2TopChrome.current) return this
+    if (!LocalV2TopChrome.current || LocalV2HomeContentInset.current > 0.dp) return this
     return layout { measurable, constraints ->
         if (!constraints.hasBoundedHeight) {
             val placeable = measurable.measure(constraints)
@@ -104,6 +104,8 @@ fun V2TopNavigation(
     onExit: () -> Unit
 ) {
     val visible = currentRoute in rootRoutes
+    // Home paints into the actual window; its foreground lists own the top inset.
+    val homeOverlay = visible && currentRoute == Screen.Home.route
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val contentFocus = remember { FocusRequester() }
     val settings = items.firstOrNull { it.route == Screen.Settings.route }
@@ -152,7 +154,7 @@ fun V2TopNavigation(
         }
     }
     Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().padding(top = if (visible) TopChromeInset else 0.dp)
+        Box(Modifier.fillMaxSize().padding(top = if (visible && !homeOverlay) TopChromeInset else 0.dp)
             .focusRequester(contentFocus).focusRestorer()
             .focusProperties {
                 this.onExit = {
@@ -164,7 +166,8 @@ fun V2TopNavigation(
             }.focusGroup()) {
             CompositionLocalProvider(LocalContentFocusRequester provides contentFocus,
                 LocalSidebarExpanded provides navFocused,
-                LocalV2TopChrome provides visible) {
+                LocalV2TopChrome provides visible,
+                LocalV2HomeContentInset provides if (homeOverlay) TopChromeInset else 0.dp) {
                 navigationContent(true)
             }
         }
@@ -196,14 +199,9 @@ fun V2TopNavigation(
                 V2Wordmark(modifier = Modifier.width(100.dp).height(30.dp))
                 LazyRow(
                     state = menuState,
-                    modifier = Modifier.weight(1f)
-                        .background(Brush.verticalGradient(listOf(
-                            Color(0xFF202329).copy(alpha = centerAlpha),
-                            Color(0xFF090B10).copy(alpha = centerAlpha)
-                        )), capsule)
-                        .border(1.dp, Color.White.copy(alpha = centerAlpha * .18f), capsule),
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally)
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally)
                 ) {
                     items(menuItems, key = { it.route }) { item ->
                         SignatureRouteButton(
@@ -288,13 +286,14 @@ private fun SignatureRouteButton(
     var focused by remember { mutableStateOf(false) }
     Button(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 36.dp).onFocusChanged {
+        modifier = modifier.height(32.dp).onFocusChanged {
             focused = it.isFocused
             if (focused) onFocused()
-        }.nuvioV2Focus(focused, shape).semantics { this.selected = selected },
+        }.border(1.dp, Color.White.copy(alpha = if (focused) .65f else if (selected) .18f else 0f), shape)
+            .semantics { this.selected = selected },
         shape = ButtonDefaults.shape(shape),
         scale = ButtonDefaults.scale(focusedScale = 1f),
-        contentPadding = PaddingValues(horizontal = if (compact) 10.dp else 9.dp, vertical = 5.dp),
+        contentPadding = PaddingValues(horizontal = if (compact) 8.dp else 7.dp, vertical = 2.dp),
         colors = signatureButtonColors(selected)
     ) {
         when {
@@ -308,7 +307,9 @@ private fun SignatureRouteButton(
             if (item.icon != null || item.iconRes != null) Spacer(Modifier.width(5.dp))
             Text(
                 item.label, modifier = Modifier.widthIn(max = 128.dp),
-                style = androidx.tv.material3.MaterialTheme.typography.labelMedium,
+                style = androidx.tv.material3.MaterialTheme.typography.labelMedium.copy(
+                    shadow = Shadow(Color.Black.copy(alpha = .9f), Offset(0f, 1f), 3f)
+                ),
                 maxLines = 1, overflow = TextOverflow.Ellipsis
             )
         }
@@ -318,8 +319,8 @@ private fun SignatureRouteButton(
 @Composable
 @OptIn(ExperimentalTvMaterial3Api::class)
 private fun signatureButtonColors(selected: Boolean) = ButtonDefaults.colors(
-    containerColor = if (selected) Color.White.copy(alpha = .17f) else Color.Transparent,
-    focusedContainerColor = Color(0xFF3C414B),
-    contentColor = if (selected) Color.White else NuvioTheme.colors.TextSecondary,
+    containerColor = if (selected) Color.Black.copy(alpha = .36f) else Color.Transparent,
+    focusedContainerColor = Color.Black.copy(alpha = .60f),
+    contentColor = Color.White,
     focusedContentColor = Color.White
 )

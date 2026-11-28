@@ -168,7 +168,7 @@ android {
         buildConfigField(
             "boolean",
             "SCOUT_ENABLED",
-            resolveProperty(devProperties, localProperties, "SCOUT_ENABLED", "true").toBoolean().toString()
+            resolveProperty(devProperties, localProperties, "SCOUT_ENABLED", "false").toBoolean().toString()
         )
         buildConfigField("String", "DANPLUS_D12_SUPABASE_URL", buildConfigString(resolveProperty(devProperties, localProperties, "DANPLUS_D12_SUPABASE_URL")))
         buildConfigField("String", "DANPLUS_D12_SUPABASE_KEY", buildConfigString(resolveProperty(devProperties, localProperties, "DANPLUS_D12_SUPABASE_KEY")))
