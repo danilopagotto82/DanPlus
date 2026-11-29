@@ -40,18 +40,18 @@ class UpdateDownloadStore @Inject constructor(
 
     /** Returns the already downloaded APK for this release, or null when it is missing or incomplete. */
     suspend fun downloadedFileFor(update: AppUpdate): File? {
-        val (tag, path, code) = updatePreferences.downloadedUpdate.first() ?: return null
-        if (tag != update.tag || code != update.versionCode) return null
-        val file = File(path)
-        val expectedSize = update.assetSizeBytes
-        return withContext(Dispatchers.IO) {
-            ownedApk(file)?.takeIf {
+        val tracked = updatePreferences.downloadedUpdate.first() ?: return null
+        if (!tracked.matchesRelease(update.tag, update.versionCode)) return null
+        val validated = withContext(Dispatchers.IO) {
+            ownedApk(File(tracked.apkPath))?.takeIf(File::isFile)?.takeIf {
                 runCatching {
-                    ApkInstaller.validateUpdate(context, it, update.versionCode, expectedSize)
+                    ApkInstaller.validateUpdate(context, it, update.versionCode, update.assetSizeBytes)
                     validateUpdateDigest(it, update.assetDigest)
                 }.isSuccess
             }
         }
+        // Never return a stale reference after a concurrent reservation/discard.
+        return validated?.takeIf { updatePreferences.downloadedUpdate.first() == tracked && it.isFile }
     }
 
     /** Returns the downloaded APK when it is for a version newer than the installed one. */
@@ -67,8 +67,7 @@ class UpdateDownloadStore @Inject constructor(
         onProgress: (downloadedBytes: Long, totalBytes: Long?) -> Unit = { _, _ -> }
     ): Result<File> = downloadMutex.withLock {
         downloadedFileFor(update)?.let { return@withLock Result.success(it) }
-        val previous = updatePreferences.downloadedUpdate.first()
-        if (previous != null && installerBusy()) {
+        if (installerBusy() || ManualInstallFeedback.phase.value.isActive) {
             return@withLock Result.failure(IllegalStateException("Update installer is busy"))
         }
         updatesDir.mkdirs()
@@ -124,38 +123,50 @@ class UpdateDownloadStore @Inject constructor(
         return 0L
     }
 
-    /** Keeps the file in private storage until the installed version confirms the handoff completed. */
-    suspend fun stageForInstaller(expectedPath: String): File = downloadMutex.withLock {
-        val current = checkNotNull(updatePreferences.downloadedUpdate.first())
-        check(current.apkPath == expectedPath) { "Update is no longer available" }
-        val file = ownedApk(File(expectedPath))?.takeIf(File::isFile) ?: error("Update file is no longer available")
-        if (file.name.startsWith("install-")) return@withLock file
-        val handoff = File(updatesDir, "install-" + file.name)
-        check(!handoff.exists() && file.renameTo(handoff)) { "Could not reserve update for installer" }
-        try {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                updatePreferences.setDownloadedUpdate(current.tag, handoff.absolutePath, current.versionCode)
-            }
-        } catch (error: Exception) {
-            handoff.renameTo(file)
-            throw error
+    /**
+     * Resolve the release from durable metadata, not a possibly stale UI path.
+     * Keep the lock through submission so discard/download cannot race the handoff.
+     */
+    suspend fun submitTrackedInstall(
+        tag: String, code: Long?, expectedSize: Long?, digest: String?,
+        background: Boolean, submit: suspend (File) -> Unit
+    ) = downloadMutex.withLock {
+        check(!installerBusy() && !(background && ManualInstallFeedback.phase.value.isActive)) {
+            "Update installer is busy"
         }
-        handoff
+        val current = updatePreferences.downloadedUpdate.first()
+            ?.takeIf { it.matchesRelease(tag, code) } ?: error("Update is no longer available")
+        val file = ownedApk(File(current.apkPath))?.takeIf(File::isFile)
+            ?: error("Update file is no longer available")
+        ApkInstaller.validateUpdate(context, file, code, expectedSize)
+        validateUpdateDigest(file, digest)
+        val handoff = if (file.name.startsWith("install-")) file else {
+            val reserved = File(updatesDir, "install-" + file.name)
+            check(!reserved.exists() && file.renameTo(reserved)) { "Could not reserve update for installer" }
+            try {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    updatePreferences.setDownloadedUpdate(current.tag, reserved.absolutePath, current.versionCode)
+                }
+            } catch (error: Exception) {
+                reserved.renameTo(file)
+                throw error
+            }
+            reserved
+        }
+        submit(handoff)
     }
 
     /** Returns the number of bytes removed from the private update directory. */
     suspend fun clear(): Long = downloadMutex.withLock {
-        if (installerBusy()) return@withLock 0L
-        updatePreferences.downloadedUpdate.first()
-            ?.takeUnless { File(it.apkPath).name.startsWith("install-") }
-            ?.let { discardTracked(it) } ?: 0L
+        if (installerBusy() || ManualInstallFeedback.phase.value.isActive) return@withLock 0L
+        updatePreferences.downloadedUpdate.first()?.let { discardTracked(it) } ?: 0L
     }
 
-    suspend fun discardReady(expectedPath: String): Long? = downloadMutex.withLock {
-        if (installerBusy()) return@withLock null
-        val current = updatePreferences.downloadedUpdate.first() ?: return@withLock null
-        val file = ownedApk(File(expectedPath)) ?: return@withLock null
-        if (current.apkPath != expectedPath || file.name.startsWith("install-")) return@withLock null
+    /** An interrupted reservation is discardable when no installer is active. */
+    suspend fun discardReady(tag: String, code: Long?): Long? = downloadMutex.withLock {
+        if (installerBusy() || ManualInstallFeedback.phase.value.isActive) return@withLock null
+        val current = updatePreferences.downloadedUpdate.first()
+            ?.takeIf { it.matchesRelease(tag, code) } ?: return@withLock null
         discardTracked(current).takeIf { updatePreferences.downloadedUpdate.first() == null }
     }
 
@@ -175,6 +186,9 @@ class UpdateDownloadStore @Inject constructor(
 }
 
 data class DownloadedUpdate(val tag: String, val apkPath: String, val versionCode: Long? = null) {
+    internal fun matchesRelease(expectedTag: String, expectedCode: Long?): Boolean =
+        tag == expectedTag && versionCode == expectedCode
+
     /** By version code when the release had one, as the update check decides; by name otherwise. */
     fun isNewerThanInstalled(
         installedName: String = BuildConfig.VERSION_NAME,

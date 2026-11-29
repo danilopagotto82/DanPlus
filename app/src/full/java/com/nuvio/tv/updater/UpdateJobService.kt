@@ -111,20 +111,16 @@ class UpdateJobService : JobService() {
         val preferences = entryPoint.updatePreferences()
         if (!canInstallSilently(applicationContext) || !preferences.autoInstallEnabled.first()) return
         val downloadStore = entryPoint.updateDownloadStore()
-        val (tag, apkFile, code) = downloadStore.pendingInstall() ?: return
+        val (tag, _, code) = downloadStore.pendingInstall() ?: return
         if (tag == preferences.ignoredTag.first()?.substringBefore('#')) return
         if (DiagnosticPlaybackGuard.shared.isPlaybackActive) throw UpdatePlaybackActiveException()
-        val valid = runCatching { ApkInstaller.validateUpdate(applicationContext, apkFile, code, null) }
-        if (valid.isFailure) {
-            Log.w(TAG, "Downloaded update $tag failed validation", valid.exceptionOrNull())
-            downloadStore.clear()
-            return
-        }
+
         if (!preferences.autoInstallEnabled.first()) return
         Log.d(TAG, "Submitting $tag while the device is idle")
-        preferences.setAutoInstalledTag(tag, code)
-        val reserved = downloadStore.stageForInstaller(apkFile.absolutePath)
-        ApkInstaller.install(applicationContext, reserved, background = true)
+        downloadStore.submitTrackedInstall(tag, code, null, null, background = true) { reserved ->
+            preferences.setAutoInstalledTag(tag, code)
+            ApkInstaller.install(applicationContext, reserved, background = true)
+        }
     }
 
     companion object {
