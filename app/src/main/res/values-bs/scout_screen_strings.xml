@@ -159,7 +159,7 @@
     <string name="scout_taste_directors">Režiseri i kreatori</string>
     <string name="scout_taste_actors">Glumci</string>
     <string name="scout_taste_shaping">Naslovi koji oblikuju prijedloge</string>
-    <string name="scout_taste_learn">Pomozi Scoutu da uči</string>
+    <string name="scout_taste_learn">Pomozi Descubra-meu da uči</string>
     <string name="scout_taste_seen">Jesi li gledao/la %1$s?</string>
     <string name="scout_taste_learn_sub">Povremeno ocijeni naslov i prijedlozi će se brže poboljšati.</string>
     <string name="scout_taste_not_seen">Nisam gledao/la</string>
@@ -184,7 +184,7 @@
     <string name="scout_genre_thriller">Triler</string>
     <string name="scout_genre_war">Ratni</string>
     <string name="scout_genre_western">Vestern</string>
-    <string name="scout_licence_icon_title">Ikona Scout</string>
+    <string name="scout_licence_icon_title">Ikona Descubra-me</string>
     <string name="scout_licence_icon_body">Iz Material Design Icons, Apache License 2.0.</string>
     <string name="scout_award_oscar_winners">Oscari: pobjednici</string>
     <string name="scout_award_oscar_nominees">Oscari: nominovani</string>

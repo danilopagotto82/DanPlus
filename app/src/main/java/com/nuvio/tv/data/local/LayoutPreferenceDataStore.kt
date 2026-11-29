@@ -381,7 +381,7 @@ class LayoutPreferenceDataStore @Inject constructor(
     }
 
     val heroDescriptionAutoScrollEnabled: Flow<Boolean> = profileFlow { prefs ->
-        prefs[heroDescriptionAutoScrollEnabledKey] ?: false
+        prefs[heroDescriptionAutoScrollEnabledKey] ?: true
     }
 
     val episodeOptionsOverlayStyle: Flow<EpisodeOptionsOverlayStyle> = profileFlow { prefs ->

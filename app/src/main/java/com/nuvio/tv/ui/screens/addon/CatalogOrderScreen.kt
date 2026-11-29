@@ -259,9 +259,7 @@ private fun CatalogOrderCard(
 }
 
 private fun String.toDisplayTypeLabel(): String {
-    return replaceFirstChar { ch ->
-        if (ch.isLowerCase()) ch.titlecase() else ch.toString()
-    }
+    return com.nuvio.tv.ui.util.formatAddonTypeLabel(this)
 }
 
 @Composable

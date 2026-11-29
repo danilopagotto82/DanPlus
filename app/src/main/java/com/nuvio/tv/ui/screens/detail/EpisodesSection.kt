@@ -1098,11 +1098,12 @@ private fun EpisodeCard(
                 )
 
                 if (description.isNotBlank()) {
-                    Text(
+                    com.nuvio.tv.ui.components.AutoScrollingText(
                         text = description,
                         style = descriptionStyle.copy(textDirection = description.contentTextDirection()),
+                        color = textPrimary,
                         maxLines = cardMetrics.descriptionMaxLines,
-                        overflow = TextOverflow.Ellipsis
+                        autoScrollEnabled = isFocused && !suppressMarquee
                     )
                 }
 

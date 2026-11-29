@@ -1091,12 +1091,12 @@ internal fun CalendarSidePanel(
                     )
                 }
                 details?.synopsis?.let {
-                    Text(
+                    com.nuvio.tv.ui.components.AutoScrollingText(
                         text = it,
                         style = MaterialTheme.typography.bodyMedium,
                         color = NuvioTheme.colors.TextSecondary,
                         maxLines = 4,
-                        overflow = TextOverflow.Ellipsis
+                        autoScrollEnabled = true
                     )
                 }
                 CalendarPanelActions(row, performance, onWatch, onOpen, onBell)

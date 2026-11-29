@@ -399,14 +399,14 @@ private fun TmdbEntityHero(
             }
             data.header.description?.takeIf { it.isNotBlank() }?.let { description ->
                 Spacer(modifier = Modifier.height(NuvioTheme.spacing.lg))
-                Text(
+                com.nuvio.tv.ui.components.AutoScrollingText(
                     text = description,
                     style = MaterialTheme.typography.bodyLarge.copy(
                         lineHeight = 24.sp
                     ),
                     color = NuvioTheme.colors.TextSecondary,
                     maxLines = 4,
-                    overflow = TextOverflow.Ellipsis,
+                    autoScrollEnabled = true,
                     modifier = Modifier.fillMaxWidth(0.88f)
                 )
             }

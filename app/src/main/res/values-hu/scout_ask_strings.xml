@@ -9,7 +9,7 @@
     <string name="scout_question_settings_sub">Opcionális. A saját AI-kulcsodat használja: Claude, OpenAI, Gemini vagy Groq</string>
     <string name="scout_question_settings_none">Nincs beállítva</string>
     <string name="scout_question_settings_on">Be</string>
-    <string name="scout_question_search_line">Kérdezd a Scoutot</string>
+    <string name="scout_question_search_line">Kérdezd a Descubra-meot</string>
     <string name="scout_question_mic_listening">Hallgatom…</string>
     <string name="scout_question_type_prompt">Írd be a kérdésed</string>
     <string name="scout_question_example_1">\"Olyan filmek, mint az Inception, de álmok nélkül\"</string>

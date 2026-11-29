@@ -57,7 +57,8 @@ internal fun MediaMetadataChips(
     onArtwork: Boolean = false,
     includeGenres: Boolean = false,
     showSeriesStatus: Boolean = true,
-    formatGenreLabels: Boolean = true
+    formatGenreLabels: Boolean = true,
+    filmHours: Boolean = false
 ) {
     val series = item.type == ContentType.SERIES || item.type == ContentType.TV
     val status = item.status?.takeIf { series }?.let(::mediaSeriesStatus)
@@ -68,6 +69,7 @@ internal fun MediaMetadataChips(
             minutes == null -> raw
             minutes <= 0 -> null
             series -> stringResource(R.string.danplus_metadata_episode_runtime, minutes)
+            filmHours -> com.nuvio.tv.ui.util.formatHeroRuntime("$minutes min")
             else -> stringResource(R.string.dan_folder_minutes, minutes)
         }
     }

@@ -80,7 +80,7 @@ fun ScoutPickerScreen(
             .padding(horizontal = NuvioTheme.spacing.screen.overscanHorizontal, vertical = NuvioTheme.spacing.screen.overscanVertical),
         verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.lg)
     ) {
-        ScoutPageTitle(stringResource(R.string.scout_picker_title), inset = 0.dp)
+        ScoutPageTitle("", inset = 0.dp)
         Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xl)) {
             Column(
                 modifier = Modifier.width(190.dp).fillMaxHeight(),

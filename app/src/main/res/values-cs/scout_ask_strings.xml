@@ -9,7 +9,7 @@
     <string name="scout_question_settings_sub">Volitelné. Používá váš vlastní klíč AI: Claude, OpenAI, Gemini nebo Groq</string>
     <string name="scout_question_settings_none">Nenastaveno</string>
     <string name="scout_question_settings_on">Zapnuto</string>
-    <string name="scout_question_search_line">Zeptat se Scoutu</string>
+    <string name="scout_question_search_line">Zeptat se Descubra-meu</string>
     <string name="scout_question_mic_listening">Poslouchám…</string>
     <string name="scout_question_type_prompt">Napište svůj dotaz</string>
     <string name="scout_question_example_1">\"Filmy jako Inception, ale bez snění\"</string>

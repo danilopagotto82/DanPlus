@@ -173,12 +173,12 @@ internal fun EpisodeSynopsisUnderRow(
         Spacer(modifier = Modifier.height(7.dp))
         val synopsis = line.synopsis
         if (synopsis != null) {
-            Text(
+            com.nuvio.tv.ui.components.AutoScrollingText(
                 text = synopsis,
                 style = bodyStyle.copy(textDirection = synopsis.contentTextDirection()),
                 color = textSecondary,
                 maxLines = EPISODE_SYNOPSIS_LINES,
-                overflow = TextOverflow.Ellipsis
+                autoScrollEnabled = true
             )
         } else {
             Text(

@@ -790,7 +790,7 @@ fun GridHomeContent(
                         val typeLabel = when (gridItem.type.lowercase()) {
                             "movie" -> strTypeMovie
                             "series" -> strTypeSeries
-                            else -> gridItem.type.replaceFirstChar { it.uppercase() }
+                            else -> com.nuvio.tv.ui.util.formatAddonTypeLabel(gridItem.type)
                         }
                         val displayName = if (
                             uiState.catalogTypeSuffixEnabled &&

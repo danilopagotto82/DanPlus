@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="ml10_ask_short">S? pergunte</string>
+    <string name="ml10_ask_short">Só pergunte</string>
     <string name="ml10_filters_short">Filtros</string>
     <string name="ml10_watched_short">Assistidos?</string>
-    <string name="ml10_install_success">Atualiza??o instalada com sucesso</string>
-    <string name="ml10_install_confirm">Confirme a instala??o no Android</string>
-    <string name="ml10_installing">Instalando atualiza??o?</string>
-    <string name="ml10_installing_short">Instalando?</string>
-    <string name="ml10_install_failed">N?o foi poss?vel concluir a instala??o. Tente novamente.</string>
-    <string name="ml10_downloading_short">Baixando?</string>
+    <string name="ml10_install_success">Atualização instalada com sucesso</string>
+    <string name="ml10_install_confirm">Confirme a instalação no Android</string>
+    <string name="ml10_installing">Instalando atualização…</string>
+    <string name="ml10_installing_short">Instalando…</string>
+    <string name="ml10_install_failed">Não foi possível concluir a instalação. Tente novamente.</string>
+    <string name="ml10_downloading_short">Baixando…</string>
 </resources>

@@ -381,6 +381,7 @@ private fun RecommendationCard(
     val colors = NuvioTheme.colors
     val shape = RoundedCornerShape(18.dp)
     val deleteShape = RoundedCornerShape(14.dp)
+    var synopsisFocused by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -388,7 +389,10 @@ private fun RecommendationCard(
     ) {
         Button(
             onClick = onOpen,
-            modifier = Modifier.weight(1f).onFocusChanged { if (it.isFocused) onFocus() },
+            modifier = Modifier.weight(1f).onFocusChanged {
+                synopsisFocused = it.isFocused
+                if (it.isFocused) onFocus()
+            },
             colors = ButtonDefaults.colors(
                 containerColor = colors.BackgroundCard,
                 contentColor = colors.TextPrimary,
@@ -415,9 +419,9 @@ private fun RecommendationCard(
                         maxLines = 2, overflow = TextOverflow.Ellipsis
                     )
                     row.synopsis?.takeIf(String::isNotBlank)?.let { synopsis ->
-                        Text(
+                        com.nuvio.tv.ui.components.AutoScrollingText(
                             synopsis, style = MaterialTheme.typography.bodySmall, maxLines = 2,
-                            overflow = TextOverflow.Ellipsis, color = colors.TextSecondary
+                            autoScrollEnabled = synopsisFocused, color = colors.TextSecondary
                         )
                     }
                     if (people.isNotEmpty()) {

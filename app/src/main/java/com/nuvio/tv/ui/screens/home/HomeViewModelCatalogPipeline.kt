@@ -313,7 +313,7 @@ internal suspend fun HomeViewModel.loadAllCatalogsPipeline(
             val typeLabel = when (catalog.apiType.lowercase()) {
                 "movie" -> strTypeMovie.ifBlank { catalog.apiType.replaceFirstChar { it.uppercase() } }
                 "series" -> strTypeSeries.ifBlank { catalog.apiType.replaceFirstChar { it.uppercase() } }
-                else -> catalog.apiType.replaceFirstChar { it.uppercase() }
+                else -> com.nuvio.tv.ui.util.formatAddonTypeLabel(catalog.apiType)
             }
             return "$catalogName - $typeLabel"
         }

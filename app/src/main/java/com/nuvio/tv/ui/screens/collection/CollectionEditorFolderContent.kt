@@ -674,7 +674,7 @@ fun FolderEditorContent(
                 val addonTypeLabel = when (addonSource?.type?.lowercase()) {
                     "movie" -> stringResource(R.string.type_movie)
                     "series", "tv" -> stringResource(R.string.type_series)
-                    else -> addonSource?.type.orEmpty()
+                    else -> com.nuvio.tv.ui.util.formatAddonTypeLabel(addonSource?.type.orEmpty())
                 }
                 val hasGenreOptions = addonSource != null && catalog?.genreOptions?.isNotEmpty() == true
                 Surface(

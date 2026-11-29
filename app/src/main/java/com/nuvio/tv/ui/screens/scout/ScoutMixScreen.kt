@@ -415,12 +415,12 @@ private fun MixEpisodeText(episode: ScoutMixPick.Episode, loading: Boolean, coun
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier.fillMaxWidth(.62f)
     )
-    Text(
+    com.nuvio.tv.ui.components.AutoScrollingText(
         text = episode.video.overview?.takeIf(String::isNotBlank) ?: episode.meta.description.orEmpty(),
         style = MaterialTheme.typography.bodyMedium,
         color = NuvioTheme.colors.TextPrimary,
         maxLines = if (compact) 1 else 2,
-        overflow = TextOverflow.Ellipsis,
+        autoScrollEnabled = true,
         modifier = Modifier.fillMaxWidth(.5f)
     )
     val runtime = formatHeroRuntime(episode.video.runtime?.let { "$it min" } ?: episode.meta.runtime)

@@ -162,7 +162,7 @@
     <string name="scout_taste_directors">Režiséri a tvorcovia</string>
     <string name="scout_taste_actors">Herci</string>
     <string name="scout_taste_shaping">Tituly, ktoré formujú vaše tipy</string>
-    <string name="scout_taste_learn">Pomôžte Scoutovi učiť sa</string>
+    <string name="scout_taste_learn">Pomôžte Descubra-meovi učiť sa</string>
     <string name="scout_taste_seen">Videli ste %1$s?</string>
     <string name="scout_taste_learn_sub">Občas ohodnoťte titul a vaše tipy sa rýchlejšie zlepšia.</string>
     <string name="scout_taste_not_seen">Nevidel(a) som</string>
@@ -187,7 +187,7 @@
     <string name="scout_genre_thriller">Thriller</string>
     <string name="scout_genre_war">Vojnový</string>
     <string name="scout_genre_western">Western</string>
-    <string name="scout_licence_icon_title">Ikona Scout</string>
+    <string name="scout_licence_icon_title">Ikona Descubra-me</string>
     <string name="scout_licence_icon_body">Z Material Design Icons, Apache License 2.0.</string>
     <string name="scout_award_oscar_winners">Oscary: víťazi</string>
     <string name="scout_award_oscar_nominees">Oscary: nominácie</string>

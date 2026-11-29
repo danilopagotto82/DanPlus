@@ -2125,6 +2125,7 @@ function formatCatalogTitle(name, type) {
 
 function localizedCatalogType(value) {
   var normalized = String(value || '').toLowerCase();
+  if (normalized === 'scout') return 'Descubra-me';
   if (normalized === 'movie') return i18n.movie;
   if (normalized === 'series' || normalized === 'tv') return i18n.series;
   return toTitleCase(value);

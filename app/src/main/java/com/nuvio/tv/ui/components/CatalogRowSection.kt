@@ -332,7 +332,9 @@ fun CatalogRowSection(
                     }
                 }
                 if (showAddonName) {
-                    val addonText = if (catalogTitle.isBlank()) " " else stringResource(R.string.catalog_from_addon, catalogRow.addonName)
+                    val addonLabel = if (catalogRow.addonId == com.nuvio.tv.core.scout.ScoutCatalogProvider.ADDON_ID)
+                        stringResource(R.string.scout_title) else catalogRow.addonName
+                    val addonText = if (catalogTitle.isBlank()) " " else stringResource(R.string.catalog_from_addon, addonLabel)
                     Text(
                         modifier = if (updatingLabel != null) Modifier.alpha(UPDATING_ROW_ALPHA) else Modifier,
                         text = addonText,

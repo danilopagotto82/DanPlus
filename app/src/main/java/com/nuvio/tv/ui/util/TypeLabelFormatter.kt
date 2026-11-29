@@ -8,6 +8,7 @@ import com.nuvio.tv.R
 fun formatAddonTypeLabel(value: String): String {
     val trimmed = value.trim()
     if (trimmed.isEmpty()) return ""
+    if (trimmed.equals("scout", ignoreCase = true)) return "Descubra-me"
     return trimmed.replaceFirstChar { ch ->
         if (ch.isLowerCase()) ch.titlecase() else ch.toString()
     }

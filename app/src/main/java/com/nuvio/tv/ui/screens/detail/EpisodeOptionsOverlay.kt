@@ -461,7 +461,7 @@ internal fun EpisodeOptionsOverlay(
                         )
 
                         if (description.isNotBlank()) {
-                            Text(
+                            com.nuvio.tv.ui.components.AutoScrollingText(
                                 text = description,
                                 style = (if (isNoneStyle) {
                                     MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Normal)
@@ -470,7 +470,7 @@ internal fun EpisodeOptionsOverlay(
                                 }).copy(textDirection = description.contentTextDirection()),
                                 color = mutedTextColor,
                                 maxLines = if (isNoneStyle) 8 else Int.MAX_VALUE,
-                                overflow = TextOverflow.Ellipsis
+                                autoScrollEnabled = true
                             )
                         }
                     }

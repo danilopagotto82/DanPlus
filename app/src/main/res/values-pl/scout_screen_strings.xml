@@ -162,7 +162,7 @@
     <string name="scout_taste_directors">Reżyserzy i twórcy</string>
     <string name="scout_taste_actors">Aktorzy</string>
     <string name="scout_taste_shaping">Tytuły kształtujące propozycje</string>
-    <string name="scout_taste_learn">Pomóż Scoutowi się uczyć</string>
+    <string name="scout_taste_learn">Pomóż Descubra-meowi się uczyć</string>
     <string name="scout_taste_seen">Czy widziałeś(-aś) %1$s?</string>
     <string name="scout_taste_learn_sub">Oceniaj czasem tytuły, a propozycje szybciej się poprawią.</string>
     <string name="scout_taste_not_seen">Nie widziałem(-am)</string>
@@ -187,7 +187,7 @@
     <string name="scout_genre_thriller">Thriller</string>
     <string name="scout_genre_war">Wojenny</string>
     <string name="scout_genre_western">Western</string>
-    <string name="scout_licence_icon_title">Ikona Scout</string>
+    <string name="scout_licence_icon_title">Ikona Descubra-me</string>
     <string name="scout_licence_icon_body">Z Material Design Icons, Apache License 2.0.</string>
     <string name="scout_award_oscar_winners">Oscary: zwycięzcy</string>
     <string name="scout_award_oscar_nominees">Oscary: nominowani</string>

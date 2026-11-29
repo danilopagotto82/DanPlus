@@ -9,7 +9,7 @@
     <string name="scout_question_settings_sub">Opcjonalne. Używa Twojego własnego klucza AI: Claude, OpenAI, Gemini lub Groq</string>
     <string name="scout_question_settings_none">Nie skonfigurowano</string>
     <string name="scout_question_settings_on">Włączone</string>
-    <string name="scout_question_search_line">Zapytaj Scouta</string>
+    <string name="scout_question_search_line">Zapytaj Descubra-mea</string>
     <string name="scout_question_mic_listening">Słucham…</string>
     <string name="scout_question_type_prompt">Wpisz pytanie</string>
     <string name="scout_question_example_1">\"Filmy takie jak Inception, ale bez snów\"</string>

@@ -25,7 +25,7 @@
     <string name="scout_picks_words_writing">Pisanje…</string>
     <string name="scout_picks_words_remove">Ukloni</string>
     <string name="scout_picks_sort_title">Neka AI sortira moje prijedloge</string>
-    <string name="scout_picks_sort_sub">Otprilike jednom sedmično, tvojim ključem. Scoutovim prijedlozima AI nije potrebna.</string>
+    <string name="scout_picks_sort_sub">Otprilike jednom sedmično, tvojim ključem. Descubra-meovim prijedlozima AI nije potrebna.</string>
     <string name="scout_picks_on">Uključeno</string>
     <string name="scout_picks_off">Isključeno</string>
     <string name="scout_picks_sent">Šalje se tvojoj AI usluzi s tvojim ključem: oko 100 naslova koje je DanPlus našao za tebe, tvoj ukus riječima, naslovi koji su ti se svidjeli i koji nisu te žanrovi koje izostavljaš. Ne dobija cijelu tvoju historiju.</string>

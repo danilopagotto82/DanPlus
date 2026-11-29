@@ -390,7 +390,6 @@ fun ScoutScreen(
                             shown = hero,
                             logo = state.heroLogo,
                             compact = compact,
-                            watched = appliesWatchFilter && watchDisplay.isWatched(hero.pick),
                             ratingsOn = scoutProfile.settings.ratingsEnabled,
                             rating = scoutProfile.rating("tmdb:${hero.pick.tmdbId}"),
                             focus = ::focus,
@@ -708,7 +707,6 @@ private fun ScoutHeroBlock(
     shown: ScoutShownPick,
     logo: String?,
     compact: Boolean,
-    watched: Boolean,
     ratingsOn: Boolean,
     rating: ScoutRating?,
     focus: (String) -> Modifier,
@@ -722,11 +720,8 @@ private fun ScoutHeroBlock(
     val scope = rememberCoroutineScope()
     var inLibrary by remember(pick.key) { mutableStateOf(false) }
     LaunchedEffect(pick.key) { inLibrary = controller.isInLibrary(pick.toPreview()) }
-    Column(verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.md)) {
-        Box {
-            ScoutHeroLogo(logo, pick.name, if (compact) LOGO_SMALL else LOGO_TALL)
-            if (watched) ScoutWatchedMark(Modifier.align(Alignment.TopEnd))
-        }
+    Column(verticalArrangement = Arrangement.spacedBy(if (compact) NuvioTheme.spacing.xs else NuvioTheme.spacing.sm)) {
+        ScoutHeroLogo(logo, pick.name, if (compact) LOGO_SMALL else LOGO_TALL)
         Row(horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm), modifier = Modifier.focusGroup()) {
             ScoutChip(stringResource(R.string.hero_play), primary = !v2, onClick = onPlay, modifier = focus("hero_play"), icon = {
                 Icon(Icons.Default.PlayArrow, null, Modifier.size(18.dp))
@@ -746,15 +741,15 @@ private fun ScoutHeroBlock(
         }
         Text(
             text = scoutReasonLine(shown),
-            style = MaterialTheme.typography.titleLarge,
+            style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
-            color = NuvioTheme.colors.TextPrimary,
+            color = Color(0xFFE6BC68),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth(.62f)
         )
         pick.overview?.takeIf { it.isNotBlank() }?.let { overview ->
-            ScoutSynopsis(pick.name, overview, modifier = Modifier.fillMaxWidth(.5f), maxLines = if (compact) 1 else 2)
+            ScoutSynopsis(pick.name, overview, modifier = Modifier.fillMaxWidth(.58f), maxLines = 3)
         }
         val detail = shown.detail
         MediaMetadataChips(
@@ -762,15 +757,17 @@ private fun ScoutHeroBlock(
                 runtime = detail?.minutes?.toString(),
                 ageRating = detail?.rating,
                 seasonCount = detail?.seasons,
-                status = detail?.status ?: "Ended".takeIf { detail?.ended == true }
+                status = detail?.status ?: "Ended".takeIf { detail?.ended == true },
+                genres = detail?.genres.orEmpty()
             ),
-            modifier = Modifier.fillMaxWidth(.68f),
+            modifier = Modifier.fillMaxWidth(.86f),
             episodeCount = detail?.episodeCount,
             lastAirYear = detail?.lastAirDate,
             maxLines = 1,
-            onArtwork = true
+            onArtwork = true,
+            includeGenres = true,
+            filmHours = true
         )
-        if (!compact) MediaGenres(detail?.genres.orEmpty(), modifier = Modifier.fillMaxWidth(.5f), onArtwork = true)
     }
 }
 
@@ -830,8 +827,7 @@ private fun ScoutMoodLine(
             .background(colors.BackgroundCard, shape)
             .background(fill, shape)
             .border(1.dp, colors.TextPrimary.copy(alpha = .14f), shape)
-            .padding(horizontal = 10.dp, vertical = 4.dp)
-            .horizontalScroll(rememberScrollState()).focusGroup(),
+            .padding(horizontal = 10.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -852,31 +848,39 @@ private fun ScoutMoodLine(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        if (onAsk != null) {
-            ScoutChip(
-                label = stringResource(R.string.ml10_ask_short),
-                onClick = onAsk,
-                modifier = focus("ask"),
-                compact = true,
-                icon = { Icon(Icons.Default.Mic, null, Modifier.size(18.dp)) }
-            )
-        }
-        ScoutChip(
-            stringResource(R.string.scout_tile_surprise),
-            onClick = onSurprise,
-            modifier = focus("tab_surprise"),
-            primary = true,
-            compact = true,
-            icon = { Icon(Icons.Default.Shuffle, null, Modifier.size(16.dp)) }
-        )
-        if (watchDisplay != null) {
-            ScoutChip(stringResource(R.string.ml10_filters_short), onAdvanced, focus("advanced_filters"), compact = true)
-            ScoutWatchedButton(
-                showWatched = watchDisplay.showWatched,
-                onClick = onToggleWatched,
-                modifier = focus("show_watched"),
-                compact = true
-            )
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()).focusGroup(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (onAsk != null) {
+                    ScoutChip(
+                        label = stringResource(R.string.ml10_ask_short),
+                        onClick = onAsk,
+                        modifier = focus("ask"),
+                        compact = true,
+                        icon = { Icon(Icons.Default.Mic, null, Modifier.size(18.dp)) }
+                    )
+                }
+                ScoutChip(
+                    stringResource(R.string.scout_tile_surprise),
+                    onClick = onSurprise,
+                    modifier = focus("tab_surprise"),
+                    primary = LocalV2Appearance.current == null,
+                    compact = true,
+                    icon = { Icon(Icons.Default.Shuffle, null, Modifier.size(16.dp)) }
+                )
+                if (watchDisplay != null) {
+                    ScoutChip(stringResource(R.string.ml10_filters_short), onAdvanced, focus("advanced_filters"), compact = true)
+                    ScoutWatchedButton(
+                        showWatched = watchDisplay.showWatched,
+                        onClick = onToggleWatched,
+                        modifier = focus("show_watched"),
+                        compact = true
+                    )
+                }
+            }
         }
     }
 }
@@ -983,12 +987,15 @@ private fun ScoutPickRow(
 
 @Composable
 private fun ScoutWatchedMark(modifier: Modifier = Modifier) {
-    Icon(
-        Icons.Default.Check,
-        contentDescription = stringResource(R.string.d12_watched),
-        tint = Color(0xFF63CFE9),
-        modifier = modifier.padding(8.dp).size(20.dp)
-    )
+    Box(
+        modifier = modifier.padding(8.dp).size(28.dp)
+            .background(Color(0xE6070B19), CircleShape)
+            .border(1.dp, Color(0xFFB89448), CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(Icons.Default.Check, contentDescription = stringResource(R.string.d12_watched),
+            tint = Color(0xFFFFE2A0), modifier = Modifier.size(18.dp))
+    }
 }
 
 private fun ScoutPick.toPreview() = MetaPreview(
@@ -1032,14 +1039,16 @@ internal fun ScoutPageTitle(
     ) {
         Icon(rememberRawSvgPainter(R.raw.sidebar_scout), null, Modifier.size(28.dp), tint = NuvioTheme.colors.Secondary)
         Text(stringResource(R.string.scout_title), style = MaterialTheme.typography.headlineMedium, color = NuvioTheme.colors.TextPrimary, maxLines = 1, modifier = Modifier.alignByBaseline())
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.titleMedium.copy(textDirection = subtitle.contentTextDirection()),
-            color = NuvioTheme.colors.TextSecondary,
-            maxLines = subtitleLines,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).alignByBaseline()
-        )
+        if (subtitle.isNotBlank()) {
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.titleMedium.copy(textDirection = subtitle.contentTextDirection()),
+                color = NuvioTheme.colors.TextSecondary,
+                maxLines = subtitleLines,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).alignByBaseline()
+            )
+        } else Spacer(Modifier.weight(1f))
         end()
     }
 }

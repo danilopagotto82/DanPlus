@@ -75,8 +75,8 @@ internal fun DanPlusFocusDock(item: MetaPreview, artwork: BrowseArtwork, modifie
                 lastAirYear = details?.lastAirYear, onArtwork = true, includeGenres = true,
                 showSeriesStatus = false, formatGenreLabels = details?.genres.isNullOrEmpty())
             displayItem.description?.takeIf(String::isNotBlank)?.let {
-                Text(it, color = Color.White, style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 3, overflow = TextOverflow.Ellipsis)
+                AutoScrollingText(it, color = Color.White, style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 3, autoScrollEnabled = true)
             }
         }
     }

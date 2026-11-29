@@ -450,13 +450,13 @@ private fun CalendarWeekHero(row: CalendarRow, details: CalendarRowDetails?, for
         Spacer(Modifier.height(4.dp))
         CalendarMetaLine(row, details, formats, today, style = CalendarText.heroMeta)
         Spacer(Modifier.height(6.dp))
-        Text(
+        com.nuvio.tv.ui.components.AutoScrollingText(
             text = details?.synopsis.orEmpty(),
             style = CalendarText.heroSummary,
             color = NuvioTheme.colors.TextSecondary,
             minLines = 3,
             maxLines = 3,
-            overflow = TextOverflow.Ellipsis
+            autoScrollEnabled = true
         )
     }
 }

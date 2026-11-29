@@ -25,7 +25,7 @@
     <string name="scout_picks_words_writing">Skriver…</string>
     <string name="scout_picks_words_remove">Ta bort</string>
     <string name="scout_picks_sort_title">Låt AI sortera mina förslag</string>
-    <string name="scout_picks_sort_sub">Ungefär en gång i veckan, med din nyckel. Scouts egna förslag behöver ingen AI.</string>
+    <string name="scout_picks_sort_sub">Ungefär en gång i veckan, med din nyckel. Descubra-mes egna förslag behöver ingen AI.</string>
     <string name="scout_picks_on">På</string>
     <string name="scout_picks_off">Av</string>
     <string name="scout_picks_sent">Skickas till din AI-tjänst med din egen nyckel: ungefär 100 titlar som DanPlus hittat åt dig, din smak i ord, titlar du gillade och inte gillade, och genrer du utesluter. Hela din historik får den inte.</string>

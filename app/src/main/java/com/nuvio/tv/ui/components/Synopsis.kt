@@ -86,7 +86,6 @@ fun SynopsisDescription(
     var isTruncated by rememberSaveable(description, maxLines) { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
     val highlightInset = 12.dp
-    val readMoreLabel = stringResource(R.string.hero_synopsis_read_more)
 
     LaunchedEffect(isTruncated) {
         onTruncationChanged(isTruncated)
@@ -131,39 +130,23 @@ fun SynopsisDescription(
                         indication = null,
                         onClick = onShowFullDescription
                     )
-                    .semantics { role = Role.Button; contentDescription = readMoreLabel }
+                    .semantics { role = Role.Button }
                     .padding(horizontal = highlightInset, vertical = 8.dp)
             } else {
                 Modifier
             }
         )
     ) {
-        Text(
+        AutoScrollingText(
             text = description,
             style = MaterialTheme.typography.bodyMedium.copy(
                 textDirection = description.contentTextDirection()
             ),
             color = NuvioTheme.colors.TextPrimary,
             maxLines = maxLines,
-            overflow = TextOverflow.Ellipsis,
-            onTextLayout = { result ->
-                if (result.hasVisualOverflow != isTruncated) {
-                    isTruncated = result.hasVisualOverflow
-                }
-            }
+            autoScrollEnabled = true,
+            onOverflowChanged = { isTruncated = it }
         )
-        if (isTruncated) {
-            Text(
-                text = stringResource(R.string.hero_synopsis_read_more),
-                style = MaterialTheme.typography.labelMedium,
-                color = if (isFocused) {
-                    NuvioTheme.colors.TextPrimary
-                } else {
-                    NuvioTheme.extendedColors.textSecondary
-                },
-                modifier = Modifier.padding(top = 4.dp)
-            )
-        }
     }
 }
 
