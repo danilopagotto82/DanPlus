@@ -85,6 +85,7 @@ class PlayerViewModel @Inject constructor(
     private val watchedItemsPreferences: com.nuvio.tv.data.local.WatchedItemsPreferences,
     private val watchedSeriesStateHolder: WatchedSeriesStateHolder,
     private val trackPreferenceDataStore: com.nuvio.tv.data.local.TrackPreferenceDataStore,
+    private val cinemaSettingsStore: com.nuvio.tv.data.local.CinemaSettingsStore,
     private val audioDelayRouteDataStore: AudioDelayRouteDataStore,
     private val torrentService: TorrentService,
     private val torrentSettings: TorrentSettings,
@@ -153,7 +154,7 @@ class PlayerViewModel @Inject constructor(
         layoutPreferenceDataStore = layoutPreferenceDataStore,
         watchedItemsPreferences = watchedItemsPreferences,
         episodeShufflePlayback = episodeShufflePlayback,
-        trackPreferenceDataStore = trackPreferenceDataStoreForLaunch(savedStateHandle, profileManager.activeProfileId.value),
+        trackPreferenceDataStore = trackPreferenceDataStore,
         audioDelayRouteDataStore = audioDelayRouteDataStore,
         torrentService = torrentService,
         torrentSettings = torrentSettings,
@@ -175,37 +176,28 @@ class PlayerViewModel @Inject constructor(
         profileId = savedStateHandle.get<String>("profileId")?.toIntOrNull()
             ?: profileManager.activeProfileId.value,
         activeProfileId = profileManager.activeProfileId,
+        activeProfileRevision = profileManager.profileSelectionRevision,
+        cinemaSettingsStore = cinemaSettingsStore,
+        initialCinemaTrackPreference = cinemaTrackPreferenceForLaunch(savedStateHandle, profileManager),
         savedStateHandle = savedStateHandle,
         scope = viewModelScope
     )
 
-    private fun trackPreferenceDataStoreForLaunch(
+    private fun cinemaTrackPreferenceForLaunch(
         savedState: SavedStateHandle,
-        activeProfileId: Int
-    ): com.nuvio.tv.data.local.TrackPreferenceDataStore {
+        profiles: com.nuvio.tv.core.profile.ProfileManager
+    ): com.nuvio.tv.data.local.PersistedTrackPreference? {
         val audio = savedState.get<String>("cinemaAudioLanguage")?.takeIf { it.isNotBlank() }
-            ?: return trackPreferenceDataStore
+            ?: return null
         val args = PlayerNavigationArgs.from(savedState)
-        val contentId = args.contentId ?: return trackPreferenceDataStore
-        if (args.profileId != activeProfileId) return trackPreferenceDataStore
+        if (args.contentId == null || args.profileId != profiles.activeProfileId.value) return null
+        val intent = com.nuvio.tv.core.player.CinemaPlaybackIntent.decode(savedState.get<String>("cinemaIntent"))
+        if (intent != null && intent.profileRevision != profiles.profileSelectionRevision.value) return null
         val subtitleType = savedState.get<String>("cinemaSubtitleType")
         val sidecar = if (subtitleType == "ADDON") StreamSidecarSubtitles.forUrl(args.streamUrl)
             .firstOrNull { it.isStreamProvided && com.nuvio.tv.core.player.CinemaSelection.isBrazilianPortuguese(it.lang) }
         else null
-        val preference = com.nuvio.tv.data.local.PersistedTrackPreference(
-            subtitleType = subtitleType.takeIf { it == "INTERNAL" || sidecar != null },
-            subtitleLanguage = if (subtitleType == "INTERNAL") "pt-BR" else sidecar?.lang,
-            subtitleName = null,
-            subtitleTrackId = null,
-            subtitleIsForced = false.takeIf { subtitleType == "INTERNAL" },
-            addonSubtitleId = sidecar?.id,
-            addonSubtitleUrl = sidecar?.url,
-            addonSubtitleAddonName = sidecar?.addonName,
-            audioLanguage = audio,
-            audioName = null,
-            audioTrackId = null
-        )
-        return trackPreferenceDataStore.withInitialPreference(contentId, preference)
+        return cinemaPlaybackTracks(audio, subtitleType == "INTERNAL", sidecar)
     }
 
     private val postPlayRecommendationController = PostPlayRecommendationController(
@@ -239,6 +231,11 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch {
             profileManager.activeProfileId.collect { activeProfileId ->
                 if (activeProfileId != controller.profileId) controller.cancelSourceSelectionForProfileChange()
+            }
+        }
+        if (controller.cinemaIntent != null) viewModelScope.launch {
+            profileManager.profileSelectionRevision.collect {
+                if (!controller.ownsCinemaIntent()) controller.cancelCinemaSelection()
             }
         }
         // OLED screensaver: mirror playback-active (playing or buffering) so the idle

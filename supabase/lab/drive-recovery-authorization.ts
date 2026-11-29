@@ -38,7 +38,7 @@ export async function authorizeDriveRecovery(receipt: string, operation: Operati
         identity.oauthScope !== DRIVE_FILE || !Number.isSafeInteger(grant.expiresAtMs) || grant.expiresAtMs <= deps.now() ||
         (grant.role !== "PUBLISHER" && grant.role !== "RECEIVER") ||
         typeof grant.publisherDevice !== "string" || !grant.publisherDevice.trim() || grant.publisherDevice.length > 1024 ||
-        (grant.role === "PUBLISHER" && grant.publisherDevice !== identity.device) ||
+        ((grant.role === "PUBLISHER") !== (grant.publisherDevice === identity.device)) ||
         ((operation === "create" || operation === "confirm") && grant.role !== "PUBLISHER")) return;
 
     const fields: (keyof Identity)[] = ["actor", "owner", "device", "googleAccount", "oauthClient", "oauthScope"];

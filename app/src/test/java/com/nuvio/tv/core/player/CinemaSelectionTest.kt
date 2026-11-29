@@ -157,6 +157,55 @@ class CinemaSelectionTest {
         assertTrue(CinemaSelection.plan(emptyList(), CinemaFallback.ASK, checking = false) { emptyList() }.ranked.isEmpty())
     }
 
+    @Test
+    fun `prefetched binge and filename paths still require the correct episode and eligible source`() {
+        val wrong = stream("Audio: PT-BR", "Series.S01E04.720p.mkv", group = "previous-release")
+        val excluded = stream("Audio: PT-BR", "Series.S01E03.2160p.mkv", group = "previous-release")
+        val correct = stream("Audio: PT-BR", "Series.S01E03.720p.mkv", addon = "Fixture B")
+        val prefetched = listOf(wrong, excluded, correct)
+        val selection = continuation()
+        assertTrue(selection.rank(prefetched, bingeOnly = true).isEmpty())
+        assertTrue(selection.rank(prefetched, "Series.S01E04.720p.mkv", filenameOnly = true).isEmpty())
+        assertEquals(correct, selection.rank(prefetched, "Series.S01E03.720p.mkv", filenameOnly = true).single().stream)
+        assertEquals(correct, selection.rank(prefetched).single().stream)
+    }
+
+    @Test
+    fun `automatic fallback waits for the eligible preferred pool and keeps verified tracks`() {
+        val alternative = stream("Audio: JA", "Series.S01E03.720p.mkv").copy(subtitles = listOf(sidecar))
+        val preferred = stream("Audio: PT-BR", "Series.S01E03.720p.mkv")
+        val checking = preferred.copy(debridCacheStatus = StreamDebridCacheStatus("synthetic", "Fixture", StreamDebridCacheState.CHECKING))
+        val automatic = continuation(CinemaFallback.AUTOMATIC)
+        assertTrue(automatic.rank(listOf(alternative), allowAlternative = false).isEmpty())
+        assertTrue(automatic.rank(listOf(alternative, checking)).isEmpty())
+        assertTrue(continuation(CinemaFallback.ASK).rank(listOf(alternative)).isEmpty())
+        assertTrue(continuation().rank(listOf(alternative)).isEmpty())
+        assertEquals(preferred, automatic.rank(listOf(alternative, preferred)).single().stream)
+        val pick = automatic.rank(listOf(alternative)).single()
+        assertEquals(subtitled, pick.language)
+        assertEquals("ja", pick.audioLanguage)
+        assertEquals(sidecar, pick.sidecar)
+        assertTrue(CinemaSelection.matchesResolved(pick, episode, alternative))
+        assertFalse(CinemaSelection.matchesResolved(pick, episode, alternative.copy(subtitles = emptyList())))
+        assertFalse(CinemaSelection.matchesResolved(pick, episode, alternative.copy(
+            behaviorHints = alternative.behaviorHints?.copy(filename = "Series.S01E04.720p.mkv")
+        )))
+    }
+
+    @Test
+    fun `Cinema launch intent cannot be reused after a profile round trip`() {
+        val intent = CinemaPlaybackIntent(dubbed, 9)
+        assertEquals(intent, CinemaPlaybackIntent.decode(intent.encode()))
+        assertTrue(intent.owns(1, 1, 9))
+        assertFalse(intent.owns(1, 2, 10))
+        assertFalse(intent.owns(1, 1, 11))
+        assertNull(CinemaPlaybackIntent.decode(null))
+        assertNull(CinemaPlaybackIntent.decode("9:unknown"))
+    }
+
+    private fun continuation(fallback: CinemaFallback = CinemaFallback.MANUAL) =
+        CinemaContinuation(episode, inputs, DebridStreamPreferences(), settings.copy(fallback = fallback), device, dubbed)
+
     private fun select(
         streams: List<Stream>,
         target: CinemaTarget = movie,

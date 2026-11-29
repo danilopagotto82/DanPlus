@@ -1,6 +1,9 @@
 package com.nuvio.tv.ui.screens.player
 import com.nuvio.tv.data.local.StreamAutoPlayMode
 import com.nuvio.tv.core.player.StreamAutoPlaySelector
+import com.nuvio.tv.core.player.CinemaCandidate
+import com.nuvio.tv.core.player.CinemaContinuation
+import com.nuvio.tv.core.player.CinemaSelection
 import com.nuvio.tv.data.local.InternalPlayerEngine
 
 import android.os.SystemClock
@@ -17,6 +20,8 @@ import com.nuvio.tv.core.util.findCause
 import com.nuvio.tv.domain.model.Stream
 import com.nuvio.tv.ui.screens.player.iec.LiveDirectAudioPlayback
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -24,6 +29,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private const val MAX_STARTUP_AUTO_RETRIES = 2
 private const val MAX_AUTO_RETRIES = 2
@@ -1085,7 +1091,7 @@ internal fun PlayerRuntimeController.advanceToNextLiveSource(
     allowAfterFirstFrame: Boolean = false,
     offerMpvOnExhaustion: Boolean = false
 ): Boolean {
-    if (!sourceSelectedAutomatically || isInBackground || activeProfileId.value != profileId) return false
+    if (!sourceSelectedAutomatically || isInBackground || activeProfileId.value != profileId || !ownsCinemaIntent()) return false
     if (debridResolveJob?.isActive == true) return false
     if (!allowAfterFirstFrame && hasPresentedPlayback) return false
     if (sourceFailoverJob?.isActive == true) return true
@@ -1108,13 +1114,13 @@ internal fun PlayerRuntimeController.advanceToNextLiveSource(
 
     fun stillCurrent(): Boolean = sourceFailoverWindow === window &&
         window.matches(currentSourceRequestKey(), activeProfileId.value, currentAddonName) &&
-        currentStreamUrl == failedUrl && sourceSelectedAutomatically && !isInBackground
+        currentStreamUrl == failedUrl && sourceSelectedAutomatically && !isInBackground && ownsCinemaIntent()
 
     if (sourceFailoverTimeoutJob?.isActive != true) {
         sourceFailoverTimeoutJob = scope.launch {
             delay(remainingMs)
             if (sourceFailoverWindow === window &&
-                window.matches(currentSourceRequestKey(), activeProfileId.value, currentAddonName)
+                window.matches(currentSourceRequestKey(), activeProfileId.value, currentAddonName) && ownsCinemaIntent()
             ) {
                 sourceFailoverTimeoutJob = null
                 sourceSwitchStartPositionMs = captureSourceSwitchPosition(window.positionMs)
@@ -1129,18 +1135,33 @@ internal fun PlayerRuntimeController.advanceToNextLiveSource(
 
     // LAZY keeps the owner registered even when the initial list is already complete.
     sourceFailoverJob = scope.launch(start = CoroutineStart.LAZY) {
-        var candidate = nextFailoverSource(window)
-        while (stillCurrent() && stillWaitingForData() && window.remainingMs(SystemClock.elapsedRealtime()) > 0L) {
+        var cinemaUnavailable = false
+        val cinema = try {
+            if (cinemaIntent == null) null else {
+                val request = checkNotNull(currentSourceStreamsRequest())
+                cinemaContinuation(
+                    cinemaTarget(request.videoId, request.season, request.episode), currentPlayerSettingsForReport,
+                    streamAddonsFor(request.videoId).map { it.displayName }.toSet()
+                )
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            cinemaUnavailable = true
+            null
+        }
+        var candidate = if (cinemaUnavailable) null else nextFailoverSource(window, cinema)
+        while (!cinemaUnavailable && stillCurrent() && stillWaitingForData() && window.remainingMs(SystemClock.elapsedRealtime()) > 0L) {
             if (candidate == null) {
                 if (sourceStreamsCacheRequestKey == requestKey && sourceStreamsFetchCompleted) break
                 showSourceFailoverOverlay(context.getString(R.string.player_source_recovery_searching))
                 if (sourceStreamsJob?.isActive != true) loadSourceStreams(forceRefresh = false)
                 delay(FAILOVER_SOURCE_LIST_POLL_MS)
-                candidate = nextFailoverSource(window)
+                candidate = nextFailoverSource(window, cinema)
                 continue
             }
 
-            val next = candidate
+            val (next, cinemaCandidate) = candidate
             SourceFailoverSelection.failoverKey(next)?.let(window.attemptedKeys::add)
             SourceFailoverSelection.debridKey(next)?.let(window.attemptedKeys::add)
             val name = next.getDisplayName().lineSequence().first().take(100)
@@ -1159,12 +1180,13 @@ internal fun PlayerRuntimeController.advanceToNextLiveSource(
             val address = SourceFailoverSelection.addressKey(resolvedUrl)
             if (resolved != null && address != null &&
                 address != SourceFailoverSelection.addressKey(failedUrl) &&
+                (cinemaCandidate == null || CinemaSelection.matchesResolved(cinemaCandidate, checkNotNull(cinema).target, resolved)) &&
                 deadSourceStreamUrls.none { SourceFailoverSelection.addressKey(it) == address }
             ) {
                 markFailedSource(failedUrl)
                 if (serverPlayback.session(failedUrl) != null) stopServerPlayback()
                 sourceFailoverJob = null
-                switchToSourceStream(resolved, automatic = true, carriedPositionMs = window.positionMs)
+                switchToSourceStream(resolved, automatic = true, carriedPositionMs = window.positionMs, cinemaCandidate = cinemaCandidate)
                 return@launch
             }
 
@@ -1173,7 +1195,7 @@ internal fun PlayerRuntimeController.advanceToNextLiveSource(
             }
             SourceFailoverSelection.failoverKey(next)?.let { deadSourceStreamUrls.add(it) }
             _uiState.update { it.copy(deadSourceStreamUrls = deadSourceStreamUrls.toSet()) }
-            candidate = nextFailoverSource(window)
+            candidate = nextFailoverSource(window, cinema)
         }
         sourceFailoverJob = null
         if (!stillCurrent()) return@launch
@@ -1223,10 +1245,14 @@ private fun PlayerRuntimeController.stopSourceStreamSearch() {
     _uiState.update { it.copy(isLoadingSourceStreams = false) }
 }
 
-private fun PlayerRuntimeController.nextFailoverSource(window: SourceFailoverWindow): Stream? {
+private suspend fun PlayerRuntimeController.nextFailoverSource(
+    window: SourceFailoverWindow,
+    cinema: CinemaContinuation?
+): Pair<Stream, CinemaCandidate?>? {
     val state = _uiState.value
     val streams = state.sourceAllStreams
     if (streams.isEmpty()) return null
+    if (cinema != null && sourceStreamsCacheRequestKey != window.requestKey) return null
     val serverTarget = serverPlayback.session(currentStreamUrl)?.target
     val currentIdx = findCurrentStreamIndex(
         streams = streams,
@@ -1246,12 +1272,27 @@ private fun PlayerRuntimeController.nextFailoverSource(window: SourceFailoverWin
     }
     val request = currentSourceStreamsRequest()
     val settings = currentPlayerSettingsForReport
-    val regexMatches = if (settings.streamAutoPlayMode == StreamAutoPlayMode.REGEX_MATCH) {
+    val regexMatches = if (cinema == null && settings.streamAutoPlayMode == StreamAutoPlayMode.REGEX_MATCH) {
         StreamAutoPlaySelector.filterByAutoPlayRegex(streams, settings.streamAutoPlayRegex).toSet()
     } else null
     val currentLabel = listOfNotNull(currentFilename, state.currentStreamName, state.currentStreamDescription).joinToString(" ")
     val wantsRemux = REMUX_SOURCE.containsMatchIn(currentLabel)
     val wantsDub = DUBBED_SOURCE.containsMatchIn(currentLabel)
+    val cinemaCandidates = cinema?.let {
+        val excluded = deadSourceStreamUrls + window.attemptedKeys
+        val deadAddresses = excluded.mapNotNullTo(HashSet(), SourceFailoverSelection::addressKey)
+        val eligible = streams.filterIndexed { index, stream ->
+            index != currentIdx && stream.addonName == window.addonName &&
+                SourceFailoverSelection.isAutoFailoverPlayable(stream, request?.season, request?.episode) &&
+                SourceFailoverSelection.failoverKey(stream) !in excluded &&
+                SourceFailoverSelection.debridKey(stream) !in excluded &&
+                SourceFailoverSelection.addressKey(stream.getStreamUrl()) !in deadAddresses
+        }
+        val allowAlternative = sourceStreamsFetchCompleted
+        withContext(Dispatchers.Default) {
+            it.rank(eligible, allowAlternative = allowAlternative).associateBy { candidate -> candidate.stream }
+        }
+    }
     return SourceFailoverSelection.selectNext(
         streams = streams,
         currentIndex = currentIdx,
@@ -1266,12 +1307,13 @@ private fun PlayerRuntimeController.nextFailoverSource(window: SourceFailoverWin
             HostSpeeds.keyOf(stream.getStreamUrl())?.let { HostSpeeds.get(it)?.perDownloadBps }
         },
         matchesProfile = { stream ->
+            if (cinemaCandidates != null) return@selectNext stream in cinemaCandidates
             val label = listOfNotNull(stream.behaviorHints?.filename, stream.name, stream.title, stream.description).joinToString(" ")
             (regexMatches == null || stream in regexMatches) &&
                 (!wantsRemux || REMUX_SOURCE.containsMatchIn(label)) &&
                 (!wantsDub || DUBBED_SOURCE.containsMatchIn(label))
         }
-    )
+    )?.let { it to cinemaCandidates?.get(it) }
 }
 
 private val REMUX_SOURCE = Regex("""\bremux\b""", RegexOption.IGNORE_CASE)

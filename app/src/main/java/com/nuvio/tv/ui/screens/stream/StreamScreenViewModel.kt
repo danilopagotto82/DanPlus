@@ -27,6 +27,8 @@ import com.nuvio.tv.core.player.AutoPlaySelection
 import com.nuvio.tv.core.player.CinemaCandidate
 import com.nuvio.tv.core.player.CinemaDevice
 import com.nuvio.tv.core.player.CinemaLanguage
+import com.nuvio.tv.core.player.CinemaPlaybackIntent
+import com.nuvio.tv.core.player.alternative
 import com.nuvio.tv.core.player.CinemaQuality
 import com.nuvio.tv.core.player.CinemaRemember
 import com.nuvio.tv.core.player.CinemaSelection
@@ -1874,6 +1876,7 @@ class StreamScreenViewModel @Inject constructor(
             }
         }.joinToString("\n").takeIf { it.isNotBlank() }
         return playback.copy(
+            cinemaIntent = CinemaPlaybackIntent(checkNotNull(cinemaRequestedLanguage), playbackProfileRevision).encode(),
             cinemaAudioLanguage = pick.audioLanguage,
             cinemaSubtitleType = when {
                 pick.embeddedSubtitle -> "INTERNAL"
@@ -2918,17 +2921,13 @@ data class StreamPlaybackInfo(
     val audioDelayLanguage: String? = null,
     val isServerStream: Boolean = false,
     val cinemaAudioLanguage: String? = null,
-    val cinemaSubtitleType: String? = null
+    val cinemaSubtitleType: String? = null,
+    val cinemaIntent: String? = null
 )
 
 private fun playbackUrlFor(playbackInfo: StreamPlaybackInfo): String? =
     playbackInfo.url?.takeIf { it.isNotBlank() }
         ?: if (playbackInfo.isTorrent) playbackInfo.infoHash?.let { "torrent://$it" } else null
-
-private fun CinemaLanguage.alternative() = when (this) {
-    CinemaLanguage.DUBBED -> CinemaLanguage.SUBTITLED
-    CinemaLanguage.SUBTITLED -> CinemaLanguage.DUBBED
-}
 
 private fun Stream.isReadyForDebridPreparation(): Boolean =
     getStreamUrl() == null &&

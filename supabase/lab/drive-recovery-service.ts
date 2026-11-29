@@ -139,6 +139,22 @@ function sameIdentity(left: Identity, right: Identity): boolean {
         left.googleAccount === right.googleAccount && left.oauthClient === right.oauthClient && left.oauthScope === right.oauthScope;
 }
 
+/** Revokes both redeemed receipts and outstanding pairing codes for an installation. */
+export async function revokeDriveRecoveryDevice(
+    ownerInteraction: Request, device: string, deps: Dependencies,
+): Promise<void> {
+    const owner = await deps.authenticate(ownerInteraction);
+    requireCondition(owner?.owner && owner.actor === owner.owner && fileId.test(device), 403);
+    await deps.exclusive(owner.owner, async state => {
+        for (const [key, pending] of Object.entries(state.approvals)) {
+            if (pending.consent.identity.device === device) delete state.approvals[key];
+        }
+        for (const [key, grant] of Object.entries(state.grants)) {
+            if (grant.identity.device === device) delete state.grants[key];
+        }
+    });
+}
+
 /** Server-only entry for the owner's explicit, authenticated confirmation in the pairing UI. */
 export async function recordDriveRecoveryApproval(
     ownerInteraction: Request,
@@ -254,6 +270,8 @@ export async function handleDriveRecoveryLab(request: Request, deps: Dependencie
                         ownedProfiles: deps.ownedProfiles, now: deps.now,
                     });
                     requireCondition(consent, 403);
+                    requireCondition(!Object.values(state.grants).some(grant =>
+                        grant.identity.device === device && grant.expiresAtMs > now && grant.role !== consent.role), 409);
                     const scope = await namespace(consent);
                     const index = state.indexes[scope];
                     if (consent.role === "PUBLISHER") {

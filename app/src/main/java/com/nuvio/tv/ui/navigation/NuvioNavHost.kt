@@ -701,7 +701,8 @@ private fun PlaybackNavHost(
                                 audioDelayMs = playbackInfo.audioDelayMs,
                                 audioDelayLanguage = playbackInfo.audioDelayLanguage,
                                 cinemaAudioLanguage = playbackInfo.cinemaAudioLanguage,
-                                cinemaSubtitleType = playbackInfo.cinemaSubtitleType
+                                cinemaSubtitleType = playbackInfo.cinemaSubtitleType,
+                                cinemaIntent = playbackInfo.cinemaIntent
                             )
                         )
                     }
@@ -926,6 +927,11 @@ private fun PlaybackNavHost(
                     defaultValue = null
                 },
                 navArgument("cinemaSubtitleType") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
+                navArgument("cinemaIntent") {
                     type = NavType.StringType
                     nullable = true
                     defaultValue = null

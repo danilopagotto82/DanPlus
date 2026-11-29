@@ -48,6 +48,8 @@ class DriveRecoveryPublisherTest {
             consent.identity.copy(oauthClient = "other"), consent.identity.copy(oauthScope = "broader"))) {
             recoveryFails<IllegalArgumentException> { lab.publisher(lab.access(consent, changed)).publish(null, LAB_PIN) }
         }
+        val receiverOnPublisher = consent.copy(role = DriveRecoveryRole.RECEIVER)
+        recoveryFails<IllegalArgumentException> { lab.access(receiverOnPublisher).authorize(DriveRecoveryRole.RECEIVER) }
         assertEquals(0, lab.captures)
         assertEquals(0, lab.drive.writes)
     }

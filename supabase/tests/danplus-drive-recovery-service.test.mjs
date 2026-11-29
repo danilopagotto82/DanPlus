@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { test } from "node:test";
 import { DRIVE_FILE, PURPOSE } from "../lab/drive-recovery-authorization.ts";
 import { emptyRecoveryState, handleDriveRecoveryLab, postgresRecoveryIndex,
-    recordDriveRecoveryApproval } from "../lab/drive-recovery-service.ts";
+    recordDriveRecoveryApproval, revokeDriveRecoveryDevice } from "../lab/drive-recovery-service.ts";
 
 const encoder = new TextEncoder();
 const owner = "11111111-1111-4111-8111-111111111111";
@@ -130,9 +130,11 @@ async function lab(t) {
         return json;
     }
     const call = async (device, body, code, changes) => send(await signed(device, body, changes), code);
-    const approve = (device, role, { actor = "owner", scope = [...profiles] } = {}) => recordDriveRecoveryApproval(
-        new Request("http://127.0.0.1/owner-portal", { headers: { Authorization: "Bearer synthetic-" + actor } }),
-        { purpose: PURPOSE, device, role, publisherDevice: "pub", profiles: scope, expiresAtMs: clock + 600_000 }, deps,
+    const interaction = actor => new Request("http://127.0.0.1/owner-portal", {
+        headers: { Authorization: "Bearer synthetic-" + actor },
+    });
+    const approve = (device, role, { actor = "owner", scope = [...profiles], publisherDevice = "pub" } = {}) => recordDriveRecoveryApproval(
+        interaction(actor), { purpose: PURPOSE, device, role, publisherDevice, profiles: scope, expiresAtMs: clock + 600_000 }, deps,
     );
     async function consent(device, role, code = 200) {
         const approval = await approve(device, role);
@@ -143,7 +145,8 @@ async function lab(t) {
         }
         return result.receipt;
     }
-    return { files, googleLog, signed, send, call, consent, approve, devices, profiles, advance: ms => { clock += ms; } };
+    const revoke = (device, actor = "owner") => revokeDriveRecoveryDevice(interaction(actor), device, deps);
+    return { files, googleLog, signed, send, call, consent, approve, revoke, devices, profiles, advance: ms => { clock += ms; } };
 }
 
 test("separate grants discover a confirmed immutable snapshot through the backend; receiver cannot publish", async t => {
@@ -227,4 +230,23 @@ test("refuses delegation, foreign permissionId, wrong key, replay, stale signatu
     await fixture.call("recv", read, 403);
     await fixture.call("recv", { operation: "revoke", receipt: recv });
     await fixture.call("recv", read, 403);
+});
+
+test("installation roles are exclusive and owner revocation invalidates receipts and pending approvals", async t => {
+    const fixture = await lab(t);
+    const pub = await fixture.consent("pub", "PUBLISHER");
+    const recv = await fixture.consent("recv", "RECEIVER");
+    await assert.rejects(fixture.approve("pub", "RECEIVER"), { status: 403 });
+    const crossScope = await fixture.approve("recv", "PUBLISHER", { publisherDevice: "recv", scope: ["profile-a"] });
+    await fixture.call("recv", { operation: "consent", purpose: PURPOSE, approval: crossScope }, 409);
+    const pending = await fixture.approve("recv", "RECEIVER");
+    await assert.rejects(fixture.revoke("recv", "delegate"), { status: 403 });
+    await fixture.call("recv", { operation: "discover", receipt: recv });
+    await fixture.revoke("recv");
+    await fixture.call("recv", { operation: "consent", purpose: PURPOSE, approval: pending }, 403);
+    await fixture.call("recv", { operation: "create", receipt: recv }, 403);
+    await fixture.call("recv", { operation: "confirm", receipt: recv }, 403);
+    await fixture.call("recv", { operation: "discover", receipt: recv }, 403);
+    await fixture.call("pub", { operation: "discover", receipt: pub });
+    assert.equal(fixture.files.size, 0);
 });

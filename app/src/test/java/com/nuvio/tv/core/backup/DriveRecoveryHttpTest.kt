@@ -93,7 +93,8 @@ class DriveRecoveryHttpTest {
             .put("googleAccount", identity.googleAccount).put("oauthClient", identity.oauthClient)
             .put("oauthScope", identity.oauthScope).put("device", identity.device))
         .put("role", role.name).put("profiles", JSONArray(listOf("stable-profile")))
-        .put("publisherDevice", identity.device).put("expiresAtMs", 101)
+        .put("publisherDevice", if (role == DriveRecoveryRole.PUBLISHER) identity.device else "publisher")
+        .put("expiresAtMs", 101)
 
     private fun client(respond: (JSONObject) -> JSONObject): DriveRecoveryHttp {
         val mock = OkHttpClient.Builder().addInterceptor { chain ->

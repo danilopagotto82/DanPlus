@@ -6,7 +6,6 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.nuvio.tv.core.profile.ProfileManager
 import kotlinx.coroutines.flow.first
-import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -15,12 +14,6 @@ class TrackPreferenceDataStore @Inject constructor(
     private val factory: ProfileDataStoreFactory,
     private val profileManager: ProfileManager
 ) {
-    private val initialPreference = AtomicReference<Pair<String, PersistedTrackPreference>?>(null)
-
-    /** Seeds the existing restore path for one launch without writing a preference to disk. */
-    internal fun withInitialPreference(contentId: String, preference: PersistedTrackPreference): TrackPreferenceDataStore =
-        TrackPreferenceDataStore(factory, profileManager).apply { initialPreference.set(contentId to preference) }
-
     companion object {
         private const val FEATURE = "track_preference"
         private const val SUB_TYPE = "sub_type"
@@ -72,8 +65,7 @@ class TrackPreferenceDataStore @Inject constructor(
         }
     }
 
-    suspend fun load(contentId: String): PersistedTrackPreference? {
-        val initial = initialPreference.getAndSet(null)?.takeIf { it.first == contentId }?.second
+    suspend fun load(contentId: String, playbackPreference: PersistedTrackPreference? = null): PersistedTrackPreference? {
         val prefs = store().data.first()
         val subType = prefs[key(SUB_TYPE, contentId)]
         val audioLang = prefs[key(AUDIO_LANG, contentId)]
@@ -84,7 +76,7 @@ class TrackPreferenceDataStore @Inject constructor(
             audioLang == null &&
             audioName == null &&
             audioTrackId == null &&
-            initial == null
+            playbackPreference == null
         ) return null
         val saved = PersistedTrackPreference(
             subtitleType = subType,
@@ -99,11 +91,11 @@ class TrackPreferenceDataStore @Inject constructor(
             audioName = audioName,
             audioTrackId = audioTrackId
         )
-        if (initial == null) return saved
-        return if (initial.subtitleType != null) initial else saved.copy(
-            audioLanguage = initial.audioLanguage,
-            audioName = initial.audioName,
-            audioTrackId = initial.audioTrackId
+        if (playbackPreference == null) return saved
+        return if (playbackPreference.subtitleType != null) playbackPreference else saved.copy(
+            audioLanguage = playbackPreference.audioLanguage,
+            audioName = playbackPreference.audioName,
+            audioTrackId = playbackPreference.audioTrackId
         )
     }
 

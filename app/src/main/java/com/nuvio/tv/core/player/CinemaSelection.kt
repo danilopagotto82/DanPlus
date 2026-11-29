@@ -9,6 +9,7 @@ import com.nuvio.tv.domain.model.DebridStreamQuality
 import com.nuvio.tv.domain.model.DebridStreamResolution
 import com.nuvio.tv.domain.model.DebridStreamVisualTag
 import com.nuvio.tv.domain.model.Stream
+import com.nuvio.tv.domain.model.StreamDebridCacheState
 import com.nuvio.tv.domain.model.Subtitle
 import com.nuvio.tv.domain.model.normalizeLanguageCode
 import java.util.Locale
@@ -32,6 +33,38 @@ internal data class CinemaCandidate(
 )
 
 internal data class CinemaPlan(val ranked: List<CinemaCandidate>, val askBeforePlaying: Boolean = false)
+
+internal class CinemaContinuation(
+    val target: CinemaTarget,
+    private val inputs: AutoPlaySelection.Inputs,
+    private val preferences: DebridStreamPreferences,
+    private val settings: CinemaPreferences,
+    private val device: CinemaDevice,
+    private val language: CinemaLanguage
+) {
+    fun rank(
+        streams: List<Stream>,
+        nextFilename: String? = null,
+        bingeOnly: Boolean = false,
+        filenameOnly: Boolean = false,
+        allowAlternative: Boolean = true
+    ): List<CinemaCandidate> {
+        fun eligible(wanted: CinemaLanguage): List<CinemaCandidate> {
+            val ranked = CinemaSelection.candidates(streams, inputs, preferences, settings, device, target, wanted, nextFilename)
+                .filter { !filenameOnly || (nextFilename != null && FilenameEpisodeMatcher.matches(it.stream.behaviorHints?.filename, nextFilename)) }
+            if (bingeOnly) {
+                val group = inputs.preferredBingeGroup ?: return emptyList()
+                val match = StreamAutoPlaySelector.selectBingeGroupMatch(ranked.map { it.stream }, group)
+                return ranked.filter { it.stream == match || it.stream.behaviorHints?.bingeGroup == group }
+            }
+            return ranked
+        }
+        val preferred = eligible(language)
+        if (preferred.isNotEmpty() || !allowAlternative || settings.fallback != CinemaFallback.AUTOMATIC) return preferred
+        if (streams.any { it.debridCacheStatus?.state == StreamDebridCacheState.CHECKING }) return emptyList()
+        return eligible(language.alternative())
+    }
+}
 
 internal object CinemaSelection {
     private const val MAX_METADATA_LENGTH = 2_048
@@ -176,6 +209,13 @@ internal object CinemaSelection {
     }
 
     fun isBrazilianPortuguese(language: String) = portugueseBr.matches(language.trim())
+
+    fun matchesResolved(candidate: CinemaCandidate, target: CinemaTarget, resolved: Stream): Boolean {
+        if (!matchesIdentity(resolved, target)) return false
+        val tracks = languageCandidate(resolved, target.originalLanguage, candidate.language) ?: return false
+        return tracks.audioLanguage == candidate.audioLanguage && tracks.embeddedSubtitle == candidate.embeddedSubtitle &&
+            (candidate.sidecar == null || candidate.sidecar in resolved.subtitles)
+    }
 
     private fun normalizedLanguage(value: String?): String? {
         val base = normalizeLanguageCode(value)?.replace('_', '-')?.substringBefore('-') ?: return null

@@ -48,7 +48,7 @@ internal class DriveRecoveryAccess(
         require(listOf(identity.owner, identity.googleAccount, identity.oauthClient, identity.device, consent.publisherDevice).all {
             it.isNotBlank() && it.length <= 1024
         })
-        require(role != DriveRecoveryRole.PUBLISHER || identity.device == consent.publisherDevice)
+        require((role == DriveRecoveryRole.PUBLISHER) == (identity.device == consent.publisherDevice))
         require(consent.profiles.size in 1..32 && consent.profiles.all { it.isNotBlank() && it.length <= 256 })
         return consent.copy(profiles = consent.profiles.toSet())
     }

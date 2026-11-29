@@ -4765,6 +4765,8 @@
     <string name="cinema_remember_playback">This time only</string>
     <string name="cinema_remember_series">For this series</string>
     <string name="cinema_no_match">No compatible source for the chosen language could be verified.</string>
+    <string name="cinema_continuing_dubbed">Continuing with a dubbed source</string>
+    <string name="cinema_continuing_subtitled">Continuing with a subtitled source</string>
     <string name="cinema_playing_dubbed">Use dubbed alternative</string>
     <string name="cinema_playing_subtitled">Use subtitled alternative</string>
     <string name="cinema_alternate_source">The first source failed. Another compatible source was selected.</string>

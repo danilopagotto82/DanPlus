@@ -115,12 +115,19 @@ class PlayerRuntimeController(
     internal val serverStreams: ServerStreams,
     internal val profileId: Int,
     internal val activeProfileId: kotlinx.coroutines.flow.StateFlow<Int>,
+    internal val activeProfileRevision: kotlinx.coroutines.flow.StateFlow<Long>,
+    internal val cinemaSettingsStore: com.nuvio.tv.data.local.CinemaSettingsStore,
+    initialCinemaTrackPreference: com.nuvio.tv.data.local.PersistedTrackPreference?,
     savedStateHandle: SavedStateHandle,
     internal val scope: CoroutineScope
 ) {
 
     /** Resolved once so every `context.getString(...)` here follows the app language. */
     internal val context: Context = context.withAppLocale()
+    internal val cinemaIntent = com.nuvio.tv.core.player.CinemaPlaybackIntent.decode(savedStateHandle.get<String>("cinemaIntent"))
+    internal var cinemaTrackPreference = initialCinemaTrackPreference
+
+    internal fun ownsCinemaIntent(): Boolean = cinemaIntent?.owns(profileId, activeProfileId.value, activeProfileRevision.value) ?: true
 
     companion object {
         private val CONVERTIBLE_DV_PROFILES = setOf("5", "7")
@@ -786,7 +793,8 @@ class PlayerRuntimeController(
     internal var mpvHi10pGnextSoftwareFallbackEnabledSetting: Boolean = false
     internal var mpvHardwareDecodeModeSetting: MpvHardwareDecodeMode = MpvHardwareDecodeMode.AUTO_SAFE
     internal var mpvPreferredAudioLanguages: List<String> = emptyList()
-    internal var sourceSelectedAutomatically = navigationArgs.sourceSelectedAutomatically
+    internal var sourceSelectedAutomatically = navigationArgs.sourceSelectedAutomatically ||
+        (cinemaIntent != null && ownsCinemaIntent())
     internal var currentStreamBingeGroup: String? = navigationArgs.bingeGroup
     internal var recordedPluginPlayIdentity: String? = null
     // Per-device delay + current stream's behaviorHints.audioDelayMs + the user's tweak on that stream.

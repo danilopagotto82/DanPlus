@@ -4734,6 +4734,8 @@
     <string name="cinema_remember_playback">Só desta vez</string>
     <string name="cinema_remember_series">Nesta série</string>
     <string name="cinema_no_match">Nenhuma fonte compatível com o idioma escolhido pôde ser confirmada.</string>
+    <string name="cinema_continuing_dubbed">Continuando com uma fonte dublada</string>
+    <string name="cinema_continuing_subtitled">Continuando com uma fonte legendada</string>
     <string name="cinema_playing_dubbed">Usar alternativa dublada</string>
     <string name="cinema_playing_subtitled">Usar alternativa legendada</string>
     <string name="cinema_alternate_source">A fonte inicial falhou. Será usada outra fonte compatível.</string>
