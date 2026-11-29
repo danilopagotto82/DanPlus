@@ -148,38 +148,26 @@ internal fun ScoutTasteHero(state: ScoutTasteState, focus: (String) -> Modifier,
         }
         if (summary.isEmpty) return@Column
         ScoutTasteHead(state)
-        val themes = summary.recurringThemes.take(TASTE_LINES)
-        val chartWidth = if (themes.isEmpty()) TASTE_CHART_WIDTH else 210.dp
-        val decadesWidth = if (themes.isEmpty()) TASTE_DECADES_WIDTH else 190.dp
         Row(
             modifier = Modifier.offset(x = -NuvioTheme.spacing.xs).padding(top = CHARTS_DROP),
             horizontalArrangement = Arrangement.spacedBy(CHART_GAP)
         ) {
             val genres = summary.genres.mapNotNull { bar -> genreName(bar.key)?.let { bar to it } }.take(TASTE_LINES)
-            ScoutChart(stringResource(R.string.scout_taste_genres), chartWidth) {
+            ScoutChart(stringResource(R.string.scout_taste_genres), TASTE_CHART_WIDTH) {
                 ScoutChartLines(genres.size) {
                     genres.forEachIndexed { index, (bar, name) ->
                         ScoutGenreRow(name, bar.share, index == 0, onClick = { onGenre(bar.key) }, modifier = focus("taste_genre_${bar.key}"))
                     }
                 }
             }
-            ScoutChart(stringResource(R.string.scout_taste_decades), decadesWidth) {
+            ScoutChart(stringResource(R.string.scout_taste_decades), TASTE_DECADES_WIDTH) {
                 ScoutDecades(summary.decades)
             }
             val countries = summary.countries.take(TASTE_LINES)
-            ScoutChart(stringResource(R.string.scout_taste_from), chartWidth) {
+            ScoutChart(stringResource(R.string.scout_taste_from), TASTE_CHART_WIDTH) {
                 ScoutChartLines(countries.size) {
                     countries.forEachIndexed { index, bar ->
                         ScoutBarLine(countryName(bar.key), bar.share, index == 0, Modifier.padding(horizontal = NuvioTheme.spacing.xs, vertical = NuvioTheme.spacing.xxs))
-                    }
-                }
-            }
-            if (themes.isNotEmpty()) {
-                ScoutChart(stringResource(R.string.cinema_taste_themes), chartWidth) {
-                    ScoutChartLines(themes.size) {
-                        themes.forEachIndexed { index, theme ->
-                            ScoutBarLine(theme.key, theme.share, index == 0, Modifier.padding(horizontal = NuvioTheme.spacing.xs))
-                        }
                     }
                 }
             }
@@ -190,11 +178,7 @@ internal fun ScoutTasteHero(state: ScoutTasteState, focus: (String) -> Modifier,
 /** Same title line and same body height for every chart, however much each one has to show. */
 @Composable
 private fun ScoutChart(title: String, width: Dp, body: @Composable () -> Unit) {
-    Column(
-        Modifier.width(width).scoutPanel(RoundedCornerShape(NuvioTheme.radii.lg))
-            .padding(NuvioTheme.spacing.xs),
-        verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
-    ) {
+    Column(Modifier.width(width), verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)) {
         Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = NuvioTheme.colors.TextPrimary, modifier = Modifier.padding(horizontal = NuvioTheme.spacing.xs))
         Box(Modifier.fillMaxWidth().height(CHART_BODY)) { body() }
     }
@@ -398,12 +382,6 @@ internal fun ScoutTasteDialogs(
 private fun ScoutTasteHead(state: ScoutTasteState) {
     val summary = state.summary
     val genres = summary.genres.mapNotNull { genreName(it.key) }.take(2)
-    val identity = when (summary.genres.firstOrNull()?.key?.toIntOrNull()) {
-        12, 28 -> R.string.cinema_taste_adventure
-        53, 9648 -> R.string.cinema_taste_suspense
-        878, 14 -> R.string.cinema_taste_worlds
-        else -> R.string.cinema_taste_explorer
-    }
     val decades = summary.topDecades.map { decadeName(it) }
     val headline = buildString {
         if (genres.size >= 2) append(stringResource(R.string.scout_taste_headline_two, genres[0], genres[1]))
@@ -426,9 +404,6 @@ private fun ScoutTasteHead(state: ScoutTasteState) {
         verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
     ) {
         if (headline.isNotBlank()) {
-            if (state.titlesUsed >= SCOUT_TASTE_MIN_TITLES) {
-                Text(stringResource(identity), style = MaterialTheme.typography.titleLarge, color = Color(0xFFD8B675))
-            }
             Text(headline, style = MaterialTheme.typography.headlineLarge, color = NuvioTheme.colors.TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         if (lately != null) {
@@ -589,6 +564,6 @@ private fun ScoutLearn(
 private fun ScoutTrack(share: Float, modifier: Modifier, strongest: Boolean = true) {
     val shape = RoundedCornerShape(NuvioTheme.radii.full)
     Box(modifier.height(NuvioTheme.spacing.sm).background(NuvioTheme.colors.TextPrimary.copy(alpha = .12f), shape)) {
-        Box(Modifier.fillMaxHeight().fillMaxWidth(share.coerceIn(0f, 1f)).alpha(if (strongest) 1f else SOFTER_BAR).background(Color(0xFFD8B675), shape))
+        Box(Modifier.fillMaxHeight().fillMaxWidth(share.coerceIn(0f, 1f)).alpha(if (strongest) 1f else SOFTER_BAR).background(NuvioTheme.colors.Secondary, shape))
     }
 }

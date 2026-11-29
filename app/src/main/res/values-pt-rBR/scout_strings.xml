@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="scout_title">Surpreenda-me</string>
-    <string name="scout_show_in_menu">Mostrar Surpreenda-me no menu</string>
+    <string name="scout_title">Descubra-me</string>
+    <string name="scout_show_in_menu">Mostrar Descubra-me no menu</string>
     <string name="scout_rate">Avaliar</string>
     <string name="scout_rate_not_for_me">Não é para mim</string>
     <string name="scout_rate_like">Gostei</string>
@@ -41,7 +41,7 @@
     </plurals>
     <string name="scout_your_thumbs_page_sub">Pressione OK em um título para mudar ou limpar a avaliação</string>
     <string name="scout_row_because_title">Porque você assistiu %1$s</string>
-    <string name="scout_tile_surprise">Descubra-me</string>
+    <string name="scout_tile_surprise">Me surpreenda</string>
     <string name="scout_tile_more">Mais…</string>
     <string name="scout_picker_title">Encontrar algo</string>
     <string name="scout_save_row">Salvar como linha do Início</string>
