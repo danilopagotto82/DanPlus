@@ -151,3 +151,6 @@ O patch cumulativo está disponível no diretório de trabalho, com `HEAD` em `9
 ## ML08-R2 - Compatibilidade dos testes JVM
 - PID 18296 exit 1. Kotlin e Java do app compilaram; compileFullReleaseUnitTestKotlin falhou em DriveRecoveryReceiverTest.kt:305 (Files.readString indisponivel). Nenhuma suite executada.
 - Patch minimo apenas na fixture: path.toFile().readText(Charsets.UTF_8), mantendo a leitura e a codificacao. Commit fca8520 preservado. Reteste pendente; integracao real ML09 ainda HOLD. Sem APK ou deploy.
+
+## ML08-R2 - PASS
+- PID 3772 exit 0, BUILD SUCCESSFUL 4m32s. Verificados 27 XML, 182 testes, 0 falhas, 0 erros, 0 skipped. HEAD 7dae182. Sem APK, instrumentacao ou Drive real. Proximo ML09 conforme docs/danplus/AUD01_ML09_INTEGRACAO_DRIVE_20261129.md.
