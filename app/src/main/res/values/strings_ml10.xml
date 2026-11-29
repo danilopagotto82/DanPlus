@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ml10_ask_short">Just ask</string>
+    <string name="ml10_filters_short">Filters</string>
+    <string name="ml10_watched_short">Watched?</string>
+    <string name="ml10_install_success">Update installed successfully</string>
+    <string name="ml10_install_confirm">Confirm installation in Android</string>
+    <string name="ml10_installing">Installing update?</string>
+    <string name="ml10_installing_short">Installing?</string>
+    <string name="ml10_install_failed">Installation could not be completed. Try again.</string>
+    <string name="ml10_downloading_short">Downloading?</string>
+</resources>

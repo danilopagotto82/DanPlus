@@ -1365,7 +1365,8 @@ open class MainActivity : ComponentActivity() {
                         onInstall = updateViewModel::installUpdateOrRequestPermission,
                         onDismissUnknownSources = updateViewModel::dismissUnknownSourcesDialog,
                         onOpenUnknownSources = updateViewModel::openUnknownSourcesSettings,
-                        onFeedbackShown = updateViewModel::consumeFeedbackMessage
+                        onFeedbackShown = updateViewModel::consumeFeedbackMessage,
+                        onInstallerReturned = updateViewModel::onInstallerReturned
                     ) {
                         Box(modifier = Modifier.fillMaxSize()) {
                             // Home can compose and warm images without drawing underneath

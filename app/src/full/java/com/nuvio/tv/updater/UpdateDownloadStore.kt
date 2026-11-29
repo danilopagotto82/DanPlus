@@ -77,6 +77,7 @@ class UpdateDownloadStore @Inject constructor(
         try {
             val start = android.os.SystemClock.elapsedRealtime()
             var reportedAt = start
+            _transfer.value = UpdateTransfer(update.dismissalKey, 0L, update.assetSizeBytes?.takeIf { it > 0 }, null)
             val file = apkDownloader.download(update.assetUrl, temporary) { bytes, total ->
                 val now = android.os.SystemClock.elapsedRealtime()
                 val expected = total ?: update.assetSizeBytes?.takeIf { it > 0 }

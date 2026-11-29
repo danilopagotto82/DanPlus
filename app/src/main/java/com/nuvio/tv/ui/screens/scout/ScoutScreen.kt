@@ -824,19 +824,19 @@ private fun ScoutMoodLine(
     val fill = remember(colors.Secondary) {
         Brush.horizontalGradient(listOf(colors.Secondary.copy(alpha = .16f), Color.Transparent))
     }
-    FlowRow(
+    Row(
         modifier = Modifier.fillMaxWidth()
             .padding(horizontal = FOCUS_ROOM)
             .background(colors.BackgroundCard, shape)
             .background(fill, shape)
             .border(1.dp, colors.TextPrimary.copy(alpha = .14f), shape)
-            .padding(horizontal = NuvioTheme.spacing.md, vertical = NuvioTheme.spacing.xs),
-        horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.md, Alignment.End),
-        verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xs),
-        itemVerticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .horizontalScroll(rememberScrollState()).focusGroup(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
-            modifier = Modifier.weight(1f).widthIn(min = 224.dp).heightIn(min = 44.dp),
+            modifier = Modifier.heightIn(min = 44.dp),
             horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -846,17 +846,18 @@ private fun ScoutMoodLine(
             Text(
                 text = stringResource(R.string.scout_mood_question),
                 modifier = Modifier.semantics { heading() },
-                style = MaterialTheme.typography.headlineMedium,
+                style = MaterialTheme.typography.titleLarge,
                 color = colors.TextPrimary,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
         if (onAsk != null) {
             ScoutChip(
-                label = stringResource(R.string.scout_or_just_ask),
+                label = stringResource(R.string.ml10_ask_short),
                 onClick = onAsk,
                 modifier = focus("ask"),
+                compact = true,
                 icon = { Icon(Icons.Default.Mic, null, Modifier.size(18.dp)) }
             )
         }
@@ -865,27 +866,30 @@ private fun ScoutMoodLine(
             onClick = onSurprise,
             modifier = focus("tab_surprise"),
             primary = true,
+            compact = true,
             icon = { Icon(Icons.Default.Shuffle, null, Modifier.size(16.dp)) }
         )
         if (watchDisplay != null) {
-            ScoutChip(stringResource(R.string.e05_scout_filters), onAdvanced, focus("advanced_filters"))
+            ScoutChip(stringResource(R.string.ml10_filters_short), onAdvanced, focus("advanced_filters"), compact = true)
             ScoutWatchedButton(
                 showWatched = watchDisplay.showWatched,
                 onClick = onToggleWatched,
-                modifier = focus("show_watched")
+                modifier = focus("show_watched"),
+                compact = true
             )
         }
     }
 }
 
 @Composable
-internal fun ScoutWatchedButton(showWatched: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun ScoutWatchedButton(showWatched: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, compact: Boolean = false) {
     val colors = NuvioTheme.colors
     val state = stringResource(if (showWatched) R.string.scout_watched_yes else R.string.scout_watched_no)
     ScoutChip(
-        label = stringResource(R.string.scout_show_watched_question),
+        label = stringResource(if (compact) R.string.ml10_watched_short else R.string.scout_show_watched_question),
         onClick = onClick,
         modifier = modifier.semantics { stateDescription = state },
+        compact = compact,
         icon = {
             Icon(if (showWatched) Icons.Default.Visibility else Icons.Default.VisibilityOff, null, Modifier.size(18.dp))
         },
@@ -1096,6 +1100,7 @@ internal fun ScoutChip(
     primary: Boolean = false,
     enabled: Boolean = true,
     icon: (@Composable () -> Unit)? = null,
+    compact: Boolean = false,
     trailing: (@Composable (focused: Boolean) -> Unit)? = null
 ) {
     val secondary = NuvioTheme.colors.Secondary
@@ -1112,7 +1117,8 @@ internal fun ScoutChip(
             else -> null
         }
         val edge = if (on && !primary) Modifier.border(1.dp, secondary, shape) else Modifier
-        NuvioActionPill(onClick = press, modifier = chip.then(edge), stationary = true, containerColor = fill) {
+        NuvioActionPill(onClick = press, modifier = chip.then(edge), stationary = true, containerColor = fill,
+            contentPadding = if (compact) PaddingValues(horizontal = 14.dp, vertical = 10.dp) else PaddingValues(horizontal = 22.dp, vertical = 14.dp)) {
             ScoutChipContent(label, icon, MaterialTheme.typography.labelMedium, if (primary) NuvioTheme.colors.OnSecondary else null)
             trailing?.let {
                 Spacer(Modifier.width(8.dp))
@@ -1141,7 +1147,7 @@ internal fun ScoutChip(
             border = if (on) Border(androidx.compose.foundation.BorderStroke(1.dp, secondary), shape = shape) else Border.None,
             focusedBorder = Border(NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs), shape = shape)
         ),
-        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)
+        contentPadding = PaddingValues(horizontal = if (compact) 14.dp else 18.dp, vertical = 10.dp)
     ) {
         ScoutChipContent(label, icon, MaterialTheme.typography.labelLarge, null)
         trailing?.let {

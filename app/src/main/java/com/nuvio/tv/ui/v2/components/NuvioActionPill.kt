@@ -26,6 +26,7 @@ fun NuvioActionPill(
     neutralBackdrop: Boolean = false,
     stationary: Boolean = false,
     containerColor: Color? = null,
+    contentPadding: androidx.compose.foundation.layout.PaddingValues = androidx.compose.foundation.layout.PaddingValues(horizontal = 22.dp, vertical = 14.dp),
     content: @Composable RowScope.() -> Unit
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -51,7 +52,7 @@ fun NuvioActionPill(
             contentColor = NuvioTheme.colors.TextPrimary,
             focusedContentColor = NuvioTheme.colors.TextPrimary
         ),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 22.dp, vertical = 14.dp),
+        contentPadding = contentPadding,
         content = content
     )
 }

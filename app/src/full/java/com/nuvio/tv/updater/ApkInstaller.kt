@@ -136,7 +136,13 @@ object ApkInstaller {
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-        context.startActivity(intent)
+        ManualInstallFeedback.set(ManualInstallPhase.SYSTEM_INSTALLER)
+        try {
+            context.startActivity(intent)
+        } catch (error: Exception) {
+            ManualInstallFeedback.set(ManualInstallPhase.FAILED)
+            throw error
+        }
     }
 
     private fun PackageInstaller.Session.writeFile(name: String, file: File) {
