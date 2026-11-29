@@ -302,7 +302,7 @@ private class RecoveryDisk(val path: Path) : DriveRecoveryTarget, DriveRecoveryT
         if (writes in failAt) throw IOException("synthetic disk failure")
     }
 
-    private fun state() = Json.parseToJsonElement(Files.readString(path)).jsonObject
+    private fun state() = Json.parseToJsonElement(path.toFile().readText(Charsets.UTF_8)).jsonObject
     private fun JsonObject.text(key: String) = getValue(key).jsonPrimitive.content
     private fun put(key: String, value: JsonObject) = persist(JsonObject(state() + (key to value)))
 

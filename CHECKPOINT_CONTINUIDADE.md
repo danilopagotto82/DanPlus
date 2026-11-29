@@ -147,3 +147,7 @@ O patch cumulativo está disponível no diretório de trabalho, com `HEAD` em `9
 ## ML08-R1 - Gate Android iniciado
 - Gradle PID 6400 encerrou com exit 1: compileFullReleaseKotlin, PortableBackupEnvelope.kt:43, JSONObject.keySet indisponivel na API Android. Nenhum teste executado neste gate.
 - Patch minimo: keys().asSequence().toSet(), mantendo a validacao de conjunto exato. Reteste pendente. Commit LAB 2e0b69e preservado. Integracao real Drive permanece HOLD. Nenhum APK, deploy ou conta real.
+
+## ML08-R2 - Compatibilidade dos testes JVM
+- PID 18296 exit 1. Kotlin e Java do app compilaram; compileFullReleaseUnitTestKotlin falhou em DriveRecoveryReceiverTest.kt:305 (Files.readString indisponivel). Nenhuma suite executada.
+- Patch minimo apenas na fixture: path.toFile().readText(Charsets.UTF_8), mantendo a leitura e a codificacao. Commit fca8520 preservado. Reteste pendente; integracao real ML09 ainda HOLD. Sem APK ou deploy.
