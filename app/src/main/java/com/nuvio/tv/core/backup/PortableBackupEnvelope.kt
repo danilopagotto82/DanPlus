@@ -40,7 +40,7 @@ internal object PortableBackupEnvelope {
         val root = JSONObject(text)
         if (root.optString("format") != format) return null
         if (format == RECOVERY_FORMAT) {
-            require(root.keySet() == setOf("format", "version", "kdf", "iterations", "salt", "iv", "data"))
+            require(root.keys().asSequence().toSet() == setOf("format", "version", "kdf", "iterations", "salt", "iv", "data"))
             require(root.get("version") is Int && root.get("iterations") is Int)
         }
         require(root.getInt("version") == VERSION)
