@@ -15,14 +15,17 @@ internal interface DriveRecoveryTarget {
 
 /** Only scoped, portable records participate. Checkpoint publication and journal removal are one durable commit. */
 internal interface DriveRecoveryTransaction {
-    fun read(scope: DriveRecoveryLocalScope): DriveRecoveryImage
-    fun applied(): DriveRecoveryApplied?
-    fun pending(): DriveRecoveryUndo?
-    fun prepare(undo: DriveRecoveryUndo)
-    fun writeProfile(scope: DriveRecoveryLocalScope, profile: String, name: String?)
-    fun writeStore(scope: DriveRecoveryLocalScope, profile: String, store: String, values: Map<String, BackupValue>?)
-    fun commit(applied: DriveRecoveryApplied)
-    fun clearPending()
+    suspend fun read(scope: DriveRecoveryLocalScope): DriveRecoveryImage
+    suspend fun applied(): DriveRecoveryApplied?
+    suspend fun pending(): DriveRecoveryUndo?
+    suspend fun prepare(undo: DriveRecoveryUndo)
+    suspend fun writeProfile(scope: DriveRecoveryLocalScope, profile: String, name: String?)
+    suspend fun writeStore(scope: DriveRecoveryLocalScope, profile: String, store: String, values: Map<String, BackupValue>?)
+    suspend fun commit(applied: DriveRecoveryApplied)
+    suspend fun clearPending()
+
+    // Android can provision stable profile shells before any portable data exists.
+    fun acceptsInitial(before: DriveRecoveryImage, incoming: DriveRecoveryImage): Boolean = before.isEmpty()
 }
 
 internal enum class DriveRecoveryResult { APPLIED, ALREADY_APPLIED, NO_SNAPSHOT }
@@ -54,11 +57,7 @@ internal class DriveRecoveryReceiver(
     }
 
     /** Undo is local and can be replayed before sign-in. It never consults Drive. */
-    suspend fun recoverInterrupted(): Boolean = target.exclusive {
-        val undo = pending() ?: return@exclusive false
-        rollback(undo)
-        true
-    }
+    suspend fun recoverInterrupted(): Boolean = recoverInterruptedDriveRestore(target)
 
     private suspend fun restore(
         consent: DriveRecoveryConsent,
@@ -77,28 +76,29 @@ internal class DriveRecoveryReceiver(
             if (previous?.revision == revision) return@exclusive DriveRecoveryResult.ALREADY_APPLIED
             val before = read(scope)
             when {
-                previous == null && (!initial || before.isNotEmpty()) ->
+                previous == null && (!initial || !acceptsInitial(before, snapshot.image)) ->
                     throw DriveRecoveryConflict("Initial restore requires confirmation and an empty destination")
                 previous != null && (initial || previous.revision != snapshot.parent || previous.fingerprint != fingerprint(before)) ->
                     throw DriveRecoveryConflict("Revision ancestry or portable local data has changed")
             }
 
             val undo = DriveRecoveryUndo(scope, before)
-            prepare(undo)
-            try {
-                applyChanges(scope, before, snapshot.image)
-                check(read(scope) == snapshot.image)
-                check(access.authorize(DriveRecoveryRole.RECEIVER) == consent)
-                commit(DriveRecoveryApplied(scope.namespace, revision, fingerprint(snapshot.image)))
-            } catch (failure: Exception) {
-                withContext(NonCancellable) {
+            withContext(NonCancellable) {
+                prepare(undo)
+                try {
+                    applyChanges(scope, before, snapshot.image)
+                    check(read(scope) == snapshot.image)
+                    check(access.authorize(DriveRecoveryRole.RECEIVER) == consent)
+                    if (transport.head(consent) != revision) throw DriveRecoveryConflict("Backup head has changed")
+                    commit(DriveRecoveryApplied(scope.namespace, revision, fingerprint(snapshot.image)))
+                } catch (failure: Exception) {
                     try {
                         if (pending() == undo) rollback(undo)
                     } catch (rollbackFailure: Exception) {
                         failure.addSuppressed(rollbackFailure)
                     }
+                    throw failure
                 }
-                throw failure
             }
             DriveRecoveryResult.APPLIED
         }
@@ -109,30 +109,36 @@ internal class DriveRecoveryReceiver(
         return DriveRecoverySnapshots.open(transport.read(consent, revision), revision, consent, pin)
     }
 
-    private fun DriveRecoveryTransaction.rollback(undo: DriveRecoveryUndo) {
-        applyChanges(undo.scope, read(undo.scope), undo.before)
-        check(read(undo.scope) == undo.before)
-        clearPending()
-    }
+    private fun fingerprint(image: DriveRecoveryImage): String = recoveryDigest(DriveRecoverySnapshots.encodeImage(image).toString())
+}
 
-    private fun DriveRecoveryTransaction.applyChanges(
-        scope: DriveRecoveryLocalScope,
-        before: DriveRecoveryImage,
-        after: DriveRecoveryImage
-    ) {
-        check((before.keys + after.keys).all { it in scope.profiles })
-        for (id in (before.keys + after.keys).sorted()) {
-            val old = before[id]
-            val updated = after[id]
-            if (old?.name != updated?.name) writeProfile(scope, id, updated?.name)
-            if (updated != null) {
-                for (store in (old?.stores.orEmpty().keys + updated.stores.keys).sorted()) {
-                    val values = updated.stores[store]
-                    if (old?.stores?.get(store) != values) writeStore(scope, id, store, values)
-                }
+internal suspend fun recoverInterruptedDriveRestore(target: DriveRecoveryTarget): Boolean = target.exclusive {
+    val undo = pending() ?: return@exclusive false
+    withContext(NonCancellable) { rollback(undo) }
+    true
+}
+
+private suspend fun DriveRecoveryTransaction.rollback(undo: DriveRecoveryUndo) {
+    applyChanges(undo.scope, read(undo.scope), undo.before)
+    check(read(undo.scope) == undo.before)
+    clearPending()
+}
+
+private suspend fun DriveRecoveryTransaction.applyChanges(
+    scope: DriveRecoveryLocalScope,
+    before: DriveRecoveryImage,
+    after: DriveRecoveryImage
+) {
+    check((before.keys + after.keys).all { it in scope.profiles })
+    for (id in (before.keys + after.keys).sorted()) {
+        val old = before[id]
+        val updated = after[id]
+        if (old?.name != updated?.name) writeProfile(scope, id, updated?.name)
+        if (updated != null) {
+            for (store in (old?.stores.orEmpty().keys + updated.stores.keys).sorted()) {
+                val values = updated.stores[store]
+                if (old?.stores?.get(store) != values) writeStore(scope, id, store, values)
             }
         }
     }
-
-    private fun fingerprint(image: DriveRecoveryImage): String = recoveryDigest(DriveRecoverySnapshots.encodeImage(image).toString())
 }

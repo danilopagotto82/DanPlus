@@ -154,3 +154,42 @@ O patch cumulativo está disponível no diretório de trabalho, com `HEAD` em `9
 
 ## ML08-R2 - PASS
 - PID 3772 exit 0, BUILD SUCCESSFUL 4m32s. Verificados 27 XML, 182 testes, 0 falhas, 0 erros, 0 skipped. HEAD 7dae182. Sem APK, instrumentacao ou Drive real. Proximo ML09 conforme docs/danplus/AUD01_ML09_INTEGRACAO_DRIVE_20261129.md.
+
+## ML09 — PRECHECK e patch LAB
+
+- HEAD `af684cc9059a9ff9241169f84ca3d59536c75fc1`, status inicial limpo e `workspace-write` com uma única raiz de projeto gravável. PID 3772 ausente. Nenhum escritor foi observado no status ou na consulta de processos Java/Gradle. A inspeção global de linhas de comando não obteve evidência adicional. Índice e refs externos à worktree.
+- Backend em `supabase/lab/drive-recovery-service.ts`, com índice e rollback SQL fora das migrations publicáveis. O serviço usa autorização específica, assinatura de dispositivo, `permissionId` obtido no servidor, verificação do escopo de perfis e leitura por índice transacional. O índice só avança após conferir o arquivo imutável. Credenciais Drive ficam dentro da fronteira do backend.
+- Android em `AndroidDriveRecoveryLocal.kt`, `DriveRecoveryLocalState.kt`, `AndroidDriveRecoveryDeviceProof.kt` e `DriveRecoveryHttp.kt`. Adaptadores para o formato LAB existente usam IDs estáveis, DataStore, Keystore e envelope já aprovado. A aplicação exige perfis preprovisionados e uma janela exclusiva de manutenção. O app permanece sem conexão desses adaptadores ao fluxo ativo.
+
+### ML09 — Evidências e cobertura
+
+- **PASS JVM local** em 46 testes JUnit pelo executor abaixo, incluindo 5 casos novos. Requisições Android foram verificadas em interceptor OkHttp, com assinatura RSA em JDK, troca de sessão, regras de papel e detecção de digest incorreto. A prova de restauração usa destino sintético em disco e cobre reabertura após interrupção, segunda falha durante rollback, idempotência, dados locais e mudança da cabeça durante a aplicação. O codec do estado protegido valida o mapa estável de slots e a imagem anterior. O executor usa OkHttp JVM 5.3.2 e kotlinx.serialization 1.9.0 em cache. O gate do app com SDK continua necessário para compilar os adaptadores de plataforma e validar Android Keystore e DataStore em execução.
+- **PASS backend local** em 17 testes Node, com 1 teste SQL ignorado por falta de PGlite local. O contrato usa HTTP em loopback e Google simulado. Duas autorizações distintas descobrem a mesma cabeça pela API. O mock exige o token do publicador para acessar conteúdo pelo ID indexado. A aprovação explícita é vinculada à instalação, ao proprietário, ao `permissionId`, à finalidade, ao papel e aos perfis e consumida uma vez. Casos negativos incluem delegado, chave de dispositivo errada, replay, escopo removido, troca de recibo, envelope em plaintext e revogação inclusive sem grant Google. Duas confirmações concorrentes produziram um sucesso e um conflito. Falha de leitura de conferência preservou a cabeça anterior.
+- O formato LAB cobre ID estável, nome, três intenções portáteis do Cinema e chaves enumeradas dos seis stores de biblioteca, progresso, assistidos e pendências, inclusive exclusões. Locks e slots preservam o isolamento do conjunto. A validação de histórico usa campos permitidos e rejeita links restantes e estruturas desconhecidas. Avatares, demais preferências e addons constam do inventário ML06 e continuam fora deste snapshot. Segredos potencialmente portáteis exigem classificação e consentimento próprios. Sessões, tokens de provedores, cache, hardware, grants e chaves Keystore ficam fora da cópia.
+- Revisão de `git diff --check` e arquivos novos concluída. HEAD `af684cc9059a9ff9241169f84ca3d59536c75fc1`. Acesso ao SDK negado neste ambiente. O resultado ML08-R2 de 182/182 é a evidência da base. Nenhuma operação de escrita no Git, tarefa Gradle, APK, chamada externa, credencial real ou operação de produção nesta sessão.
+
+### ML09 — HOLD e gate de dois dispositivos
+
+1. No Commander, rodar apenas o gate JVM focado abaixo. Validar a migration, privilégios e rollback no PGlite descartável usando um runtime local já disponível. O índice usa lock transacional por proprietário e descobre por ID registrado. A corrida observada foi no mock e a compatibilidade real do `drive.file` com acesso por ID usando o grant do publicador continua pendente.
+2. No LAB, ligar `authenticate` à sessão e ao proprietário efetivo verificados pelo broker. Ligar `ownedProfiles` ao cadastro autoritativo e parear a chave pública do Android com o proprietário durante a confirmação explícita. A troca e renovação Google da finalidade LAB precisam de armazenamento no servidor e prova com dois grants independentes. O portal chama `recordDriveRecoveryApproval` somente após a interação autenticada do proprietário. Usar a API de descoberta/leitura para o receptor, inclusive antes de existir perfil local, e verificar que nenhuma resposta entrega credencial Google.
+3. Integrar a janela exclusiva de manutenção aos escritores de perfil, preferências, backup manual, `StartupSyncService`, journal e serviços de histórico. Chamar `recoverInterruptedDriveRestore` antes de habilitá-los. O modo receptor precisa bloquear publicação automática, manual, retry, resolução de conflito e drenagem de filas mesmo após reinício. O adaptador atual exige esse contrato e permanece desligado até que a integração demonstre o bloqueio.
+4. Em A, preparar dois perfis e dados sintéticos, incluindo exclusões e uma preferência técnica local. Em B limpo, usar autorização distinta, descobrir e visualizar a mesma revisão, provisionar os mesmos IDs estáveis em slots diferentes e confirmar a cópia atual antes da escrita. Repetir com PIN incorreto, revisão vencida, edição local, grant revogado e interrupção após a primeira escrita. Após reinício, verificar reversão antes de qualquer escritor, reaplicação idempotente, preservação dos dados fora do escopo e contadores de publicação e drenagem zerados no receptor. Liberação integral depende de cobrir o inventário restante e de homologação autorizada em Shield e Fire.
+
+```powershell
+node scripts/tests/drive-recovery-lab.mjs '<cache Gradle modules-2/files-2.1>'
+node --test supabase/tests/danplus-drive-auth.test.mjs supabase/tests/danplus-drive-recovery-lab.test.mjs supabase/tests/danplus-drive-recovery-service.test.mjs
+
+$env:DANPLUS_LAB_PGLITE = '<caminho absoluto do PGlite dist/index.js local>'
+node --test supabase/tests/danplus-drive-recovery-index.test.mjs
+
+# Commander, flags da base 3.0.2/1651 definidas no ML05 deste checkpoint.
+& .\gradlew.bat :app:testFullReleaseUnitTest @aud01Flags `
+    --tests 'com.nuvio.tv.core.backup.DriveRecovery*' `
+    --tests 'com.nuvio.tv.core.backup.PortableBackupEnvelopeTest' `
+    --tests 'com.nuvio.tv.core.backup.BackupCatalogTest'
+```
+
+### AUD01 Cinema — gate dedicado
+
+- `PlayerRuntimeControllerStreams.kt` usa `selectEpisodeAutoPlayStream` para a lista de episódios e três caminhos distintos na pré-busca do próximo episódio, incluindo Binge Group e filename. `PlayerRuntimeControllerErrorRecovery.kt` usa `nextFailoverSource` com heurísticas legadas. O handoff de `PlayerViewModel.kt` recebe idioma/faixa e o seletor pré-player também exige identidade de episódio, política do perfil e escopo das fontes. Uma troca isolada de seletor deixaria caminhos internos ativos com critérios diferentes. O runtime segue sem patch.
+- O gate dedicado deve propagar a intenção Cinema e a revisão do perfil para os ramos internos, aplicar o mesmo filtro de elegibilidade antes de qualquer ranking ou failover e testar, no mesmo player, episódio errado, Binge Group inelegível, timeout, fonte que falha, troca de perfil e caminhos manual e desativado. Continuidade interna AUD01 e smoke físico seguem **NÃO TESTADOS**.

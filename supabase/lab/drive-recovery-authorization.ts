@@ -1,10 +1,10 @@
 // Detached LAB policy. The deployed OAuth broker does not import this module.
-const PURPOSE = "danplus-owner-recovery-v1";
-const DRIVE_FILE = "https://www.googleapis.com/auth/drive.file";
+export const PURPOSE = "danplus-owner-recovery-v1";
+export const DRIVE_FILE = "https://www.googleapis.com/auth/drive.file";
 
-type Role = "PUBLISHER" | "RECEIVER";
+export type Role = "PUBLISHER" | "RECEIVER";
 type Operation = "discover" | "read" | "create" | "confirm";
-type Identity = {
+export type Identity = {
     actor: string;
     owner: string;
     device: string;
@@ -12,7 +12,7 @@ type Identity = {
     oauthClient: string;
     oauthScope: string;
 };
-type Consent = {
+export type Consent = {
     purpose: string;
     identity: Identity;
     profiles: readonly string[];

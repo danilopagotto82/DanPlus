@@ -97,6 +97,7 @@ class DriveRecoveryReceiverTest {
             payload.replace(",$pendingStore", ""),
             payload.replace("\"MAXIMUM\"", "\"INVALID\""),
             payload.replace("\"quality\"", "\"allow_remux\""),
+            payload.replace("position\\\":1200", "headers\\\":{\\\"Authorization\\\":\\\"fixture\\\"},\\\"position\\\":1200"),
             payload.replace("1200", "-10")
         )
         for (invalid in malformed) {
@@ -107,6 +108,23 @@ class DriveRecoveryReceiverTest {
         }
         assertEquals(emptyMap<String, DriveRecoveryProfile>(), target.image)
         assertEquals(0, target.writes)
+        assertNull(target.pending())
+        assertNull(target.applied())
+    }
+
+    @Test
+    fun `head change during apply rolls back without publishing a local checkpoint`() = runBlocking<Unit> {
+        val lab = DriveRecoveryLab()
+        val target = newTarget()
+        val revision = lab.publisher.publish(null, LAB_PIN)
+        var heads = 0
+        val movingHead = object : DriveRecoveryReader by lab.drive {
+            override suspend fun head(consent: DriveRecoveryConsent): String =
+                if (heads++ == 0) revision else recoveryDigest("another head")
+        }
+        recoveryFails<DriveRecoveryConflict> { lab.receiver(target, movingHead).restoreInitial(revision, LAB_PIN) }
+        assertTrue(target.writes > 0)
+        assertTrue(target.image.isEmpty())
         assertNull(target.pending())
         assertNull(target.applied())
     }
@@ -237,19 +255,19 @@ private class RecoveryDisk(val path: Path) : DriveRecoveryTarget, DriveRecoveryT
     val hardware get() = state().text("hardware")
 
     override suspend fun <T> exclusive(action: suspend DriveRecoveryTransaction.() -> T): T = mutex.withLock { action(this) }
-    override fun read(scope: DriveRecoveryLocalScope) = image.filterKeys { it in scope.profiles }
+    override suspend fun read(scope: DriveRecoveryLocalScope) = image.filterKeys { it in scope.profiles }
 
-    override fun applied(): DriveRecoveryApplied? = state()["applied"]?.jsonObject?.let {
+    override suspend fun applied(): DriveRecoveryApplied? = state()["applied"]?.jsonObject?.let {
         DriveRecoveryApplied(it.text("namespace"), it.text("revision"), it.text("fingerprint"))
     }
 
-    override fun pending(): DriveRecoveryUndo? = state()["undo"]?.jsonObject?.let {
+    override suspend fun pending(): DriveRecoveryUndo? = state()["undo"]?.jsonObject?.let {
         val scope = DriveRecoveryLocalScope(it.text("namespace"), (it.getValue("profiles") as JsonArray)
             .map { profile -> profile.jsonPrimitive.content }.toSet())
         DriveRecoveryUndo(scope, DriveRecoverySnapshots.decodeImage(it.getValue("before").jsonObject))
     }
 
-    override fun prepare(undo: DriveRecoveryUndo) {
+    override suspend fun prepare(undo: DriveRecoveryUndo) {
         check(pending() == null)
         put("undo", buildJsonObject {
             put("namespace", undo.scope.namespace)
@@ -258,13 +276,13 @@ private class RecoveryDisk(val path: Path) : DriveRecoveryTarget, DriveRecoveryT
         })
     }
 
-    override fun writeProfile(scope: DriveRecoveryLocalScope, profile: String, name: String?) {
+    override suspend fun writeProfile(scope: DriveRecoveryLocalScope, profile: String, name: String?) {
         checkWrite(scope, profile)
         writeLocalName(profile, name)
         injectFailure()
     }
 
-    override fun writeStore(scope: DriveRecoveryLocalScope, profile: String, store: String, values: Map<String, BackupValue>?) {
+    override suspend fun writeStore(scope: DriveRecoveryLocalScope, profile: String, store: String, values: Map<String, BackupValue>?) {
         checkWrite(scope, profile)
         val current = image
         val old = current.getValue(profile)
@@ -273,7 +291,7 @@ private class RecoveryDisk(val path: Path) : DriveRecoveryTarget, DriveRecoveryT
         injectFailure()
     }
 
-    override fun commit(applied: DriveRecoveryApplied) {
+    override suspend fun commit(applied: DriveRecoveryApplied) {
         check(pending()?.scope?.namespace == applied.namespace)
         val checkpoint = buildJsonObject {
             put("namespace", applied.namespace)
@@ -283,7 +301,7 @@ private class RecoveryDisk(val path: Path) : DriveRecoveryTarget, DriveRecoveryT
         persist(JsonObject(state() - "undo" + ("applied" to checkpoint)))
     }
 
-    override fun clearPending() = persist(JsonObject(state() - "undo"))
+    override suspend fun clearPending() = persist(JsonObject(state() - "undo"))
 
     fun writeLocalName(profile: String, name: String?) {
         val current = image
@@ -292,7 +310,7 @@ private class RecoveryDisk(val path: Path) : DriveRecoveryTarget, DriveRecoveryT
         put("image", DriveRecoverySnapshots.encodeImage(updated))
     }
 
-    private fun checkWrite(scope: DriveRecoveryLocalScope, profile: String) {
+    private suspend fun checkWrite(scope: DriveRecoveryLocalScope, profile: String) {
         check(pending()?.scope == scope && profile in scope.profiles)
     }
 

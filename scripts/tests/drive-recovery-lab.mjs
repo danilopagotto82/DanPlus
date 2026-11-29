@@ -7,7 +7,8 @@ const [cacheRoot, ...requestedTests] = process.argv.slice(2);
 if (!cacheRoot) throw new Error('Usage: node scripts/tests/drive-recovery-lab.mjs <Gradle modules-2/files-2.1> [TestClass...]');
 const tests = requestedTests.length ? requestedTests : [
     'DriveRecoveryPublisherTest', 'DriveRecoveryReceiverTest', 'BackupCatalogTest', 'BackupCryptoTest',
-    'BackupFormatTest', 'BackupHistoryTest', 'PortableBackupEnvelopeTest',
+    'BackupFormatTest', 'BackupHistoryTest', 'PortableBackupEnvelopeTest', 'DriveRecoveryHttpTest',
+    'DriveRecoveryLocalStateTest',
 ];
 if (tests.some(name => !/^[A-Za-z][A-Za-z0-9]*Test$/.test(name))) throw new Error('Invalid test class');
 
@@ -38,7 +39,8 @@ const compiler = [kotlin('compiler-embeddable'), kotlin('script-runtime'), kotli
     kotlin('daemon-embeddable'), kotlinx('coroutines-core', '1.8.0'), stdlib, annotations];
 const libs = [stdlib, annotations, kotlinx('coroutines-core', '1.10.2'), kotlinx('serialization-core', '1.9.0'),
     kotlinx('serialization-json', '1.9.0'), jar('org.json', 'json', '20250517'), jar('junit', 'junit', '4.13.2'),
-    jar('org.hamcrest', 'hamcrest-core', '1.3')];
+    jar('org.hamcrest', 'hamcrest-core', '1.3'), jar('com.squareup.okhttp3', 'okhttp-jvm', '5.3.2'),
+    jar('com.squareup.okio', 'okio-jvm', '3.17.0')];
 
 const scratch = mkdtempSync(join(root, '.drive-recovery-lab-'));
 function bridge(file, pkg, code) {

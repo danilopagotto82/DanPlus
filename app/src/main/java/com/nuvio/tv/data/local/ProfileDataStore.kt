@@ -16,7 +16,15 @@ import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -50,6 +58,28 @@ class ProfileDataStore @Inject constructor(
             parseProfiles(json)
         } else {
             listOf(defaultPrimaryProfile())
+        }
+    }
+
+    internal suspend fun recoveryProfiles(): List<UserProfile> {
+        val json = checkNotNull(dataStore.data.first()[profilesJsonKey])
+        val profiles = checkNotNull(moshi.adapter<List<ProfileJson>>(profileListType).fromJson(json)).map { it.toDomain() }
+        check(profiles.isNotEmpty() && profiles.map { it.id }.distinct().size == profiles.size && profiles.all { it.id > 0 })
+        return profiles
+    }
+
+    internal suspend fun renameRecoveryProfile(slot: Int, remoteId: String, name: String) {
+        require(name.isNotBlank() && name.length <= 128)
+        dataStore.edit { prefs ->
+            val profiles = Json.parseToJsonElement(checkNotNull(prefs[profilesJsonKey])) as JsonArray
+            val index = profiles.indices.single {
+                val profile = profiles[it].jsonObject
+                profile.getValue("id").jsonPrimitive.int == slot &&
+                    profile["serverProfileId"]?.jsonPrimitive?.content == remoteId
+            }
+            prefs[profilesJsonKey] = JsonArray(profiles.mapIndexed { i, profile ->
+                if (i == index) JsonObject(profile.jsonObject + ("name" to JsonPrimitive(name))) else profile
+            }).toString()
         }
     }
 

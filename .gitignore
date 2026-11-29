@@ -61,6 +61,9 @@ scripts/*
 !/supabase/lab/
 /supabase/lab/*
 !/supabase/lab/drive-recovery-authorization.ts
+!/supabase/lab/drive-recovery-service.ts
+!/supabase/lab/drive-recovery-index.sql
+!/supabase/lab/drive-recovery-index.rollback.sql
 /supabase/migrations/*
 /supabase/functions/*
 !/supabase/functions/nuvio-indications/

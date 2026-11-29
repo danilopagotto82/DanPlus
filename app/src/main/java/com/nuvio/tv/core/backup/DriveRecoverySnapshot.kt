@@ -51,9 +51,21 @@ internal object DriveRecoverySnapshots {
         "language" to CinemaLanguage.entries.map { it.name },
         "fallback" to CinemaFallback.entries.map { it.name }
     )
-    private val storeKeys = historyKeys + (CINEMA_SETTINGS_STORE to cinemaValues.keys)
+    val storeKeys = historyKeys + (CINEMA_SETTINGS_STORE to cinemaValues.keys)
     private val contentKey = Regex("[A-Za-z0-9][A-Za-z0-9._:|/-]{0,255}")
-    private val nonPortableFields = Regex("(?i)(token|secret|password|credential|cookie|session|api_?key|tracking_?source_?url)")
+    private val libraryFields = setOf(
+        "id", "type", "name", "poster", "posterShape", "background", "description", "releaseInfo",
+        "imdbRating", "genres", "logo", "addedAt"
+    )
+    private val watchedKeyFields = setOf("contentId", "season", "episode")
+    private val watchedFields = watchedKeyFields + setOf(
+        "contentType", "title", "watchedAt", "poster", "releaseInfo", "trackingProviderId", "trackingProviderItemId"
+    )
+    private val progressFields = watchedKeyFields + setOf(
+        "contentType", "name", "poster", "backdrop", "logo", "videoId", "episodeTitle", "position", "duration", "lastWatched",
+        "progressPercent", "source", "traktPlaybackId", "traktMovieId", "traktShowId", "traktEpisodeId", "simklPlaybackId",
+        "mdbListPlaybackId", "trackingProviderId", "trackingProviderItemId", "completionThresholdOverride", "excludedNextUpSeasons"
+    )
 
     suspend fun capture(source: DriveRecoverySource, consent: DriveRecoveryConsent): DriveRecoveryImage {
         val raw = source.capture(consent.profiles, storeKeys.keys.toSet())
@@ -162,30 +174,36 @@ internal object DriveRecoverySnapshots {
         if (key == "progress_deletes") return contentKey.matches(raw)
         val item = historyObject(raw) ?: return false
         return when (key) {
-            "library_items" -> item.hasId("id") && item.hasText("type")
-            "library_pending_upserts", "library_pending_deletes" -> item.hasId("contentId") && item.hasText("contentType")
+            "library_items" -> item.hasId("id") && item.hasText("type") && item.onlyFields(libraryFields, "genres")
+            "library_pending_upserts", "library_pending_deletes" ->
+                item.hasId("contentId") && item.hasText("contentType") && item.onlyFields(setOf("contentId", "contentType"))
             "watched_items" -> validWatched(item)
-            "watched_deletes" -> item.hasId("contentId")
-            "progress_upserts" -> item.hasId("key") && validProgress(item["progress"] as? JsonObject)
-            "watched_upserts" -> (item["key"] as? JsonObject)?.hasId("contentId") == true &&
-                validWatched(item["item"] as? JsonObject)
+            "watched_deletes" -> validWatchedKey(item)
+            "progress_upserts" -> item.keys == setOf("key", "progress") &&
+                item.hasId("key") && validProgress(item["progress"] as? JsonObject)
+            "watched_upserts" -> item.keys == setOf("key", "item") &&
+                validWatchedKey(item["key"] as? JsonObject) && validWatched(item["item"] as? JsonObject)
             else -> false
         }
     }
 
     private fun validProgress(item: JsonObject?) = item != null && item.hasId("contentId") && item.hasText("contentType") &&
-        listOf("position", "duration", "lastWatched").all { item.hasTime(it) }
+        listOf("position", "duration", "lastWatched").all { item.hasTime(it) } &&
+        item.onlyFields(progressFields, "excludedNextUpSeasons")
 
     private fun validWatched(item: JsonObject?) = item != null && item.hasId("contentId") && item.hasText("contentType") &&
-        item.hasTime("watchedAt")
+        item.hasTime("watchedAt") && item.onlyFields(watchedFields)
 
-    private fun historyObject(raw: String): JsonObject? = (Json.parseToJsonElement(raw) as? JsonObject)?.takeIf(::isPortable)
+    private fun validWatchedKey(item: JsonObject?) = item != null && item.hasId("contentId") && item.onlyFields(watchedKeyFields)
 
-    private fun isPortable(element: JsonElement): Boolean = when (element) {
-        is JsonObject -> element.all { (key, value) -> !nonPortableFields.containsMatchIn(key) && "://" !in key && isPortable(value) }
-        is JsonArray -> element.all(::isPortable)
-        is JsonPrimitive -> !element.isString || "://" !in element.content
+    private fun historyObject(raw: String): JsonObject? = Json.parseToJsonElement(raw) as? JsonObject
+
+    private fun JsonObject.onlyFields(fields: Set<String>, arrayField: String? = null): Boolean = all { (key, value) ->
+        key in fields && if (key == arrayField) value is JsonArray && value.all(::portableScalar) else portableScalar(value)
     }
+
+    private fun portableScalar(element: JsonElement) =
+        element is JsonPrimitive && (!element.isString || "://" !in element.content)
 
     private fun JsonObject.text(field: String) = (get(field) as? JsonPrimitive)?.takeIf { it.isString }?.content
     private fun JsonObject.hasId(field: String) = text(field)?.let(contentKey::matches) == true
