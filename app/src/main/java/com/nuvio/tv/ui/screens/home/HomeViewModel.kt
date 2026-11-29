@@ -102,7 +102,8 @@ class HomeViewModel @Inject constructor(
     internal val serverCatalog: ServerCatalog,
     internal val calendarComingUp: CalendarComingUpSource? = null,
     internal val builtInCatalogs: com.nuvio.tv.core.catalog.BuiltInCatalogs = com.nuvio.tv.core.catalog.BuiltInCatalogs.None,
-    internal val scoutFolders: com.nuvio.tv.core.scout.ScoutFolderSupport? = null
+    internal val scoutFolders: com.nuvio.tv.core.scout.ScoutFolderSupport? = null,
+    private val cinemaSettingsStore: com.nuvio.tv.data.local.CinemaSettingsStore? = null
 ) : ViewModel() {
     companion object {
         internal const val TAG = "HomeViewModel"
@@ -290,8 +291,10 @@ class HomeViewModel @Inject constructor(
                 )
             }
     }
-    val effectiveAutoplayEnabled = playerSettingsDataStore.playerSettings
-        .map(StreamAutoPlayPolicy::isEffectivelyEnabled)
+    val effectiveAutoplayEnabled = combine(
+        playerSettingsDataStore.playerSettings,
+        cinemaSettingsStore?.enabledFor(profileManager.activeProfileId) ?: kotlinx.coroutines.flow.flowOf(false)
+    ) { settings, cinema -> cinema || StreamAutoPlayPolicy.isEffectivelyEnabled(settings) }
         .distinctUntilChanged()
     internal val _fullCatalogRows = MutableStateFlow<List<CatalogRow>>(emptyList())
     val fullCatalogRows: StateFlow<List<CatalogRow>> = _fullCatalogRows.asStateFlow()

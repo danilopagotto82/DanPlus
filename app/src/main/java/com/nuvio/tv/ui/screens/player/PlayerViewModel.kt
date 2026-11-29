@@ -153,7 +153,7 @@ class PlayerViewModel @Inject constructor(
         layoutPreferenceDataStore = layoutPreferenceDataStore,
         watchedItemsPreferences = watchedItemsPreferences,
         episodeShufflePlayback = episodeShufflePlayback,
-        trackPreferenceDataStore = trackPreferenceDataStore,
+        trackPreferenceDataStore = trackPreferenceDataStoreForLaunch(savedStateHandle, profileManager.activeProfileId.value),
         audioDelayRouteDataStore = audioDelayRouteDataStore,
         torrentService = torrentService,
         torrentSettings = torrentSettings,
@@ -178,6 +178,35 @@ class PlayerViewModel @Inject constructor(
         savedStateHandle = savedStateHandle,
         scope = viewModelScope
     )
+
+    private fun trackPreferenceDataStoreForLaunch(
+        savedState: SavedStateHandle,
+        activeProfileId: Int
+    ): com.nuvio.tv.data.local.TrackPreferenceDataStore {
+        val audio = savedState.get<String>("cinemaAudioLanguage")?.takeIf { it.isNotBlank() }
+            ?: return trackPreferenceDataStore
+        val args = PlayerNavigationArgs.from(savedState)
+        val contentId = args.contentId ?: return trackPreferenceDataStore
+        if (args.profileId != activeProfileId) return trackPreferenceDataStore
+        val subtitleType = savedState.get<String>("cinemaSubtitleType")
+        val sidecar = if (subtitleType == "ADDON") StreamSidecarSubtitles.forUrl(args.streamUrl)
+            .firstOrNull { it.isStreamProvided && com.nuvio.tv.core.player.CinemaSelection.isBrazilianPortuguese(it.lang) }
+        else null
+        val preference = com.nuvio.tv.data.local.PersistedTrackPreference(
+            subtitleType = subtitleType.takeIf { it == "INTERNAL" || sidecar != null },
+            subtitleLanguage = if (subtitleType == "INTERNAL") "pt-BR" else sidecar?.lang,
+            subtitleName = null,
+            subtitleTrackId = null,
+            subtitleIsForced = false.takeIf { subtitleType == "INTERNAL" },
+            addonSubtitleId = sidecar?.id,
+            addonSubtitleUrl = sidecar?.url,
+            addonSubtitleAddonName = sidecar?.addonName,
+            audioLanguage = audio,
+            audioName = null,
+            audioTrackId = null
+        )
+        return trackPreferenceDataStore.withInitialPreference(contentId, preference)
+    }
 
     private val postPlayRecommendationController = PostPlayRecommendationController(
         playbackController = controller,

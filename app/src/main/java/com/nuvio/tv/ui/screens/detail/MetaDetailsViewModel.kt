@@ -157,7 +157,8 @@ class MetaDetailsViewModel @Inject constructor(
     private val profileManager: com.nuvio.tv.core.profile.ProfileManager,
     private val streamBadgeSettingsDataStore: com.nuvio.tv.data.local.StreamBadgeSettingsDataStore,
     private val serverEpisodeStates: com.nuvio.tv.data.mediaserver.ServerEpisodeStates,
-    private val addonRepository: com.nuvio.tv.domain.repository.AddonRepository
+    private val addonRepository: com.nuvio.tv.domain.repository.AddonRepository,
+    private val cinemaSettingsStore: com.nuvio.tv.data.local.CinemaSettingsStore
 ) : ViewModel() {
     private val traceSetup = com.nuvio.tv.core.performance.DetailEntryTrace.mark("viewmodel_setup")
     private val itemId: String = savedStateHandle["itemId"] ?: ""
@@ -297,6 +298,10 @@ class MetaDetailsViewModel @Inject constructor(
             presentationGate.awaitPresentation()
             delay(STREAM_PREFETCH_DEBOUNCE_MS)
             if (!detailsResumed.value) return@launch
+            if (cinemaSettingsStore.preferences(profileManager.activeProfileId.value).first().enabled) {
+                lastStreamPrefetchKey = null
+                return@launch
+            }
             // Cap the prefetch's wait at the auto-play timeout when eager
             // ready is on, so a slow source (a bridge can take 6-9 s for 2-3
             // streams) does not hold up ranking and the hero
@@ -434,8 +439,10 @@ class MetaDetailsViewModel @Inject constructor(
 
     private val localizedContext: Context
         get() = context.withAppLocale()
-    val effectiveAutoplayEnabled = playerSettingsDataStore.playerSettings
-        .map(StreamAutoPlayPolicy::isEffectivelyEnabled)
+    val effectiveAutoplayEnabled = combine(
+        playerSettingsDataStore.playerSettings,
+        cinemaSettingsStore.enabledFor(profileManager.activeProfileId)
+    ) { settings, cinema -> cinema || StreamAutoPlayPolicy.isEffectivelyEnabled(settings) }
         .distinctUntilChanged()
 
     private var idleTimerJob: Job? = null

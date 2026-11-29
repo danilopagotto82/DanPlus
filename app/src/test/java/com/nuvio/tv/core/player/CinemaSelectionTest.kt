@@ -1,0 +1,188 @@
+package com.nuvio.tv.core.player
+
+import com.nuvio.tv.data.local.StreamAutoPlayMode
+import com.nuvio.tv.data.local.StreamAutoPlaySource
+import com.nuvio.tv.domain.model.DebridStreamPreferences
+import com.nuvio.tv.domain.model.DebridStreamResolution
+import com.nuvio.tv.domain.model.Stream
+import com.nuvio.tv.domain.model.StreamBehaviorHints
+import com.nuvio.tv.domain.model.StreamDebridCacheState
+import com.nuvio.tv.domain.model.StreamDebridCacheStatus
+import com.nuvio.tv.domain.model.Subtitle
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CinemaSelectionTest {
+    private val dubbed = CinemaLanguage.DUBBED
+    private val subtitled = CinemaLanguage.SUBTITLED
+    private val settings = CinemaPreferences(enabled = true)
+    private val device = CinemaDevice(maxHeight = 1080, metered = false)
+    private val inputs = AutoPlaySelection.Inputs(
+        mode = StreamAutoPlayMode.REGEX_MATCH,
+        regexPattern = "[",
+        source = StreamAutoPlaySource.ALL_SOURCES,
+        installedAddonNames = setOf("Fixture A", "Fixture B"),
+        selectedAddons = emptySet(),
+        selectedPlugins = emptySet(),
+        preferredBingeGroup = "previous-release"
+    )
+    private val movie = CinemaTarget("tt0000001", "tt0000001", null, null, 2024, "ja")
+    private val episode = CinemaTarget("tt0000002", "tt0000002:1:3", 1, 3, null, "ja")
+    private val sidecar = Subtitle("synthetic", "https://example.invalid/captions.vtt", "pt-BR", "Fixture A", null, true)
+
+    @Test
+    fun `fresh profiles use manual fallback and opt into cinema explicitly`() {
+        assertFalse(CinemaPreferences().enabled)
+        assertNull(CinemaPreferences().language)
+        assertEquals(CinemaFallback.MANUAL, CinemaPreferences().fallback)
+    }
+
+    @Test
+    fun `untyped flags and provider identifiers do not prove dubbed audio`() {
+        val samples = listOf(
+            stream("DUAL MULTI Portuguese"),
+            stream("Áudio: PT-PT"),
+            stream("Legendas: PT-BR"),
+            stream("Áudio: JA, Legendas: PT-BR"),
+            stream("Áudio: Português"),
+            stream("Dublado", filename = "Filme.Legendado.PT-BR.1080p.mkv"),
+            stream("", addon = "Dublado PT-BR").copy(url = "https://example.invalid/Dublado-PT-BR.mkv")
+        )
+        samples.forEach { assertNull(CinemaSelection.languageCandidate(it, "ja", dubbed)) }
+        assertEquals("pt-BR", CinemaSelection.languageCandidate(stream("Áudio: PT-BR / JA"), "ja", dubbed)?.audioLanguage)
+    }
+
+    @Test
+    fun `original audio and subtitle are evaluated on the same file`() {
+        val original = stream("Áudio: JPN")
+        val unrelatedSubtitle = stream("Áudio: EN").copy(subtitles = listOf(sidecar))
+        assertTrue(select(listOf(original, unrelatedSubtitle), language = subtitled).isEmpty())
+        assertNull(CinemaSelection.languageCandidate(original.copy(subtitles = listOf(sidecar)), null, subtitled))
+        assertNull(CinemaSelection.languageCandidate(original.copy(subtitles = listOf(sidecar.copy(isStreamProvided = false))), "ja", subtitled))
+        assertNull(CinemaSelection.languageCandidate(original.copy(subtitles = listOf(sidecar.copy(lang = "pt-PT"))), "ja", subtitled))
+        assertNull(CinemaSelection.languageCandidate(stream("Audio: Original\nEmbedded subtitles: PT-BR forced"), "ja", subtitled))
+        assertNull(CinemaSelection.languageCandidate(stream("Audio: PT-BR").copy(subtitles = listOf(sidecar)), "pt-PT", subtitled))
+
+        val external = original.copy(subtitles = listOf(sidecar))
+        val embedded = stream("Audio: Original\nEmbedded subtitles: pt-BR", filename = "Movie.720p.mkv")
+        val ranked = select(listOf(external, embedded), language = subtitled)
+        assertEquals(listOf(embedded, external), ranked.map { it.stream })
+        assertEquals("ja", ranked.first().audioLanguage)
+        assertEquals(sidecar, ranked.last().sidecar)
+    }
+
+    @Test
+    fun `episode and language are validated before continuity`() {
+        val wrong = stream("Áudio: PT-BR", filename = "Series.S01E02.1080p.mkv", group = "previous-release")
+        val pack = stream("Áudio: PT-BR", filename = "Series.S01E03E04.1080p.mkv", group = "previous-release")
+        val unrelatedLanguage = stream("Audio: JA", filename = "Series.S01E03.1080p.mkv", group = "previous-release")
+        val unknownEpisode = stream("Áudio: PT-BR", filename = "Series.1080p.mkv", group = "previous-release")
+        val fit = stream("Áudio: PT-BR", filename = "Series.S01E03.720p.mkv")
+        assertEquals(listOf(fit), select(listOf(wrong, pack, unrelatedLanguage, unknownEpisode, fit), target = episode).map { it.stream })
+        assertFalse(CinemaSelection.matchesIdentity(fit, episode, "Series.S01E04.720p.mkv"))
+        assertTrue(CinemaSelection.matchesIdentity(fit, episode, "Series.S01E03-720p.mkv"))
+    }
+
+    @Test
+    fun `continuity may prefer the eligible group but never override source scope`() {
+        val cachedGroup = stream("Áudio: PT-BR", filename = "Series.S01E03.720p.mkv", group = "previous-release")
+        val fallback = stream("Áudio: PT-BR", filename = "Series.S01E03.1080p.mkv", addon = "Fixture B")
+        assertEquals(cachedGroup, select(listOf(fallback, cachedGroup), target = episode).first().stream)
+        assertEquals(
+            listOf(fallback),
+            select(listOf(fallback, cachedGroup), target = episode, scope = inputs.copy(selectedAddons = setOf("Fixture B"))).map { it.stream }
+        )
+    }
+
+    @Test
+    fun `requirements exclusions and device facts hold for singleton and all-excluded pools`() {
+        val cam = stream("Áudio: PT-BR", filename = "Movie.CAM.1080p.mkv")
+        val secondCam = cam.copy(url = "https://example.invalid/second.mkv")
+        val av1 = stream("Áudio: PT-BR", filename = "Movie.AV1.1080p.mkv")
+        val fourK = stream("Áudio: PT-BR", filename = "Movie.2160p.mkv")
+        val fullHd = stream("Áudio: PT-BR")
+        assertTrue(select(listOf(cam)).isEmpty())
+        assertTrue(select(listOf(cam, secondCam)).isEmpty())
+        assertTrue(select(listOf(av1)).isEmpty())
+        assertTrue(select(listOf(fourK)).isEmpty())
+        assertTrue(select(listOf(fullHd), preferences = DebridStreamPreferences(requiredResolutions = listOf(DebridStreamResolution.P720))).isEmpty())
+        assertEquals(fullHd, select(listOf(av1, fourK, fullHd)).single().stream)
+    }
+
+    @Test
+    fun `device with unknown network or decoder capabilities uses conservative rules`() {
+        val remux = stream("Áudio: PT-BR", filename = "Movie.REMUX.TrueHD.1080p.mkv")
+        val maximum = settings.copy(quality = CinemaQuality.MAXIMUM, allowRemux = true)
+        assertTrue(select(listOf(remux), config = maximum, hardware = CinemaDevice()).isEmpty())
+        assertTrue(select(listOf(remux), config = maximum).isEmpty())
+        assertEquals(remux, select(listOf(remux), config = maximum, hardware = device.copy(directTrueHd = true)).single().stream)
+    }
+
+    @Test
+    fun `ready pool ranks all allowed sources and leaves pending sources unselected`() {
+        val lower = stream("Audio: PT-BR", filename = "Movie.720p.mkv")
+        val higher = stream("Audio: PT-BR", filename = "Movie.1080p.mkv", addon = "Fixture B")
+        val checking = higher.copy(debridCacheStatus = StreamDebridCacheStatus("synthetic", "Fixture", StreamDebridCacheState.CHECKING))
+        assertEquals(listOf(lower), select(listOf(lower, checking)).map { it.stream })
+        assertEquals(listOf(higher, lower), select(listOf(lower, higher)).map { it.stream })
+        assertEquals(listOf(lower, higher), select(listOf(lower, higher), config = settings.copy(quality = CinemaQuality.ECONOMY)).map { it.stream })
+        assertNull(AutoPlaySelection.select(listOf(lower), inputs.copy(preferredBingeGroup = null), null))
+    }
+
+    @Test
+    fun `manual and pending cases never evaluate another language`() {
+        assertTrue(CinemaSelection.plan(emptyList(), CinemaFallback.MANUAL, checking = false) {
+            error("manual should not evaluate alternatives")
+        }.ranked.isEmpty())
+        assertTrue(CinemaSelection.plan(emptyList(), CinemaFallback.AUTOMATIC, checking = true) {
+            error("pending should wait for preferred candidates")
+        }.ranked.isEmpty())
+    }
+
+    @Test
+    fun `alternate language follows the explicit policy after an empty preferred result`() {
+        val backup = select(listOf(stream("Áudio: PT-BR")))
+        assertFalse(CinemaSelection.plan(backup, CinemaFallback.ASK, checking = false) {
+            error("a preferred match should retain its language")
+        }.askBeforePlaying)
+        val ask = CinemaSelection.plan(emptyList(), CinemaFallback.ASK, checking = false) { backup }
+        assertTrue(ask.askBeforePlaying)
+        assertEquals(backup, ask.ranked)
+        val auto = CinemaSelection.plan(emptyList(), CinemaFallback.AUTOMATIC, checking = false) { backup }
+        assertFalse(auto.askBeforePlaying)
+        assertEquals(backup, auto.ranked)
+        assertTrue(CinemaSelection.plan(emptyList(), CinemaFallback.ASK, checking = false) { emptyList() }.ranked.isEmpty())
+    }
+
+    private fun select(
+        streams: List<Stream>,
+        target: CinemaTarget = movie,
+        language: CinemaLanguage = dubbed,
+        config: CinemaPreferences = settings,
+        hardware: CinemaDevice = device,
+        scope: AutoPlaySelection.Inputs = inputs,
+        preferences: DebridStreamPreferences = DebridStreamPreferences()
+    ) = CinemaSelection.candidates(streams, scope, preferences, config, hardware, target, language)
+
+    private fun stream(
+        label: String,
+        filename: String = "Movie.1080p.mkv",
+        addon: String = "Fixture A",
+        group: String? = null
+    ) = Stream(
+        name = null,
+        title = null,
+        description = label,
+        url = "https://example.invalid/source.mkv",
+        ytId = null,
+        infoHash = null,
+        fileIdx = null,
+        externalUrl = null,
+        behaviorHints = StreamBehaviorHints(null, group, null, null, filename = filename),
+        addonName = addon,
+        addonLogo = null
+    )
+}

@@ -125,6 +125,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.res.stringResource
 import com.nuvio.tv.R
+import com.nuvio.tv.core.player.CinemaLanguage
+import com.nuvio.tv.ui.components.NuvioDialog
 import android.util.Log
 import dev.chrisbanes.haze.HazeInputScale
 import dev.chrisbanes.haze.HazeState
@@ -144,6 +146,12 @@ fun StreamScreen(
     onAutoPlayResolved: (StreamPlaybackInfo) -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val cinemaPrompt by viewModel.cinemaPrompt.collectAsStateWithLifecycle()
+    val cinemaActive by viewModel.cinemaActive.collectAsStateWithLifecycle()
+    val cinemaAlternative by viewModel.cinemaFallbackOffer.collectAsStateWithLifecycle()
+    val cinemaOwnerCurrent by viewModel.cinemaOwnerCurrent.collectAsStateWithLifecycle(
+        initialValue = viewModel.ownsCinemaPlayback()
+    )
     val mixHasNoSources by viewModel.mixHasNoSources.collectAsStateWithLifecycle()
     LaunchedEffect(mixHasNoSources) { if (mixHasNoSources) onBackPress() }
     val pluginSearchSummary by viewModel.pluginSearchSummary.collectAsStateWithLifecycle()
@@ -191,6 +199,11 @@ fun StreamScreen(
     }
 
     fun launchExternalPlayer(playbackInfo: StreamPlaybackInfo) {
+        if (playbackInfo.cinemaAudioLanguage != null) {
+            Toast.makeText(context, R.string.cinema_external_player, Toast.LENGTH_SHORT).show()
+            viewModel.onEvent(StreamScreenEvent.OnAutoPlayConsumed)
+            return
+        }
         val url = playbackInfo.url ?: if (playbackInfo.isTorrent) "torrent://${playbackInfo.infoHash}" else return
         scope.coroutineLaunch {
             viewModel.launchExternalPlayer(
@@ -220,6 +233,7 @@ fun StreamScreen(
     }
 
     fun launchInternalPlayer(playbackInfo: StreamPlaybackInfo) {
+        if (playbackInfo.cinemaAudioLanguage != null && !viewModel.ownsCinemaPlayback()) return
         viewModel.onInternalPlayerLaunching()
         onStreamSelected(playbackInfo)
     }
@@ -254,13 +268,13 @@ fun StreamScreen(
         }
     }
 
-    suspend fun routeAutoPlay(playbackInfo: StreamPlaybackInfo) {
+    suspend fun routeAutoPlay(playbackInfo: StreamPlaybackInfo, p2pGranted: Boolean = false) {
         if (openExternalInBrowser(playbackInfo)) {
             viewModel.onEvent(StreamScreenEvent.OnAutoPlayConsumed)
             return
         }
         // Always check P2P consent for torrents, even in direct auto-play flow
-        if (playbackInfo.isTorrent && !p2pEnabled) {
+        if (playbackInfo.isTorrent && !p2pEnabled && !p2pGranted) {
             pendingTorrentPlaybackInfo = playbackInfo
             showP2pConsentDialog = true
             return
@@ -269,6 +283,17 @@ fun StreamScreen(
             PlayerPreference.INTERNAL
         } else {
             awaitPlayerPreference(playerPreference, viewModel.playerPreference)
+        }
+        if (playbackInfo.cinemaAudioLanguage != null) {
+            if (!viewModel.ownsCinemaPlayback()) return
+            if (preference == PlayerPreference.EXTERNAL) {
+                Toast.makeText(context, R.string.cinema_external_player, Toast.LENGTH_SHORT).show()
+                viewModel.onEvent(StreamScreenEvent.OnAutoPlayConsumed)
+                return
+            }
+            viewModel.takeCinemaNotice()?.let { notice ->
+                Toast.makeText(context, notice, Toast.LENGTH_LONG).show()
+            }
         }
         if (uiState.isDirectAutoPlayFlow) {
             // Respect player preference even in direct autoplay flow
@@ -297,8 +322,13 @@ fun StreamScreen(
                     viewModel.onEvent(StreamScreenEvent.OnAutoPlayConsumed)
                 }
                 else -> {
-                    viewModel.onInternalPlayerLaunching()
-                    onAutoPlayResolved(playbackInfo)
+                    if (playbackInfo.cinemaAudioLanguage != null) {
+                        viewModel.onEvent(StreamScreenEvent.OnAutoPlayConsumed)
+                        launchInternalPlayer(playbackInfo)
+                    } else {
+                        viewModel.onInternalPlayerLaunching()
+                        onAutoPlayResolved(playbackInfo)
+                    }
                 }
             }
             return
@@ -321,7 +351,7 @@ fun StreamScreen(
             viewModel.onEvent(StreamScreenEvent.OnAutoPlayConsumed)
             return@LaunchedEffect
         }
-        val playbackInfo = viewModel.resolveStreamForPlayback(stream)
+        val playbackInfo = viewModel.resolveAutoPlayForPlayback(stream)
         if (playbackInfo == null) {
             viewModel.onEvent(StreamScreenEvent.OnAutoPlayConsumed)
             return@LaunchedEffect
@@ -473,6 +503,38 @@ fun StreamScreen(
             )
         }
         return
+    }
+
+    LaunchedEffect(cinemaActive, cinemaOwnerCurrent) {
+        if (cinemaActive && !cinemaOwnerCurrent) {
+            viewModel.cancelStreamsLoad()
+            onBackPress()
+        }
+    }
+    if (cinemaPrompt && cinemaOwnerCurrent) {
+        CinemaLanguageDialog(
+            canRememberSeries = viewModel.cinemaCanRememberSeries,
+            onDismiss = onBackPress,
+            onChoose = viewModel::chooseCinemaLanguage
+        )
+    }
+    cinemaAlternative?.takeIf { cinemaOwnerCurrent }?.let { alternative ->
+        val focus = remember { FocusRequester() }
+        NuvioDialog(
+            title = stringResource(R.string.cinema_title),
+            subtitle = stringResource(R.string.cinema_no_match),
+            onDismiss = { viewModel.respondToCinemaFallback(false) }
+        ) {
+            CinemaDialogAction(R.string.cinema_manual, Modifier.focusRequester(focus)) {
+                viewModel.respondToCinemaFallback(false)
+            }
+            CinemaDialogAction(
+                if (alternative == CinemaLanguage.DUBBED) R.string.cinema_playing_dubbed else R.string.cinema_playing_subtitled
+            ) {
+                viewModel.respondToCinemaFallback(true)
+            }
+            LaunchedEffect(Unit) { focus.requestFocus() }
+        }
     }
 
     val showOverlay = uiState.showDirectAutoPlayOverlay || uiState.externalPlayerOverlayVisible
@@ -631,7 +693,9 @@ fun StreamScreen(
                     showP2pConsentDialog = false
                     val info = pendingTorrentPlaybackInfo!!
                     pendingTorrentPlaybackInfo = null
-                    scope.coroutineLaunch { routePlayback(info) }
+                    scope.coroutineLaunch {
+                        if (info.cinemaAudioLanguage == null) routePlayback(info) else routeAutoPlay(info, p2pGranted = true)
+                    }
                 },
                 onDismiss = {
                     showP2pConsentDialog = false

@@ -164,6 +164,7 @@ fun PlaybackSettingsContent(
                 initialFocusRequester = initialFocusRequester,
                 onOpenConnectedServices = onOpenConnectedServices,
                 returnToQualityRules = returnToQualityRules,
+                cinemaSettings = { CinemaSettingsRow(modifier = it) },
                 onShowControlLayoutEditor = if (layoutSnapshot == null || openingLayoutEditor) null else ({
                     openDialog = null
                     openingLayoutEditor = true

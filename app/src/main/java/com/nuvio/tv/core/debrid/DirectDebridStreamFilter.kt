@@ -257,6 +257,9 @@ object DirectDebridStreamFilter {
     fun passesExclusionFilters(facts: StreamFacts, preferences: DebridStreamPreferences): Boolean =
         facts.passesExclusions(preferences)
 
+    internal fun passesRequirements(facts: StreamFacts, preferences: DebridStreamPreferences): Boolean =
+        facts.passesRequirements(preferences)
+
     /** Exposed for StreamQualityRank so auto-pick shares list fact extraction. */
     fun factsFor(stream: Stream, preferences: DebridStreamPreferences): StreamFacts =
         streamFacts(stream, preferences)

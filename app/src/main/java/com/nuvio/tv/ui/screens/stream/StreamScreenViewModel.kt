@@ -24,6 +24,13 @@ import com.nuvio.tv.core.torrent.TorrentSettings
 import com.nuvio.tv.core.torrent.TorrentService
 import com.nuvio.tv.core.torrent.TorrentState
 import com.nuvio.tv.core.player.AutoPlaySelection
+import com.nuvio.tv.core.player.CinemaCandidate
+import com.nuvio.tv.core.player.CinemaDevice
+import com.nuvio.tv.core.player.CinemaLanguage
+import com.nuvio.tv.core.player.CinemaQuality
+import com.nuvio.tv.core.player.CinemaRemember
+import com.nuvio.tv.core.player.CinemaSelection
+import com.nuvio.tv.core.player.CinemaTarget
 import com.nuvio.tv.core.player.FilenameEpisodeMatcher
 import com.nuvio.tv.core.player.StreamQualityRank
 import com.nuvio.tv.core.player.PrefetchedSelectionGate
@@ -48,11 +55,13 @@ import com.nuvio.tv.data.local.StreamAutoPlayMode
 import com.nuvio.tv.data.local.StreamBadgeSettingsDataStore
 import com.nuvio.tv.data.local.StreamLinkCacheDataStore
 import com.nuvio.tv.data.local.BingeGroupCacheDataStore
+import com.nuvio.tv.data.local.CinemaSettingsStore
 import com.nuvio.tv.data.mediaserver.ServerPlayback
 import com.nuvio.tv.data.mediaserver.ServerPlaybackTarget
 import com.nuvio.tv.data.mediaserver.ServerStreams
 import com.nuvio.tv.data.mediaserver.serverPlaybackMessageRes
 import com.nuvio.tv.domain.model.AddonStreams
+import com.nuvio.tv.domain.model.DebridStreamPreferences
 import com.nuvio.tv.domain.model.Meta
 import com.nuvio.tv.domain.model.Stream
 import com.nuvio.tv.domain.model.StreamBadge
@@ -133,7 +142,8 @@ class StreamScreenViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val ratingLimits: com.nuvio.tv.core.ratinglimit.RatingLimitGate,
     private val profileSync: com.nuvio.tv.core.sync.ProfileSyncService,
-    private val profileLocks: com.nuvio.tv.data.local.ProfileLockStateDataStore
+    private val profileLocks: com.nuvio.tv.data.local.ProfileLockStateDataStore,
+    private val cinemaSettingsStore: CinemaSettingsStore
 ) : ViewModel() {
 
     private val _mixHasNoSources = MutableStateFlow(false)
@@ -297,6 +307,59 @@ class StreamScreenViewModel @Inject constructor(
     private val partyHostMedia: com.nuvio.tv.core.party.PartyMedia? =
         partyRuntime.guestMediaFor(videoId, season, episode)
     private val autoSelectionOff: Boolean = manualSelection || partyHostMedia != null
+    private val playbackProfileRevision = profileManager.profileSelectionRevision.value
+    internal val cinemaOwnerCurrent = combine(profileManager.activeProfileId, profileManager.profileSelectionRevision) { id, revision ->
+        playbackProfileId == id && playbackProfileRevision == revision
+    }
+    internal fun ownsCinemaPlayback() = profileManager.activeProfileId.value == playbackProfileId &&
+        profileManager.profileSelectionRevision.value == playbackProfileRevision
+
+    private data class CinemaChoice(val language: CinemaLanguage, val remember: CinemaRemember)
+    private val cinemaChoice = MutableStateFlow<CinemaChoice?>(null)
+    private val _cinemaPrompt = MutableStateFlow(false)
+    internal val cinemaPrompt = _cinemaPrompt.asStateFlow()
+    private val _cinemaActive = MutableStateFlow(false)
+    internal val cinemaActive = _cinemaActive.asStateFlow()
+    private val cinemaSeriesId = contentId?.takeIf { episode != null }
+    internal val cinemaCanRememberSeries = cinemaSeriesId != null
+    private val _cinemaFallbackOffer = MutableStateFlow<CinemaLanguage?>(null)
+    internal val cinemaFallbackOffer = _cinemaFallbackOffer.asStateFlow()
+    private var cinemaCandidates = emptyList<CinemaCandidate>()
+    private var cinemaRequestedLanguage: CinemaLanguage? = null
+    private var cinemaQualityTarget: Int? = null
+    private var cinemaNotice: String? = null
+    private var cinemaNoMatchReported = false
+
+    internal fun chooseCinemaLanguage(language: CinemaLanguage, remember: CinemaRemember) {
+        if (_cinemaPrompt.value && ownsCinemaPlayback()) {
+            cinemaChoice.compareAndSet(null, CinemaChoice(language, remember))
+        }
+    }
+
+    internal fun respondToCinemaFallback(playAlternative: Boolean) {
+        if (_cinemaFallbackOffer.value == null) return
+        _cinemaFallbackOffer.value = null
+        val alternative = cinemaCandidates.firstOrNull()?.takeIf { playAlternative && ownsCinemaPlayback() }
+        if (alternative == null) {
+            autoPlayHandledForSession = true
+            cinemaCandidates = emptyList()
+            return
+        }
+        directAutoPlayFlowEnabledForSession = true
+        updateUiStateIfChanged {
+            it.copy(
+                autoPlayStream = alternative.stream,
+                isDirectAutoPlayFlow = true,
+                showDirectAutoPlayOverlay = true
+            )
+        }
+    }
+
+    internal fun takeCinemaNotice(): String? = cinemaNotice.also { cinemaNotice = null }
+
+    private fun cinemaTarget() =
+        CinemaTarget(contentId, videoId, season, episode, _uiState.value.year?.toIntOrNull(), contentLanguage)
+
     private var partyPickDone = false
     private val copyPrePick = StreamCopyPrePick(
         context, thumbnailCopyDebrid, serverPlayback, directDebridResolver, debridSettingsDataStore.settings,
@@ -549,13 +612,67 @@ class StreamScreenViewModel @Inject constructor(
         directDebridResolver.warmUp()
         streamLoadJob = newScope.launch {
             streamLoadCompleted = false
+            val cinema = if (autoSelectionOff || pickForMe || partyState.value.isActive) {
+                null
+            } else {
+                if (!ownsCinemaPlayback()) {
+                    _cinemaActive.value = true
+                    return@launch
+                }
+                try {
+                    cinemaSettingsStore.preferences(playbackProfileId).first().takeIf { it.enabled }
+                } catch (_: java.io.IOException) {
+                    directAutoPlayModeInitializedForSession = true
+                    directAutoPlayFlowEnabledForSession = false
+                    autoPlayHandledForSession = true
+                    updateUiStateIfChanged { it.copy(playbackErrorMessage = context.getString(R.string.cinema_read_failed)) }
+                    null
+                }
+            }
+            _cinemaActive.value = cinema != null
+            val cinemaLanguage = if (cinema != null) {
+                if (!ownsCinemaPlayback()) return@launch
+                cinema.language ?: cinemaChoice.value?.let { it.language }
+                ?: cinemaSeriesId?.let { cinemaSettingsStore.seriesLanguage(playbackProfileId, it) } ?: run {
+                    _cinemaPrompt.value = cinemaChoice.value == null
+                    val choice = try {
+                        cinemaChoice.first { it != null } ?: return@launch
+                    } finally {
+                        _cinemaPrompt.value = false
+                    }
+                    if (!ownsCinemaPlayback()) return@launch
+                    val language = choice.language
+                    if (choice.remember != CinemaRemember.PLAYBACK) {
+                        try {
+                            if (choice.remember == CinemaRemember.PROFILE) {
+                                cinemaSettingsStore.rememberLanguage(playbackProfileId, language)
+                            } else if (cinemaSeriesId != null) {
+                                cinemaSettingsStore.rememberSeriesLanguage(playbackProfileId, cinemaSeriesId, language)
+                            }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: java.io.IOException) {
+                            updateUiStateIfChanged { it.copy(playbackErrorMessage = context.getString(R.string.cinema_save_failed)) }
+                        }
+                    }
+                    language
+                }
+            } else null
+            val cinemaDevice = if (cinemaLanguage != null) withContext(Dispatchers.Default) {
+                CinemaDevice.capture(context)
+            } else null
+            if (cinema != null && !ownsCinemaPlayback()) return@launch
+            cinemaRequestedLanguage = cinemaLanguage
+            cinemaQualityTarget = cinemaDevice?.maxHeight?.takeIf { cinema?.quality == CinemaQuality.MAXIMUM }
+                ?.let { if (cinema?.limitToFullHd == true) minOf(it, 1080) else it }
             // LOAD_SPLIT: on a StreamPrefetchCache hit the addon scrape is already
             // done, yet sources_ready can still take about a second. These
             // marks attribute that residual: three sequential DataStore reads run
             // before the scrape is even built, and applySuccess does ordering,
             // badge-merge and chip-merge work on Main afterwards. Logging only.
             val loadSplitT0 = SystemClock.elapsedRealtime()
-            val playerSettings = playerSettingsDataStore.playerSettings.first().forMixPick(pickForMe)
+            val playerSettings = (if (cinema == null) playerSettingsDataStore.playerSettings
+                else playerSettingsDataStore.playerSettingsForProfile(playbackProfileId)).first().forMixPick(pickForMe)
             listSortBestFirst = playerSettings.streamListSort == StreamListSort.BEST_QUALITY_FIRST
             android.util.Log.i(TAG, "LOAD_SPLIT playerSettings=${SystemClock.elapsedRealtime() - loadSplitT0}ms")
             if (latestDebridStreamPreferences == null) {
@@ -566,13 +683,13 @@ class StreamScreenViewModel @Inject constructor(
                 directAutoPlayFlowEnabledForSession = false
                 autoPlayHandledForSession = true
             } else if (!directAutoPlayModeInitializedForSession) {
-                directAutoPlayFlowEnabledForSession = shouldUseDirectAutoPlayFlow(
+                directAutoPlayFlowEnabledForSession = cinemaLanguage != null || shouldUseDirectAutoPlayFlow(
                     playerPreference = playerSettings.playerPreference,
                     streamAutoPlayMode = playerSettings.streamAutoPlayMode
                 )
                 // In MANUAL mode, still enable direct auto-play if a persisted
                 // binge group exists - same behavior as playNextEpisode in the player.
-                if (!directAutoPlayFlowEnabledForSession &&
+                if (cinema == null && !directAutoPlayFlowEnabledForSession &&
                     playerSettings.streamAutoPlayPreferBingeGroupForNextEpisode &&
                     playerSettings.streamAutoPlayReuseBingeGroup
                 ) {
@@ -587,7 +704,7 @@ class StreamScreenViewModel @Inject constructor(
             }
 
             if (
-                playerSettings.streamAutoPlayMode == StreamAutoPlayMode.REGEX_MATCH &&
+                cinema == null && playerSettings.streamAutoPlayMode == StreamAutoPlayMode.REGEX_MATCH &&
                 !StreamAutoPlayPolicy.isRegexSelectionConfigured(playerSettings.streamAutoPlayRegex)
             ) {
                 directAutoPlayFlowEnabledForSession = false
@@ -616,7 +733,7 @@ class StreamScreenViewModel @Inject constructor(
                 }
             }
 
-            if (!autoPlayHandledForSession && playerSettings.streamReuseLastLinkEnabled) {
+            if (cinema == null && !autoPlayHandledForSession && playerSettings.streamReuseLastLinkEnabled) {
                 val cached = streamLinkCacheDataStore.getValid(
                     contentKey = streamCacheKey,
                     maxAgeMs = playerSettings.streamReuseLastLinkCacheHours * 60L * 60L * 1000L
@@ -684,7 +801,7 @@ class StreamScreenViewModel @Inject constructor(
             val isNativeServerRequest = serverStreams.isNativeRequest(videoId)
             val serverSourceNames = serverStreams.sources(contentType, videoId, season, episode).map { it.name }
             val preferredServerNames = serverStreams.preferredSourceNames(contentType, videoId)
-            val serverFirstNames = if (playerSettings.streamAutoPlayMode != StreamAutoPlayMode.MANUAL) {
+            val serverFirstNames = if (cinema == null && playerSettings.streamAutoPlayMode != StreamAutoPlayMode.MANUAL) {
                 serverStreams.autoPlayFirstNames(contentType, videoId)
             } else emptySet()
             val addonsSplitT0 = SystemClock.elapsedRealtime()
@@ -701,14 +818,16 @@ class StreamScreenViewModel @Inject constructor(
             val installedAddonOrder = installedAddons.map { it.displayName }
             val directDebridSourceNames = emptyList<String>()
             val directDebridAvailable = false
-            val persistedBingeGroup = if (playerSettings.streamAutoPlayPreferBingeGroupForNextEpisode &&
+            val persistedBingeGroup = if (!manualSelection &&
+                (cinema == null || (cinemaLanguage != null && cinemaSeriesId != null)) &&
+                playerSettings.streamAutoPlayPreferBingeGroupForNextEpisode &&
                 playerSettings.streamAutoPlayReuseBingeGroup) {
                 contentId?.let { bingeGroupCacheDataStore.get(it) }
             } else null
             val persistedFilename = if (persistedBingeGroup != null) {
                 contentId?.let { bingeGroupCacheDataStore.getFilename(it) }
             } else null
-            val persistedInfoHash = if (persistedBingeGroup != null) {
+            val persistedInfoHash = if (cinema == null && persistedBingeGroup != null) {
                 contentId?.let { bingeGroupCacheDataStore.getInfoHash(it) }
             } else null
             // The file the last episode played from, moved on to this episode's number, so the
@@ -773,7 +892,7 @@ class StreamScreenViewModel @Inject constructor(
                 // Early binge group match: if we have a persisted binge group, try to
                 // match it immediately on every emission without waiting for all addons.
                 val earlyBingeGroupMatch = if (
-                    !autoPlayHandledForSession && !resolvedAutoPlayTarget && persistedBingeGroup != null && !waitForServerFirst
+                    cinema == null && !autoPlayHandledForSession && !resolvedAutoPlayTarget && persistedBingeGroup != null && !waitForServerFirst
                 ) {
                     val debridPreferences = latestDebridStreamPreferences
                     withContext(Dispatchers.Default) {
@@ -804,14 +923,14 @@ class StreamScreenViewModel @Inject constructor(
                 // holds, so a divergent pick is structurally excluded rather
                 // than detected. src=live with a reason is the honest fallback
                 // and must not be read as a win.
-                val partyPick = partyHostMedia?.takeIf { !partyPickDone }?.let { host ->
+                val partyPick = partyHostMedia?.takeIf { !manualSelection && !partyPickDone }?.let { host ->
                     com.nuvio.tv.core.party.PartyStreamMatcher
                         .pick(host.fingerprint, allStreams) { it.partyFingerprint() }
                         ?.let(allStreams::get)
                 }
                 if (partyPick != null) {
                     partyPickDone = true
-                } else if (isAllLoaded && !partyPickDone && partyHostMedia?.sharedUrl != null) {
+                } else if (!manualSelection && isAllLoaded && !partyPickDone && partyHostMedia?.sharedUrl != null) {
                     partyPickDone = true
                     updateUiStateIfChanged { it.copy(autoPlayPlaybackInfo = partySharedLinkPlayback(partyHostMedia)) }
                 }
@@ -827,7 +946,45 @@ class StreamScreenViewModel @Inject constructor(
                         }
                     }.takeUnless { resolvedAutoPlayTarget || autoPlayHandledForSession }
                 } else null
-                val selectedAutoPlayStream = partyPick ?: serverFirst ?: earlyBingeGroupMatch ?: if (!shouldAutoSelect) {
+                val selectedAutoPlayStream = if (cinema != null) {
+                    if (shouldAutoSelect && cinemaLanguage != null && cinemaDevice != null && ownsCinemaPlayback()) {
+                        val preferences = latestDebridStreamPreferences ?: DebridStreamPreferences()
+                        val target = cinemaTarget()
+                        val checking = allStreams.any { it.debridCacheStatus?.state == StreamDebridCacheState.CHECKING }
+                        val plan = withContext(Dispatchers.Default) {
+                            val preferred = CinemaSelection.candidates(
+                                allStreams, autoPlayInputs, preferences, cinema, cinemaDevice, target,
+                                cinemaLanguage, bingeGroupNextFilename
+                            )
+                            CinemaSelection.plan(preferred, cinema.fallback, checking) {
+                                CinemaSelection.candidates(
+                                    allStreams, autoPlayInputs, preferences, cinema, cinemaDevice, target,
+                                    cinemaLanguage.alternative(), bingeGroupNextFilename
+                                )
+                            }
+                        }.takeUnless { resolvedAutoPlayTarget || autoPlayHandledForSession || !ownsCinemaPlayback() }
+                        if (plan == null) null else {
+                            cinemaCandidates = plan.ranked
+                            val best = plan.ranked.firstOrNull()
+                            if (best == null) {
+                                if (!checking && !cinemaNoMatchReported) {
+                                    cinemaNoMatchReported = true
+                                    updateUiStateIfChanged { it.copy(playbackErrorMessage = context.getString(R.string.cinema_no_match)) }
+                                }
+                                null
+                            } else if (plan.askBeforePlaying) {
+                                resolvedAutoPlayTarget = true
+                                directAutoPlayFlowEnabledForSession = false
+                                _cinemaFallbackOffer.value = best.language
+                                updateUiStateIfChanged {
+                                    it.copy(isDirectAutoPlayFlow = false, showDirectAutoPlayOverlay = false, directAutoPlayMessage = null)
+                                }
+                                externalPlaybackTracker.releaseAutoNextOverlay(forceRelease = true)
+                                null
+                            } else best.stream
+                        }
+                    } else null
+                } else partyPick ?: serverFirst ?: earlyBingeGroupMatch ?: if (!shouldAutoSelect) {
                     null
                 } else {
                     val gateT0 = SystemClock.elapsedRealtime()
@@ -1032,7 +1189,10 @@ class StreamScreenViewModel @Inject constructor(
                 // fast scrape -- so the collect below and the post-collect
                 // isAllLoaded=true pass behave identically. A miss returns the
                 // live repository flow unchanged.
-                com.nuvio.tv.core.stream.StreamPrefetchCache.streamsFor(
+                val streamResults = if (cinema != null) {
+                    // This cache keys by current provider configuration as well as profile and episode.
+                    streamRepository.getStreamsFromAllAddons(contentType, videoId, season, episode, forceRefresh = forceRefresh)
+                } else com.nuvio.tv.core.stream.StreamPrefetchCache.streamsFor(
                     repository = streamRepository,
                     type = contentType,
                     videoId = videoId,
@@ -1041,6 +1201,7 @@ class StreamScreenViewModel @Inject constructor(
                     forceRefresh = forceRefresh,
                     priorityBingeGroup = persistedBingeGroup
                 )
+                streamResults
                     // Each emission carries the FULL accumulated
                     // list and applySuccess reprocesses all of it (ordering,
                     // badge merge, chip merge) on Main. conflate() drops
@@ -1088,7 +1249,7 @@ class StreamScreenViewModel @Inject constructor(
                                         }
                                     }
                                 }
-                            } else if (directFlowActive && persistedBingeGroup != null && serverFirstNames.isEmpty()) {
+                            } else if (cinema == null && directFlowActive && persistedBingeGroup != null && serverFirstNames.isEmpty()) {
                                 // Before timeout: eagerly check binge group only
                                 // (no fallback to FIRST_STREAM/REGEX yet). If a
                                 // match is found we can start playback immediately
@@ -1173,7 +1334,7 @@ class StreamScreenViewModel @Inject constructor(
                 val hasLoadingChips = _uiState.value.sourceChips.any {
                     it.status == SourceChipStatus.LOADING
                 }
-                val cutShort = com.nuvio.tv.core.stream.StreamPrefetchCache.capHitFor(
+                val cutShort = cinema == null && com.nuvio.tv.core.stream.StreamPrefetchCache.capHitFor(
                     contentType, videoId, season, episode
                 )
                 if (hasLoadingChips && cutShort) {
@@ -1343,6 +1504,7 @@ class StreamScreenViewModel @Inject constructor(
 
     /** The finished list, or what came before an automatic pick, for the player opened from this screen ([StreamListHandOver]). */
     private fun handOverToPlayer(streams: List<AddonStreams>, partial: Boolean = false) {
+        if (_cinemaActive.value && !ownsCinemaPlayback()) return
         StreamListHandOver.shared.put(
             com.nuvio.tv.core.stream.StreamPrefetchCache.keyOf(contentType, videoId, season, episode),
             streams,
@@ -1681,7 +1843,51 @@ class StreamScreenViewModel @Inject constructor(
         return resolveStreamForPlayback(stream, triedKeys = emptySet())
     }
 
-    private suspend fun resolveStreamForPlayback(stream: Stream, triedKeys: Set<String>): StreamPlaybackInfo? {
+    internal suspend fun resolveAutoPlayForPlayback(stream: Stream): StreamPlaybackInfo? {
+        if (!_cinemaActive.value) return resolveStreamForPlayback(stream)
+        val ranked = cinemaCandidates
+        if (ranked.firstOrNull()?.stream != stream || !ownsCinemaPlayback()) return null
+        playedFallbackSource = null
+        val playback = resolveStreamForPlayback(stream, triedKeys = emptySet(), cinemaAlternatives = ranked.drop(1).map { it.stream })
+            ?: return null
+        if (!ownsCinemaPlayback()) return null
+        val actualStream = playedFallbackSource ?: stream
+        val pick = ranked.firstOrNull { it.stream == actualStream } ?: return null
+        val resolvedFile = playback.filename?.takeIf { it != actualStream.behaviorHints?.filename }
+        if (resolvedFile != null && !CinemaSelection.matchesIdentity(actualStream, cinemaTarget(), resolvedFile)) {
+            updateUiStateIfChanged { it.copy(playbackErrorMessage = context.getString(R.string.cinema_no_match)) }
+            return null
+        }
+        val sidecar = pick.sidecar
+        if (sidecar != null && sidecar !in StreamSidecarSubtitles.forUrl(playbackUrlFor(playback).orEmpty())) {
+            updateUiStateIfChanged { it.copy(playbackErrorMessage = context.getString(R.string.cinema_no_match)) }
+            return null
+        }
+        cinemaNotice = buildList {
+            if (pick.language != cinemaRequestedLanguage) {
+                add(context.getString(if (pick.language == CinemaLanguage.DUBBED) R.string.cinema_playing_dubbed else R.string.cinema_playing_subtitled))
+            }
+            if (actualStream != stream) add(context.getString(R.string.cinema_alternate_source))
+            if (sidecar != null) add(context.getString(R.string.cinema_external_subtitle))
+            if (pick.height > 0 && cinemaQualityTarget?.let { pick.height < it } == true) {
+                add(context.getString(R.string.cinema_selected_height, pick.height))
+            }
+        }.joinToString("\n").takeIf { it.isNotBlank() }
+        return playback.copy(
+            cinemaAudioLanguage = pick.audioLanguage,
+            cinemaSubtitleType = when {
+                pick.embeddedSubtitle -> "INTERNAL"
+                pick.sidecar != null -> "ADDON"
+                else -> null
+            }
+        )
+    }
+
+    private suspend fun resolveStreamForPlayback(
+        stream: Stream,
+        triedKeys: Set<String>,
+        cinemaAlternatives: List<Stream>? = null
+    ): StreamPlaybackInfo? {
         copyPrePick.picked(stream)
         stream.serverTarget?.let { target -> return prepareServerStream(stream, target) }
         TtffTrace.mark("resolve_start")
@@ -1770,13 +1976,16 @@ class StreamScreenViewModel @Inject constructor(
             }
             DirectDebridResolveResult.NotCached -> {
                 val tried = triedKeys + listOfNotNull(SourceFailoverSelection.failoverKey(stream))
-                val next = nextCachedSourceAfter(stream, tried)
+                val next = if (cinemaAlternatives == null) nextCachedSourceAfter(stream, tried)
+                else cinemaAlternatives.firstOrNull { alternative ->
+                    SourceFailoverSelection.failoverKey(alternative)?.let { it !in tried } == true
+                }.takeIf { ownsCinemaPlayback() }
                 if (next != null && tried.size <= MAX_NOT_CACHED_FALLBACKS) {
                     Log.i(TAG, "resolveStreamForPlayback: not cached, trying the next cached source")
                     updateUiStateIfChanged {
                         it.copy(directAutoPlayMessage = context.getString(R.string.debrid_not_cached_trying_next))
                     }
-                    resolveStreamForPlayback(next, tried)?.also {
+                    resolveStreamForPlayback(next, tried, cinemaAlternatives?.filterNot { it == next })?.also {
                         if (playedFallbackSource == null) playedFallbackSource = next
                         updateUiStateIfChanged { state ->
                             if (state.isDirectAutoPlayFlow) state.copy(directAutoPlayMessage = null)
@@ -2707,12 +2916,19 @@ data class StreamPlaybackInfo(
     val launchStartedAtMs: Long? = null,
     val audioDelayMs: Int? = null,
     val audioDelayLanguage: String? = null,
-    val isServerStream: Boolean = false
+    val isServerStream: Boolean = false,
+    val cinemaAudioLanguage: String? = null,
+    val cinemaSubtitleType: String? = null
 )
 
 private fun playbackUrlFor(playbackInfo: StreamPlaybackInfo): String? =
     playbackInfo.url?.takeIf { it.isNotBlank() }
         ?: if (playbackInfo.isTorrent) playbackInfo.infoHash?.let { "torrent://$it" } else null
+
+private fun CinemaLanguage.alternative() = when (this) {
+    CinemaLanguage.DUBBED -> CinemaLanguage.SUBTITLED
+    CinemaLanguage.SUBTITLED -> CinemaLanguage.DUBBED
+}
 
 private fun Stream.isReadyForDebridPreparation(): Boolean =
     getStreamUrl() == null &&
