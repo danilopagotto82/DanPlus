@@ -193,3 +193,6 @@ node --test supabase/tests/danplus-drive-recovery-index.test.mjs
 
 - `PlayerRuntimeControllerStreams.kt` usa `selectEpisodeAutoPlayStream` para a lista de episódios e três caminhos distintos na pré-busca do próximo episódio, incluindo Binge Group e filename. `PlayerRuntimeControllerErrorRecovery.kt` usa `nextFailoverSource` com heurísticas legadas. O handoff de `PlayerViewModel.kt` recebe idioma/faixa e o seletor pré-player também exige identidade de episódio, política do perfil e escopo das fontes. Uma troca isolada de seletor deixaria caminhos internos ativos com critérios diferentes. O runtime segue sem patch.
 - O gate dedicado deve propagar a intenção Cinema e a revisão do perfil para os ramos internos, aplicar o mesmo filtro de elegibilidade antes de qualquer ranking ou failover e testar, no mesmo player, episódio errado, Binge Group inelegível, timeout, fonte que falha, troca de perfil e caminhos manual e desativado. Continuidade interna AUD01 e smoke físico seguem **NÃO TESTADOS**.
+
+## ML09.3 - PASS
+- PID 276 exit 0, BUILD SUCCESSFUL 3m32s, 29 XML, 187 testes, 0 falhas, 0 erros, 0 skipped. HEAD 97e5ac1. Adaptadores compilados, ativacao Drive e smoke fisico NAO TESTADOS. SQL PGlite pendente. Proxima missao ML09.4 e ML10 conforme docs/danplus/AUD01_ML094_ML10_MEGALOTE_20261129.md.
