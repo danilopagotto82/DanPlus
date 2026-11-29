@@ -5,25 +5,44 @@ import org.json.JSONObject
 /** Portable files expose only the format and authenticated ciphertext, including outside the app. */
 internal object PortableBackupEnvelope {
     private const val FORMAT = "danplus-portable-backup"
+    private const val RECOVERY_FORMAT = "danplus-drive-recovery"
     private const val VERSION = 1
     private const val MAX_BACKUP_BYTES = 16 * 1024 * 1024
     const val MAX_FILE_BYTES = 24 * 1024 * 1024
     const val MIN_PIN_LENGTH = 12
 
-    fun seal(document: BackupDocument, pin: String): String {
+    fun seal(document: BackupDocument, pin: String): String = sealText(pin, FORMAT) { BackupFormat.encode(document) }
+
+    fun sealRecovery(payload: String, pin: String): String = sealText(pin, RECOVERY_FORMAT) { payload }
+
+    fun openRecovery(text: String, pin: String): String {
         require(BackupCrypto.isValidPin(pin) && pin.length >= MIN_PIN_LENGTH)
-        val text = BackupFormat.encode(document)
+        require(text.toByteArray(Charsets.UTF_8).size <= MAX_FILE_BYTES)
+        val plain = BackupCrypto.open(requireNotNull(inspect(text, RECOVERY_FORMAT)), pin)
+        require(plain.toByteArray(Charsets.UTF_8).size <= MAX_BACKUP_BYTES)
+        return plain
+    }
+
+    private inline fun sealText(pin: String, format: String, encode: () -> String): String {
+        require(BackupCrypto.isValidPin(pin) && pin.length >= MIN_PIN_LENGTH)
+        val text = encode()
         require(text.toByteArray(Charsets.UTF_8).size <= MAX_BACKUP_BYTES)
         val box = BackupCrypto.seal(text, pin)
-        return JSONObject().put("format", FORMAT).put("version", VERSION)
+        return JSONObject().put("format", format).put("version", VERSION)
             .put("kdf", box.kdf).put("iterations", box.iterations)
             .put("salt", box.salt).put("iv", box.iv).put("data", box.data).toString()
     }
 
     /** A legacy Arc backup is passed to its existing decoder. */
-    fun inspect(text: String): SealedBox? {
+    fun inspect(text: String): SealedBox? = inspect(text, FORMAT)
+
+    private fun inspect(text: String, format: String): SealedBox? {
         val root = JSONObject(text)
-        if (root.optString("format") != FORMAT) return null
+        if (root.optString("format") != format) return null
+        if (format == RECOVERY_FORMAT) {
+            require(root.keySet() == setOf("format", "version", "kdf", "iterations", "salt", "iv", "data"))
+            require(root.get("version") is Int && root.get("iterations") is Int)
+        }
         require(root.getInt("version") == VERSION)
         val kdf = root.getString("kdf")
         require(kdf == "PBKDF2WithHmacSHA256" || kdf == "PBKDF2WithHmacSHA1")

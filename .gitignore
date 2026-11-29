@@ -50,6 +50,7 @@ scripts/*
 !scripts/verify_native_apk.py
 !scripts/tests/
 !scripts/tests/*.py
+!scripts/tests/drive-recovery-lab.mjs
 /supabase/*
 !/supabase/README.md
 !/supabase/functions/
@@ -57,6 +58,9 @@ scripts/*
 !/supabase/portal/
 !/supabase/rollback/
 !/supabase/tests/
+!/supabase/lab/
+/supabase/lab/*
+!/supabase/lab/drive-recovery-authorization.ts
 /supabase/migrations/*
 /supabase/functions/*
 !/supabase/functions/nuvio-indications/

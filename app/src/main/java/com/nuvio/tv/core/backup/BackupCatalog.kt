@@ -144,6 +144,11 @@ object BackupCatalog {
         return result
     }
 
+    internal fun exportProfileStore(spec: BackupStoreSpec, values: Map<String, BackupValue>) =
+        split(spec, values).mapValues { (part, kept) ->
+            if (part == BackupPart.HISTORY) BackupHistory.scrub(kept) else kept
+        }
+
     private fun history(name: String, vararg resetKeys: String) =
         BackupStoreSpec(BackupStoreKind.PROFILE_STORE, name, BackupPart.HISTORY, resetKeys = resetKeys.toSet())
 

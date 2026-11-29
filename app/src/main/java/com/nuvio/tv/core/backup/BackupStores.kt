@@ -54,9 +54,8 @@ class BackupStores @Inject constructor(
                 BackupStoreKind.PROFILE_STORE -> profileIds.forEach { profileId ->
                     if (!dataStoreFileExists(BackupCatalog.profileStoreFileName(spec.name, profileId))) return@forEach
                     val values = factory.get(profileId, spec.name).data.first().toBackupValues()
-                    BackupCatalog.split(spec, values).forEach { (part, partValues) ->
-                        val kept = if (part == BackupPart.HISTORY) BackupHistory.scrub(partValues) else partValues
-                        add(part, BackupEntry(spec.kind, spec.name, profileId, kept))
+                    BackupCatalog.exportProfileStore(spec, values).forEach { (part, partValues) ->
+                        add(part, BackupEntry(spec.kind, spec.name, profileId, partValues))
                     }
                 }
                 BackupStoreKind.BOX_STORE -> {

@@ -1,0 +1,85 @@
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const [cacheRoot, ...requestedTests] = process.argv.slice(2);
+if (!cacheRoot) throw new Error('Usage: node scripts/tests/drive-recovery-lab.mjs <Gradle modules-2/files-2.1> [TestClass...]');
+const tests = requestedTests.length ? requestedTests : [
+    'DriveRecoveryPublisherTest', 'DriveRecoveryReceiverTest', 'BackupCatalogTest', 'BackupCryptoTest',
+    'BackupFormatTest', 'BackupHistoryTest', 'PortableBackupEnvelopeTest',
+];
+if (tests.some(name => !/^[A-Za-z][A-Za-z0-9]*Test$/.test(name))) throw new Error('Invalid test class');
+
+const root = realpathSync(fileURLToPath(new URL('../..', import.meta.url)));
+const cache = realpathSync(cacheRoot);
+const source = join(root, 'app/src/main/java/com/nuvio/tv');
+const backup = join(source, 'core/backup');
+const testSource = join(root, 'app/src/test/java/com/nuvio/tv/core/backup');
+
+function jar(group, artifact, version) {
+    const folder = join(cache, group, artifact, version);
+    const matches = readdirSync(folder, { recursive: true }).filter(path => basename(path) === `${artifact}-${version}.jar`);
+    if (matches.length !== 1) throw new Error(`Expected one cached JAR for ${group}/${artifact}/${version}`);
+    return join(folder, matches[0]);
+}
+
+function declaration(path, pattern) {
+    const matches = [...readFileSync(join(source, path), 'utf8').matchAll(pattern)];
+    if (matches.length !== 1) throw new Error(`Source declaration changed in ${path}`);
+    return matches[0][0].trim();
+}
+
+const kotlin = (artifact, version = '2.3.0') => jar('org.jetbrains.kotlin', `kotlin-${artifact}`, version);
+const kotlinx = (artifact, version) => jar('org.jetbrains.kotlinx', `kotlinx-${artifact}-jvm`, version);
+const stdlib = kotlin('stdlib');
+const annotations = jar('org.jetbrains', 'annotations', '23.0.0');
+const compiler = [kotlin('compiler-embeddable'), kotlin('script-runtime'), kotlin('reflect', '1.6.10'),
+    kotlin('daemon-embeddable'), kotlinx('coroutines-core', '1.8.0'), stdlib, annotations];
+const libs = [stdlib, annotations, kotlinx('coroutines-core', '1.10.2'), kotlinx('serialization-core', '1.9.0'),
+    kotlinx('serialization-json', '1.9.0'), jar('org.json', 'json', '20250517'), jar('junit', 'junit', '4.13.2'),
+    jar('org.hamcrest', 'hamcrest-core', '1.3')];
+
+const scratch = mkdtempSync(join(root, '.drive-recovery-lab-'));
+function bridge(file, pkg, code) {
+    const path = join(scratch, `${file}.kt`);
+    writeFileSync(path, `package ${pkg}\n\n${code}\n`);
+    return path;
+}
+
+function java(classpath, entry, ...args) {
+    const result = spawnSync('java', ['-XX:-UsePerfData', `-Djava.io.tmpdir=${scratch}`, '-cp', classpath.join(delimiter), entry, ...args], {
+        cwd: root, stdio: 'inherit',
+    });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error(`${entry} exited with ${result.status}`);
+}
+
+try {
+    // Copy just the declarations used by the real catalog from Android-dependent files.
+    const cinema = declaration('data/local/CinemaSettingsStore.kt', /^internal const val CINEMA_SETTINGS_STORE = "[^"\r\n]+"/gm);
+    const supporterStore = declaration('data/local/SupporterMarkerStore.kt', /^\s*const val STORE = "[^"\r\n]+"/gm);
+    const supporterTier = declaration('data/local/SupporterMarkerStore.kt', /^\s*const val KEY_TIER = "[^"\r\n]+"/gm);
+    const font = declaration('core/player/ImportedSubtitleFonts.kt', /^\s*const val SELECTION_KEY = "[^"\r\n]+"/gm);
+    const keys = declaration('core/sync/ProfileSettingsSyncService.kt', /^internal val localOnlyPlayerProfileSettingsKeys = setOf\(.*?^\)/gms);
+    const sources = [
+        bridge('Local', 'com.nuvio.tv.data.local', `${cinema}\nobject SupporterMarkerStore {\n${supporterStore}\n${supporterTier}\n}`),
+        bridge('Fonts', 'com.nuvio.tv.core.player', `object ImportedSubtitleFonts {\n${font}\n}`),
+        bridge('SyncKeys', 'com.nuvio.tv.core.sync', keys),
+        join(source, 'core/player/CinemaPreferences.kt'),
+        ...['BackupCatalog', 'BackupCrypto', 'BackupFormat', 'BackupHistory', 'BackupSupporter', 'PortableBackupEnvelope']
+            .map(name => join(backup, `${name}.kt`)),
+        ...readdirSync(backup).filter(name => /^DriveRecovery.*\.kt$/.test(name)).map(name => join(backup, name)),
+        ...tests.map(name => join(testSource, `${name}.kt`)),
+    ];
+    const output = join(scratch, 'lab.jar');
+    java(compiler, 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-no-stdlib', '-no-reflect', '-jvm-target', '17',
+        '-classpath', libs.join(delimiter), '-d', output, ...sources);
+    java([output, ...libs], 'org.junit.runner.JUnitCore', ...tests.map(name => `com.nuvio.tv.core.backup.${name}`));
+} finally {
+    const target = realpathSync(scratch);
+    if (dirname(target) !== resolve(root) || !/^\.drive-recovery-lab-[A-Za-z0-9]+$/.test(basename(target))) {
+        throw new Error('Unexpected LAB output path');
+    }
+    rmSync(target, { recursive: true });
+}
