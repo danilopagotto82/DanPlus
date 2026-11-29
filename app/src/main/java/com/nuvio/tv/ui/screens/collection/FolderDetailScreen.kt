@@ -43,7 +43,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
@@ -185,10 +187,32 @@ fun FolderDetailScreen(
             }
         }
     } else {
+        val showcaseMode = uiState.viewMode == FolderViewMode.SHOWCASE
+        val showcaseActionFocus = remember(folder) { FocusRequester() }
+        var showcaseReturnFocus by remember(folder) { mutableStateOf<FocusRequester?>(null) }
+        var showcaseRowsFocused by remember(folder) { mutableStateOf(false) }
+        var upHeld by remember(folder) { mutableStateOf(false) }
+        var upJumped by remember(folder) { mutableStateOf(false) }
+        val focusManager = LocalFocusManager.current
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(top = NuvioTheme.spacing.xl)
+                .onPreviewKeyEvent { event ->
+                    if (!showcaseMode || event.key != Key.DirectionUp) return@onPreviewKeyEvent false
+                    if (event.type == KeyEventType.KeyDown && (showcaseRowsFocused || upHeld)) {
+                        if (!upHeld) { upHeld = true; upJumped = false }
+                        if (!upJumped && event.nativeKeyEvent.eventTime - event.nativeKeyEvent.downTime >= 400L) {
+                            upJumped = runCatching { showcaseActionFocus.requestFocus() }.getOrDefault(false)
+                        }
+                        true
+                    } else if (event.type == KeyEventType.KeyUp && upHeld) {
+                        upHeld = false
+                        if (!upJumped && showcaseRowsFocused) focusManager.moveFocus(FocusDirection.Up)
+                        upJumped = false
+                        true
+                    } else false
+                }
         ) {
             when (uiState.viewMode) {
                 FolderViewMode.TABBED_GRID, FolderViewMode.PREVIEW_GRID -> TabbedGridContent(
@@ -247,6 +271,8 @@ fun FolderDetailScreen(
                             FolderShowcase(
                                 item = item,
                                 addon = addon,
+                                actionFocus = showcaseActionFocus,
+                                returnFocus = showcaseReturnFocus,
                                 onWatch = onWatch,
                                 onOpen = { selected, source ->
                                     HeroBackdropState.update(selected.backdropUrl)
@@ -264,6 +290,8 @@ fun FolderDetailScreen(
                         onSaveFocusState = { vi, vo, rk, ikm, m, ma, ri, ii ->
                             viewModel.saveRowsFocusState(vi, vo, rk, ikm, m, ma, ri, ii)
                         },
+                        modifier = if (showcase) Modifier.onFocusChanged { showcaseRowsFocused = it.hasFocus } else Modifier,
+                        onShowcaseReturnTarget = if (showcase) { target -> showcaseReturnFocus = target } else null,
                         onItemFocus = if (showcase) { _ -> } else viewModel::onItemFocused,
                         onShowcaseFocus = if (showcase) {
                             { item, source -> focusedShowcaseItem = item to source }
@@ -683,7 +711,9 @@ private fun RowsContent(
     focusedPosterBackdropTrailerMuted: Boolean = true,
     trailerPreviewUrls: Map<String, String> = emptyMap(),
     trailerPreviewAudioUrls: Map<String, String> = emptyMap(),
-    onShowcaseFocus: ((MetaPreview, String) -> Unit)? = null
+    onShowcaseFocus: ((MetaPreview, String) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+    onShowcaseReturnTarget: ((FocusRequester) -> Unit)? = null
 ) {
     val sourceTabs = remember(uiState.tabs) { uiState.tabs.filter { tab ->
         if (tab.isAllTab) return@filter false
@@ -796,7 +826,7 @@ private fun RowsContent(
 
     LazyColumn(
         state = columnListState,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .focusRestorer()
             .dpadVerticalFastScroll(
@@ -961,6 +991,7 @@ private fun RowsContent(
                             onItemFocused = { itemIndex ->
                                 currentFocusedRowKey.value = rowKey
                                 rowFocusedItemIndex[rowKey] = itemIndex
+                                onShowcaseReturnTarget?.invoke(rowEntryFocusRequesters.getOrPut(rowKey) { FocusRequester() })
                                 if (onShowcaseFocus != null) {
                                     catalogRow.items.getOrNull(itemIndex)?.let { item ->
                                         onShowcaseFocus(item, item.sourceAddonBaseUrl ?: catalogRow.addonBaseUrl)

@@ -17,4 +17,6 @@
     <string name="dan_buffer_variable">Sugestão para este teste: Resistente a travamentos. A conexão oscilou durante a avaliação.</string>
     <string name="dan_buffer_stable">Sugestão para este teste: Equilibrado. A conexão ficou estável durante a avaliação.</string>
     <string name="dan_buffer_no_measurement">O teste coletou poucos dados para recomendar um perfil. Se quiser experimentar, comece por Equilibrado. Para manter seus ajustes atuais, saia sem aplicar.</string>
+    <string name="danplus_folder_actor">Ator</string>
+    <string name="danplus_folder_direction_cast">Direção e elenco</string>
 </resources>

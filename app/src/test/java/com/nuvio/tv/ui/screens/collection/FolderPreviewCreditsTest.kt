@@ -36,4 +36,26 @@ class FolderPreviewCreditsTest {
         assertEquals("Direção", preview.director)
         assertNull(preview.logo)
     }
+
+    @Test
+    fun directorPortraitComesBeforeTwoActorsWithoutDuplicatingPeople() {
+        val director = MetaCastMember("Director", photo = "director-photo")
+        val first = MetaCastMember("First", photo = "first-photo")
+        val second = MetaCastMember("Second")
+        val third = MetaCastMember("Third")
+        val credits = enrichment.copy(directors = listOf("Director"), directorMembers = listOf(director),
+            castMembers = listOf(director, first, second, third)).toFolderPreviewCredits()
+        val portraits = folderPortraits(credits, null)
+        assertEquals(listOf(director, first, second), portraits.map { it.member })
+        assertEquals(com.nuvio.tv.R.string.cast_role_director, portraits.first().role)
+        assertEquals(com.nuvio.tv.R.string.danplus_folder_actor, portraits[1].role)
+    }
+
+    @Test
+    fun noDirectorDoesNotInventOneAndMissingPhotoKeepsRealName() {
+        val credits = FolderPreviewCredits(cast = listOf(actor))
+        assertEquals(listOf(actor), folderPortraits(credits, null).map { it.member })
+        assertEquals("Actual director", folderPortraits(credits, "Actual director").first().member.name)
+        assertNull(folderPortraits(credits, "Actual director").first().member.photo)
+    }
 }

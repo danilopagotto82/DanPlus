@@ -78,7 +78,8 @@ internal data class FolderPreviewCredits(
     val creator: String? = null,
     val cast: List<MetaCastMember> = emptyList(),
     val episodeCount: Int? = null,
-    val logo: String? = null
+    val logo: String? = null,
+    val directorMembers: List<MetaCastMember> = emptyList()
 )
 
 internal fun TmdbEnrichment.toFolderPreviewCredits(logo: String? = null) = FolderPreviewCredits(
@@ -86,8 +87,27 @@ internal fun TmdbEnrichment.toFolderPreviewCredits(logo: String? = null) = Folde
     creator = creators.firstOrNull(String::isNotBlank),
     cast = castMembers,
     episodeCount = episodeCount,
-    logo = logo
+    logo = logo,
+    directorMembers = directorMembers.filter { member -> directors.any { it.trim().equals(member.name.trim(), true) } }
 )
+
+internal data class FolderPortrait(val member: MetaCastMember, val role: Int)
+
+internal fun folderPortraits(credits: FolderPreviewCredits?, fallbackDirector: String?): List<FolderPortrait> {
+    val director = credits?.director?.takeIf(String::isNotBlank) ?: fallbackDirector?.takeIf(String::isNotBlank)
+    val leading = director ?: credits?.creator?.takeIf(String::isNotBlank)
+    val result = mutableListOf<FolderPortrait>()
+    if (leading != null) {
+        val member = (credits?.directorMembers.orEmpty() + credits?.cast.orEmpty()).firstOrNull { it.name.trim().equals(leading.trim(), true) && !it.photo.isNullOrBlank() }
+            ?: MetaCastMember(leading)
+        result += FolderPortrait(member, if (director != null) R.string.cast_role_director else R.string.cast_role_creator)
+    }
+    credits?.cast.orEmpty().filter { it.name.isNotBlank() && !it.character.equals("Director", true) && !it.character.equals("Writer", true) }
+        .distinctBy { it.name.trim().lowercase(java.util.Locale.ROOT) }
+        .filterNot { it.name.trim().equals(leading?.trim(), true) }
+        .take(3 - result.size).forEach { result += FolderPortrait(it, R.string.danplus_folder_actor) }
+    return result
+}
 
 data class FolderDetailUiState(
     val folder: CollectionFolder? = null,
@@ -1345,10 +1365,13 @@ class FolderDetailViewModel @Inject constructor(
             previews + (key to FolderPreviewCredits(
                 director = previous.director ?: credits.director,
                 creator = previous.creator ?: credits.creator,
-                cast = (previous.cast + credits.cast).asSequence().filter { it.name.isNotBlank() }
-                    .distinctBy { it.name.trim() }.take(3).toList(),
+                cast = (previous.cast + credits.cast).filter { it.name.isNotBlank() }
+                    .groupBy { it.name.trim().lowercase(java.util.Locale.ROOT) }.values
+                    .map { members -> members.firstOrNull { !it.photo.isNullOrBlank() } ?: members.first() }.take(3),
                 episodeCount = credits.episodeCount ?: previous.episodeCount,
-                logo = previous.logo ?: credits.logo
+                logo = previous.logo ?: credits.logo,
+                directorMembers = (credits.directorMembers + previous.directorMembers).filter { it.name.isNotBlank() }
+                    .sortedBy { it.photo.isNullOrBlank() }.distinctBy { it.name.trim().lowercase(java.util.Locale.ROOT) }
             ))
         }
     }
@@ -1512,7 +1535,8 @@ class FolderDetailViewModel @Inject constructor(
                         if (previewOnly) {
                             savePreviewCredits(item, FolderPreviewCredits(
                                 director = meta.director.firstOrNull(String::isNotBlank)?.takeIf { item.apiType == "movie" },
-                                cast = meta.castMembers.ifEmpty { meta.cast.map { MetaCastMember(it) } }
+                                cast = meta.castMembers.ifEmpty { meta.cast.map { MetaCastMember(it) } },
+                                directorMembers = meta.castMembers.filter { member -> meta.director.any { it.trim().equals(member.name.trim(), true) } }
                             ))
                         }
                         if (artworkStillMissing) {

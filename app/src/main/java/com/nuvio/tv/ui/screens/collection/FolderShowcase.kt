@@ -16,7 +16,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.runtime.Composable
@@ -70,56 +74,55 @@ internal fun FolderSidePreview(
             .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
         if (item == null) return@BoxWithConstraints
-        val compact = maxHeight < 340.dp
-        Column(Modifier.fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            FolderTitleArtwork(item, logoHeight = if (compact) 45.dp else 62.dp,
+        val compact = maxHeight < 370.dp
+        val portraits = remember(item, credits) {
+            folderPortraits(credits, item.director.firstOrNull(String::isNotBlank)?.takeIf { item.apiType == "movie" })
+        }
+        Column(Modifier.fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 9.dp)) {
+            FolderTitleArtwork(item, logoHeight = if (compact) 48.dp else 76.dp,
                 centered = true, preferredLogo = credits?.logo)
-            MediaMetadataChips(item, episodeCount = credits?.episodeCount)
+            FolderPreviewDivider()
+            MediaMetadataChips(item, episodeCount = credits?.episodeCount, filmHours = true)
             MediaGenres(item.genres.ifEmpty { listOf(localizedContentType(item.apiType)) })
+            FolderPreviewDivider()
             if (description != null) {
-                FolderPreviewDivider()
-                Box(Modifier.weight(1f, fill = false)) {
-                    MediaSynopsis(item.name, description, maxLines = Int.MAX_VALUE,
-                        adaptiveHeight = true, style = MaterialTheme.typography.bodyLarge)
+                Box(Modifier.weight(1f, fill = true).fillMaxWidth()) {
+                    MediaSynopsis(item.name, description, maxLines = if (compact) 4 else 6,
+                        style = MaterialTheme.typography.bodyMedium)
                 }
+            } else {
+                Box(Modifier.weight(1f))
             }
-            credits?.creator?.takeIf(String::isNotBlank)?.let {
-                Text(stringResource(R.string.dan_folder_creator, it), color = colors.TextPrimary,
-                    style = MaterialTheme.typography.bodyMedium, maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
-            }
-            val director = credits?.director ?: item.director.firstOrNull(String::isNotBlank)
-                ?.takeIf { item.apiType == "movie" }
-            director?.let {
-                Text(stringResource(R.string.dan_folder_director, it), color = colors.TextPrimary,
-                    style = MaterialTheme.typography.bodyMedium, maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
-            }
-            val cast = credits?.cast.orEmpty()
-            if (cast.isNotEmpty()) {
+            if (portraits.isNotEmpty()) {
                 FolderPreviewDivider()
-                Text(stringResource(R.string.pause_cast_label), color = colors.TextPrimary,
+                Text(stringResource(R.string.danplus_folder_direction_cast), color = colors.TextPrimary,
                     style = MaterialTheme.typography.titleSmall)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    cast.forEach { person ->
+                    portraits.forEach { portrait ->
+                        val person = portrait.member
                         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            val shape = RoundedCornerShape(6.dp)
-                            val portraitHeight = if (compact) 40.dp else 56.dp
-                            Box(Modifier.width(if (compact) 34.dp else 44.dp).height(portraitHeight)
-                                .clip(shape).background(colors.TextPrimary.copy(alpha = .09f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(Icons.Default.Person, null, Modifier.size(20.dp), tint = colors.TextSecondary)
-                                AsyncImage(
-                                    model = person.photo?.takeIf(String::isNotBlank)
-                                        ?.replace("https://image.tmdb.org/t/p/w500/", "https://image.tmdb.org/t/p/w185/"),
-                                    contentDescription = null,
-                                    modifier = Modifier.matchParentSize(),
-                                    contentScale = ContentScale.Crop,
-                                    alignment = Alignment.TopCenter
-                                )
+                            BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                val portraitSize = maxWidth.coerceAtMost(if (compact) 46.dp else 72.dp)
+                                Box(Modifier.size(portraitSize).clip(CircleShape)
+                                    .background(colors.TextPrimary.copy(alpha = .10f))
+                                    .border(1.dp, colors.TextPrimary.copy(alpha = .30f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Default.Person, null, Modifier.size(22.dp), tint = colors.TextSecondary)
+                                    AsyncImage(
+                                        model = person.photo?.takeIf(String::isNotBlank)
+                                            ?.replace("https://image.tmdb.org/t/p/w500/", "https://image.tmdb.org/t/p/w185/"),
+                                        contentDescription = null, modifier = Modifier.matchParentSize(),
+                                        contentScale = ContentScale.Crop, alignment = Alignment.TopCenter
+                                    )
+                                }
                             }
-                            Text(person.name, color = colors.TextPrimary, style = MaterialTheme.typography.labelLarge,
-                                textAlign = TextAlign.Center, maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis)
+                            Text(person.name, color = colors.TextPrimary, style = MaterialTheme.typography.labelMedium,
+                                textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(stringResource(portrait.role),
+                                color = if (portrait.role == R.string.danplus_folder_actor) colors.TextSecondary else Color(0xFFE6BC68),
+                                style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -138,7 +141,9 @@ internal fun FolderShowcase(
     item: MetaPreview,
     addon: String,
     onWatch: (MetaPreview, String) -> Unit,
-    onOpen: (MetaPreview, String) -> Unit
+    onOpen: (MetaPreview, String) -> Unit,
+    actionFocus: FocusRequester,
+    returnFocus: FocusRequester?
 ) {
     val colors = NuvioTheme.colors
     val tones = cinematicTones()
@@ -177,9 +182,13 @@ internal fun FolderShowcase(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)) {
                 if (item.apiType == "movie" || item.apiType == "series" || item.apiType == "tv") {
-                    ScoutChip(stringResource(R.string.dan_folder_watch), onClick = { onWatch(item, addon) }, primary = true)
+                    ScoutChip(stringResource(R.string.dan_folder_watch), onClick = { onWatch(item, addon) }, primary = false,
+                        modifier = Modifier.focusRequester(actionFocus).focusProperties { down = returnFocus ?: FocusRequester.Default })
                 }
-                ScoutChip(stringResource(R.string.tmdb_details_title), onClick = { onOpen(item, addon) })
+                val playable = item.apiType in listOf("movie", "series", "tv")
+                ScoutChip(stringResource(R.string.tmdb_details_title), onClick = { onOpen(item, addon) },
+                    modifier = (if (playable) Modifier else Modifier.focusRequester(actionFocus))
+                        .focusProperties { down = returnFocus ?: FocusRequester.Default })
             }
         }
     }

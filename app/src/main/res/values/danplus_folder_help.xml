@@ -17,4 +17,6 @@
     <string name="dan_buffer_variable">Suggested for this test: Stall resistant. The connection varied during the test.</string>
     <string name="dan_buffer_stable">Suggested for this test: Balanced. The connection stayed steady during the test.</string>
     <string name="dan_buffer_no_measurement">The test collected too little data to recommend a profile. If you want to try one, start with Balanced. To keep your current settings, leave without applying.</string>
+    <string name="danplus_folder_actor">Actor</string>
+    <string name="danplus_folder_direction_cast">Direction and cast</string>
 </resources>
