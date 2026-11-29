@@ -117,15 +117,40 @@ class BackupStores @Inject constructor(
      */
     suspend fun apply(entries: Map<BackupPart, List<BackupEntry>>, parts: Set<BackupPart>): BackupApplyResult {
         val signedIn = authManager.isAuthenticated
+        val actor = authManager.currentUserId
+        val (cinemaEntries, otherSettings) = entries[BackupPart.SETTINGS].orEmpty().partition { it.isCinemaSettings }
         val restoredProfiles = mutableSetOf<Int>()
         var written = 0
         var failed = 0
         parts.forEach { part ->
             if (part == BackupPart.HISTORY && signedIn) return@forEach
-            entries[part].orEmpty().forEach { entry ->
+            val partEntries = if (part == BackupPart.SETTINGS) otherSettings else entries[part].orEmpty()
+            partEntries.forEach { entry ->
                 try {
                     if (write(part, entry, signedIn, restoredProfiles)) written++
                 } catch (error: Exception) {
+                    failed++
+                }
+            }
+        }
+        if (BackupPart.SETTINGS in parts && cinemaEntries.isNotEmpty()) {
+            val sourceProfiles = entries[BackupPart.PROFILES].orEmpty().firstOrNull {
+                it.kind == BackupStoreKind.BOX_STORE && it.store == "profile_settings"
+            }?.values?.get("profiles_json") as? BackupValue.Text
+            val targets = runCatching {
+                val localProfiles = context.backupProfilesStore().data.first()[stringPreferencesKey("profiles_json")]
+                BackupRestoreChecks.cinemaRestoreTargets(sourceProfiles?.value, localProfiles, signedIn)
+            }.getOrDefault(emptyMap())
+            for (entry in cinemaEntries) {
+                val target = entry.profileId?.let { targets[it] }
+                if (target == null || authManager.currentUserId != actor || authManager.isAuthenticated != signedIn) {
+                    failed++
+                    continue
+                }
+                try {
+                    if (write(BackupPart.SETTINGS, entry.copy(profileId = target), signedIn, restoredProfiles)) written++
+                    else failed++
+                } catch (_: Exception) {
                     failed++
                 }
             }
@@ -160,7 +185,7 @@ class BackupStores @Inject constructor(
                     prefs.replacePart(spec, part, entry.values)
                     if (part == spec.part) spec.resetKeys.forEach { prefs.remove(stringPreferencesKey(it)) }
                 }
-                if (part != BackupPart.HISTORY) restoredProfiles += profileId
+                if (part != BackupPart.HISTORY && !entry.isCinemaSettings) restoredProfiles += profileId
             }
             BackupStoreKind.BOX_STORE -> {
                 val values = if (signedIn && spec.name == "profile_settings") {

@@ -32,6 +32,27 @@ class BackupCatalogTest {
     }
 
     @Test
+    fun `cinema backup keeps only the portable intentions`() {
+        val cinema = spec(BackupStoreKind.PROFILE_STORE, "cinema_inteligente")
+        val portable = mapOf(
+            "quality" to BackupValue.Text("MAXIMUM"),
+            "language" to BackupValue.Text("DUBBED"),
+            "fallback" to BackupValue.Text("ASK")
+        )
+        val local = mapOf(
+            "enabled" to BackupValue.Flag(true),
+            "limit_to_full_hd" to BackupValue.Flag(true),
+            "allow_remux" to BackupValue.Flag(true),
+            "future_device_setting" to BackupValue.Flag(true),
+            "series_language|tmdb:42" to BackupValue.Text("SUBTITLED"),
+            "series_language|tt0000042" to BackupValue.Text("DUBBED"),
+            "series_language|https://fixture.invalid/show?token=example" to BackupValue.Text("DUBBED"),
+            "series_language|private:42" to BackupValue.Text("DUBBED")
+        )
+        assertEquals(mapOf(BackupPart.SETTINGS to portable), BackupCatalog.split(cinema, portable + local))
+    }
+
+    @Test
     fun `bookkeeping is never copied`() {
         val player = spec(BackupStoreKind.PROFILE_STORE, "player_settings")
         assertNull(BackupCatalog.partFor(player, "migration_max_buffer_bumped_done"))
@@ -45,7 +66,8 @@ class BackupCatalogTest {
     @Test
     fun `stores the account sign-in lives in are not in the catalogue`() {
         val names = BackupCatalog.stores.map { it.name }.toSet()
-        listOf("auth_session_notice_store", "profile_settings_sync_state", "member_access", "stream_link_cache")
+        listOf("auth_session_notice_store", "profile_settings_sync_state", "member_access", "stream_link_cache",
+            "drive_grant", "drive_journal_progress")
             .forEach { assertTrue(it !in names) }
     }
 

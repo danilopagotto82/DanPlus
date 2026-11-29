@@ -2,16 +2,24 @@ package com.nuvio.tv.core.backup
 
 import android.system.ErrnoException
 import android.system.Os
+import com.nuvio.tv.core.player.CinemaFallback
+import com.nuvio.tv.core.player.CinemaLanguage
+import com.nuvio.tv.core.player.CinemaQuality
+import com.nuvio.tv.data.local.CINEMA_SETTINGS_STORE
 import java.io.File
 import java.io.IOException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 
 data class BackupApplyResult(val written: Int, val failed: Int)
 
 internal object BackupRestoreChecks {
     /** Throws before anything is written when an entry of the chosen [parts] could not be restored as saved. */
     fun validate(entries: Map<BackupPart, List<BackupEntry>>, parts: Set<BackupPart>) {
+        val cinemaSlots = mutableSetOf<Int>()
         parts.forEach { part ->
             entries[part].orEmpty().forEach { entry ->
                 val spec = BackupCatalog.spec(entry.kind, entry.store) ?: return@forEach
@@ -23,12 +31,58 @@ internal object BackupRestoreChecks {
                     }
                     BackupStoreKind.BOX_STORE, BackupStoreKind.PREFS, BackupStoreKind.SECTION -> Unit
                 }
+                if (entry.isCinemaSettings) {
+                    if (!cinemaSlots.add(checkNotNull(entry.profileId))) throw BackupFormatException("Duplicate Cinema profile")
+                    validateCinema(spec, part, entry.values)
+                }
                 (entry.values["profiles_json"] as? BackupValue.Text)?.let { profiles ->
                     val parsed = runCatching { Json.parseToJsonElement(profiles.value) }.getOrNull()
                     if (parsed !is JsonArray) throw BackupFormatException("bad profiles")
                 }
             }
         }
+    }
+
+    /** Used by the manual restorer after any selected local profile metadata has been written. */
+    fun cinemaRestoreTargets(source: String?, destination: String?, signedIn: Boolean): Map<Int, Int> {
+        if (!signedIn && source == null && destination == null) return mapOf(1 to 1)
+        val sourceProfiles = cinemaProfiles(source)
+        if (!signedIn) return if (source == destination) sourceProfiles.keys.associateWith { it } else emptyMap()
+
+        val destinationSlots = cinemaProfiles(destination).entries.mapNotNull { (slot, stableId) ->
+            stableId?.let { it to slot }
+        }.toMap()
+        return sourceProfiles.mapNotNull { (slot, stableId) ->
+            stableId?.let { destinationSlots[it] }?.let { slot to it }
+        }.toMap()
+    }
+
+    private fun cinemaProfiles(text: String?): Map<Int, String?> {
+        if (text == null) return emptyMap()
+        val profiles = runCatching { Json.parseToJsonElement(text) as? JsonArray }.getOrNull() ?: return emptyMap()
+        val slots = mutableMapOf<Int, String?>()
+        val stableIds = mutableSetOf<String>()
+        for (item in profiles) {
+            val profile = item as? JsonObject ?: return emptyMap()
+            val slot = (profile["id"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull ?: return emptyMap()
+            val stableId = (profile["serverProfileId"] as? JsonPrimitive)?.takeIf { it.isString }
+                ?.content?.takeIf { it.isNotBlank() }
+            if (slot < 1 || slot in slots || (stableId != null && !stableIds.add(stableId))) return emptyMap()
+            slots[slot] = stableId
+        }
+        return slots
+    }
+
+    private fun validateCinema(spec: BackupStoreSpec, part: BackupPart, values: Map<String, BackupValue>) {
+        val valid = part == BackupPart.SETTINGS && values.isNotEmpty() && values.all { (key, value) ->
+            BackupCatalog.partFor(spec, key) == part && value is BackupValue.Text && when (key) {
+                "quality" -> CinemaQuality.entries.any { it.name == value.value }
+                "fallback" -> CinemaFallback.entries.any { it.name == value.value }
+                "language" -> CinemaLanguage.entries.any { it.name == value.value }
+                else -> false
+            }
+        }
+        if (!valid) throw BackupFormatException("Invalid portable Cinema settings")
     }
 
     fun isPartial(written: Int, failed: Int): Boolean = written > 0 && failed > 0
@@ -61,3 +115,6 @@ internal object BackupRestoreChecks {
         if ((entry.profileId ?: 0) < 1) throw BackupFormatException("no profile for ${entry.store}")
     }
 }
+
+internal val BackupEntry.isCinemaSettings: Boolean
+    get() = kind == BackupStoreKind.PROFILE_STORE && store == CINEMA_SETTINGS_STORE

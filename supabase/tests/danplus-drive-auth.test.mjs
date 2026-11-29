@@ -59,6 +59,17 @@ async function enroll(s) {
     return (await s.call({operation:"poll", device_code:start.device_code})).json();
 }
 
+test("admission for an effective owner also admits a delegated actor", async () => {
+    const s = setup();
+    s.actor(other);
+    const grant = await enroll(s);
+    assert.equal(grant.scope, scope);
+    assert.equal((await renew(s, grant)).status, 200);
+    assert.deepEqual(s.attempts.at(-1), {owner: uid, operation: "start"});
+    s.actor(uid);
+    assert.equal((await renew(s, grant)).status, 403);
+});
+
 function renew(s, grant, extra={}) {
     return s.call({operation:"refresh", refresh_token:grant.refresh_token, refresh_proof:grant.refresh_proof, ...extra});
 }

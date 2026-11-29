@@ -1,6 +1,7 @@
 package com.nuvio.tv.core.backup
 
 import com.nuvio.tv.core.sync.localOnlyPlayerProfileSettingsKeys
+import com.nuvio.tv.data.local.CINEMA_SETTINGS_STORE
 
 /**
  * A store a backup reads. [part] is where its keys go unless a key is a secret (always kept sealed),
@@ -29,12 +30,14 @@ object BackupCatalog {
     private val neverCopiedPattern = Regex("^(migration_|last_playback_diagnostics|enable_buffer_logs|assessment_revert|audio_rejection)")
 
     private val playerDeviceKeys: Set<String> by lazy { localOnlyPlayerProfileSettingsKeys }
+    private val cinemaPortableKeys = setOf("quality", "language", "fallback")
 
     val stores: List<BackupStoreSpec> = listOf(
         profile("theme_settings"),
         profile("layout_settings"),
         profile("experience_settings", skipKeys = setOf("essential_chosen")),
         profile("player_settings", skipKeys = setOf(com.nuvio.tv.core.player.ImportedSubtitleFonts.SELECTION_KEY)),
+        profile(CINEMA_SETTINGS_STORE),
         profile("stream_badge_settings"),
         profile("plugin_settings"),
         profile("trailer_settings", deviceKeys = setOf("trailer_allow_4k")),
@@ -109,6 +112,10 @@ object BackupCatalog {
 
     /** Where one key of [spec] belongs, or null when it is never copied. */
     fun partFor(spec: BackupStoreSpec, key: String): BackupPart? {
+        if (spec.kind == BackupStoreKind.PROFILE_STORE && spec.name == CINEMA_SETTINGS_STORE) {
+            // The manual file can be unsealed. Keep title associations and device settings local.
+            return if (key in cinemaPortableKeys) BackupPart.SETTINGS else null
+        }
         if (key in spec.skipKeys || key in spec.resetKeys || neverCopiedPattern.containsMatchIn(key)) return null
         spec.partByKey[key]?.let { return it }
         if (spec.part == BackupPart.SECRETS || secretKeyPattern.containsMatchIn(key.lowercase())) return BackupPart.SECRETS

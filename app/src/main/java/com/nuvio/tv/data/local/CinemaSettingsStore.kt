@@ -16,9 +16,11 @@ import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
 
+internal const val CINEMA_SETTINGS_STORE = "cinema_inteligente"
+
 @Singleton
 class CinemaSettingsStore @Inject constructor(private val factory: ProfileDataStoreFactory) {
-    private fun store(profileId: Int) = factory.get(profileId, "cinema_inteligente")
+    private fun store(profileId: Int) = factory.get(profileId, CINEMA_SETTINGS_STORE)
 
     internal fun preferences(profileId: Int) = store(profileId).data.map(::read)
 

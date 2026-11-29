@@ -1,11 +1,15 @@
 package com.nuvio.tv.core.backup
 
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.mutablePreferencesOf
+import androidx.datastore.preferences.core.stringPreferencesKey
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -45,6 +49,78 @@ class BackupRestoreChecksTest {
         val entry = BackupEntry(BackupStoreKind.PREFS, "from_a_later_version")
         BackupRestoreChecks.validate(mapOf(BackupPart.SETTINGS to listOf(entry)), setOf(BackupPart.SETTINGS))
     }
+
+    @Test
+    fun `cinema rejects hardware fields malformed values and duplicate slots before writes`() {
+        val valid = cinemaEntry(mapOf("quality" to BackupValue.Text("BALANCED")))
+        val malformed = listOf(
+            valid.copy(values = mapOf("quality" to BackupValue.Flag(true))),
+            valid.copy(values = mapOf("fallback" to BackupValue.Text("unknown"))),
+            valid.copy(values = valid.values + ("allow_remux" to BackupValue.Flag(true))),
+            valid.copy(values = valid.values + ("series_language|tt0000042" to BackupValue.Text("DUBBED"))),
+            valid.copy(values = emptyMap())
+        )
+        val settings = BackupPart.SETTINGS
+        BackupRestoreChecks.validate(mapOf(settings to listOf(valid)), setOf(settings))
+        (malformed.map { listOf(it) } + listOf(listOf(valid, valid))).forEach {
+            assertThrows(BackupFormatException::class.java) {
+                BackupRestoreChecks.validate(mapOf(settings to it), setOf(settings))
+            }
+        }
+        assertThrows(BackupFormatException::class.java) {
+            BackupRestoreChecks.validate(mapOf(BackupPart.DEVICE to listOf(valid)), setOf(BackupPart.DEVICE))
+        }
+    }
+
+    @Test
+    fun `cinema matches signed in profiles by stable id and rejects unrelated or ambiguous profiles`() {
+        val source = """[{"id":1,"serverProfileId":"profile-a"},{"id":2,"serverProfileId":"profile-b"}]"""
+        val swapped = """[{"id":1,"serverProfileId":"profile-b"},{"id":2,"serverProfileId":"profile-a"}]"""
+        val unrelated = """[{"id":1,"serverProfileId":"profile-c"}]"""
+        val ambiguous = """[{"id":1,"serverProfileId":"profile-a"},{"id":2,"serverProfileId":"profile-a"}]"""
+        assertEquals(mapOf(1 to 2, 2 to 1), BackupRestoreChecks.cinemaRestoreTargets(source, swapped, signedIn = true))
+        assertTrue(BackupRestoreChecks.cinemaRestoreTargets(source, unrelated, signedIn = true).isEmpty())
+        assertTrue(BackupRestoreChecks.cinemaRestoreTargets(source, ambiguous, signedIn = true).isEmpty())
+        assertTrue(BackupRestoreChecks.cinemaRestoreTargets(null, null, signedIn = true).isEmpty())
+    }
+
+    @Test
+    fun `cinema local restore uses matching metadata or the implicit sole default profile`() {
+        val source = """[{"id":1,"name":"One"},{"id":2,"name":"Two"}]"""
+        val other = """[{"id":1,"name":"Other"}]"""
+        assertEquals(mapOf(1 to 1, 2 to 2), BackupRestoreChecks.cinemaRestoreTargets(source, source, signedIn = false))
+        assertEquals(mapOf(1 to 1), BackupRestoreChecks.cinemaRestoreTargets(null, null, signedIn = false))
+        assertTrue(BackupRestoreChecks.cinemaRestoreTargets(source, other, signedIn = false).isEmpty())
+        assertTrue(BackupRestoreChecks.cinemaRestoreTargets(source, null, signedIn = false).isEmpty())
+    }
+
+    @Test
+    fun `reapplying portable cinema settings preserves local hardware and removes older portable values`() {
+        val enabled = booleanPreferencesKey("enabled")
+        val fullHd = booleanPreferencesKey("limit_to_full_hd")
+        val remux = booleanPreferencesKey("allow_remux")
+        val language = stringPreferencesKey("language")
+        val quality = stringPreferencesKey("quality")
+        val seriesLanguage = stringPreferencesKey("series_language|tt0000042")
+        val prefs = mutablePreferencesOf(
+            enabled to false, fullHd to true, remux to false, language to "DUBBED", seriesLanguage to "DUBBED"
+        )
+        val spec = spec(BackupStoreKind.PROFILE_STORE, "cinema_inteligente")
+        val values = mapOf("quality" to BackupValue.Text("ECONOMY"))
+        prefs.replacePart(spec, BackupPart.SETTINGS, values)
+        val once = prefs.asMap().toMap()
+        prefs.replacePart(spec, BackupPart.SETTINGS, values)
+        assertEquals(once, prefs.asMap())
+        assertEquals("ECONOMY", prefs[quality])
+        assertNull(prefs[language])
+        assertEquals("DUBBED", prefs[seriesLanguage])
+        assertEquals(false, prefs[enabled])
+        assertEquals(true, prefs[fullHd])
+        assertEquals(false, prefs[remux])
+    }
+
+    private fun cinemaEntry(values: Map<String, BackupValue>) =
+        BackupEntry(BackupStoreKind.PROFILE_STORE, "cinema_inteligente", profileId = 1, values = values)
 
     @Test
     fun `the viewer is only warned when some items came back and some did not`() {

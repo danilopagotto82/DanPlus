@@ -72,3 +72,56 @@ if ($LASTEXITCODE -ne 0) { throw 'Gate de compilação AUD01 interrompido' }
 ```
 
 Próximo passo verificável após o gate: smoke autorizado em Shield e Fire, incluindo teste instrumentado de persistência, fakes de fontes com atraso/falha e comparação de tempo e correção de áudio, legenda e episódio. Sem esse resultado, AUD01 permanece em HOLD para homologação.
+
+## ML06 — Catálogo portátil preparado. Backup automático integral em HOLD
+
+- PRECHECK 29/11/2026. Sessão 13352 encerrada com `CODEX_EXIT=0` conforme confirmação do proprietário. Worktree inicialmente limpa e única raiz de projeto gravável em `workspace-write`. `HEAD` `951175d2b760af1794bc157159059ab3b90719b9`, patch anterior `be9829e71231c80edb056f5d5e070db7c0824b72`, base publicada 1651 `2a50292d35f5c21e6b2600a55bd6816c83545d0b`. Índice e refs no repositório compartilhado externo. Regras do projeto e adendo lidos integralmente.
+- O backup manual existente passa a catalogar intenção de qualidade, idioma e alternativa. A ativação, o limite Full HD e a autorização REMUX ficam no aparelho. A preferência por série associa títulos ao perfil e fica local até existir um caminho protegido com consentimento. O catálogo aplica uma lista explícita, inclusive para futuras chaves locais. O código de seleção e reprodução do AUD01 conserva o caminho existente.
+
+| Cobertura auditada | Situação na base 1651 |
+| --- | --- |
+| Perfis e avatares locais | `profile_settings.profiles_json` e `profile_local_avatars`. `BackupStores.collect` percorre slots locais. Para Drive, falta provar quais perfis pertencem à autorização e capturar uma lista completa e consistente. |
+| Preferências e dados de perfil | Aparência, layout, player portátil, idioma/faixas, plugins, metadados, coleções, Scout e arquivo de gosto estão no catálogo. Preferências autoritativas Nuvio/ARC ou tracker precisam de coordenação com os escritores existentes antes de uma restauração automática. |
+| Biblioteca, progresso, assistidos e exclusões | `BackupHistory` inclui os seis stores, inclusive pendências com exclusões. O caminho manual retira cursores, sanitiza links e pula histórico na restauração autenticada. Lacuna de transferência integral e de confirmação de integridade do conjunto. |
+| Segredos e sessões | `BackupPart.SECRETS` contém tanto configurações que podem ser portáveis (como chaves de API, links de addons e configuração de servidores) como sessões/tokens de provedores (por exemplo Trakt, Simkl e Real Debrid). Separar por autorização e tipo de credencial antes de exportar para Drive. O catálogo atual lê stores protegidos por slot e pode omitir um valor inacessível. `drive_grant`, `drive_journal_progress`, sessão Nuvio e material do Android Keystore ficam fora do catálogo. |
+| Hardware, rede, cache e diagnóstico | A parte `DEVICE` é descartada por `backUp`. A auditoria ainda encontrou `automatic_quality_tier`, `quality_assessment_key` e escala de tela no store `device_ui_preferences_v2`, e `cache_size` em `torrent_settings`, todos classificados como `SETTINGS` no fluxo manual. Também é preciso aprovar o tratamento dos metadados de origem de `BackupHeader` (modelo/fabricante/SDK). A classificação manual existente desses campos foi preservada. |
+
+- **HOLD ML06 — autorização de escopo.** `DriveSyncRuntime.binding()` exige `serverProfileId` do perfil ativo. `DriveGrantVault` guarda a autorização no slot local e o namespace atual usa conta Google, proprietário efetivo Nuvio e perfil estável. A prova do broker vincula ator e proprietário efetivo, e a admissão atual também pode aceitar um ator delegado. A prova serve para renovar OAuth, sem atestar consentimento para coletar todos os perfis ou acesso aos dados globais da caixa. Estender a opção automática atual com esse grant faria a coleta de outros escopos. Falta um contrato verificável de consentimento integral separado, com identidade autorizada, conjunto de perfis e papel do aparelho, que possa ser reaproveitado na instalação limpa.
+- **HOLD ML06 — cobertura do exportador para o Drive.** O `BackupManager.backUp(pin)` grava arquivo manual, atualiza o status local e aplica retenção local. A coleta permite omissões e as revisões atuais do journal foram dimensionadas para quatro preferências. Para publicar integralmente, é preciso separar a coleta portátil estrita do efeito em Downloads, comprovar cobertura e classificar os campos acima, autenticar escopo e manifesto e confirmar a leitura remota da revisão imutável antes de marcar sucesso. A automação, a UI, o transporte, o broker e o journal já existentes seguem no caminho atual.
+- **PASS** em `node --test supabase/tests/danplus-drive-auth.test.mjs`, 12 testes usando apenas HTTP simulado. O caso novo demonstra a admissão do delegado para o proprietário efetivo e a vinculação da renovação ao ator original. **PASS** em `git diff --check` do patch ML06. `BackupCatalogTest` ganhou fixtures de inclusão/exclusão e do cofre. JVM do app e Android **NÃO TESTADOS** nesta worktree, com acesso a `ANDROID_HOME` negado e gate de build reservado ao ambiente externo. O comando consolidado consta no ML07.
+
+## ML07 — Validação do Cinema no restaurador manual. Restauração pelo Drive em HOLD
+
+- O restaurador manual existente passou a validar as entradas portáteis do Cinema antes da escrita. Rejeita entradas com tipo, valor ou parte inválidos e slots duplicados. Em sessão autenticada, mapeia somente IDs de perfil estáveis presentes no destino, mesmo quando os slots diferem. Sem login, exige a mesma lista de perfis persistida ou o perfil 1 implícito nas duas pontas. A aplicação do Cinema ocorre após a escrita das partes selecionadas e conta uma entrada sem correspondência como falha. A restauração do Cinema sozinha não marca o perfil para publicação de preferências Nuvio. O formato manual permanece na versão existente e arquivos antigos, sem entradas Cinema, seguem o caminho anterior.
+- **HOLD ML07 — descoberta e papel do aparelho.** Uma instalação nova sem `serverProfileId` fica sem `DriveSyncRuntime.binding()` e, portanto, sem sessão para descobrir a cópia. O transportador atual lista apenas o namespace de um perfil e o journal pode publicar mesmo em `Sincronizar agora`, com automático desligado. Falta um vínculo verificável da conta, dos perfis e do papel principal/receptor, independente de slots locais restaurados, incluindo uma prova de descoberta com dois clientes autorizados. A leitura incremental requer bloqueio de publicação também em operações manuais, retentativas pendentes e resolução de conflitos. Nenhum modo receptor foi ativado.
+- **HOLD ML07 — aplicação integral e rollback.** Com sessão autenticada, o restaurador atual pula histórico e não aplica `profiles_json`. As escritas atravessam DataStores, preferências, arquivos e cofres com commits separados. `saveSafetyCopy()` é a cópia de contingência de logout e omite segredos. Ela não é um rollback do restaurador. `BackupRestoreChecks` protege a escrita de um arquivo e valida entradas selecionadas, mas a decodificação legada tolera omissões. O caminho remoto depende de validação estrita e mapeamento do conjunto completo, cópia recuperável antes de qualquer escrita, rollback recuperável após falha ou reinício, e política explícita para alterações locais e exclusões. A validação acrescentada nesta sessão é restrita ao Cinema no fluxo manual.
+- **PASS local.** Reexecução dos 12 testes simulados do broker. Verificação em Node da correspondência entre o catálogo e a persistência das três chaves portáteis do Cinema e da exclusão das chaves técnicas e por série. Esta verificação é de código-fonte. `git diff --check` e revisão dos caminhos confirmaram o escopo do patch. Nenhuma conta, gravação remota, configuração privada ou segredo real foi acessado.
+- **NÃO TESTADO.** Os casos JVM focados de restauração de Cinema, preservação de hardware, reaplicação, remoção de preferência antiga e perfis cruzados aguardam execução. SDK/NDK/Gradle 8.13 foram verificados pelo Commander no ambiente autorizado externo conforme informado pelo proprietário. Nenhum Gradle, assemble, assinatura, instalação, upload ou publicação foi iniciado nesta sessão. AUD01 permanece sem cobertura Android. Restore pelo Drive, receptor, rollback, retomada após falha e homologação Shield ↔ Fire permanecem sem teste e fora do patch ativo.
+
+### Comandos do gate externo ML08
+
+Quando o gate for autorizado, executar no ambiente externo já verificado, preservando a base 3.0.2/1651. A bateria inclui os casos focados do Cinema, backup local, envelope e journal. O assemble consolidado já consta no bloco ML05.
+
+```powershell
+$aud01Flags = @(
+    '--offline', '--no-daemon', '--console=plain',
+    '--gradle-user-home', (Join-Path (Get-Location).Path '.gradle-aud01'),
+    '-PdanplusUnifiedOta=true', '-ParcVersionName=3.0.2', '-ParcVersionCode=1651'
+)
+& .\gradlew.bat :app:testFullReleaseUnitTest @aud01Flags `
+    --tests 'com.nuvio.tv.core.backup.*' `
+    --tests 'com.nuvio.tv.core.player.CinemaSelectionTest' `
+    --tests 'com.nuvio.tv.core.player.StreamAutoPlaySelectorTest' `
+    --tests 'com.nuvio.tv.core.player.StreamQualityRankTrashTest' `
+    --tests 'com.nuvio.tv.core.player.FilenameEpisodeMatcherTest' `
+    --tests 'com.nuvio.tv.ui.screens.stream.DirectAutoPlayWatchdogPolicyTest'
+```
+
+Após autorização específica para instalação da instrumentação em ambiente de teste, executar o caso de persistência de perfil do AUD01.
+
+```powershell
+& .\gradlew.bat :app:connectedFullDebugAndroidTest @aud01Flags `
+    '-Pandroid.testInstrumentationRunnerArguments.class=com.nuvio.tv.data.local.CinemaSettingsStoreTest'
+```
+
+O patch cumulativo está disponível no diretório de trabalho, com `HEAD` em `951175d2b760af1794bc157159059ab3b90719b9`. Nenhum stage, commit ou push executado. Para concluir o aceite ML06/ML07, retomar primeiro o contrato de identidade, escopo e consentimento acima. A compilação externa pode validar o patch local sem encerrar esses HOLDs.
