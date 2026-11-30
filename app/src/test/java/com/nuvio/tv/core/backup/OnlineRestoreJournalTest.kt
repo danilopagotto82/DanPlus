@@ -104,11 +104,11 @@ class OnlineRestoreJournalTest {
             for ((index, change) in changes.withIndex()) writeValue(index, change.before)
         }
 
-        fun read() = if (Files.exists(journal)) RestoreRecordCodec.decode(Files.readString(journal)) else null
+        fun read() = if (Files.exists(journal)) RestoreRecordCodec.decode(journal.toFile().readText(Charsets.UTF_8)) else null
 
         fun values() = changes.indices.map { index ->
             BackupFormat.decodeEntries(kotlinx.serialization.json.Json.parseToJsonElement(
-                Files.readString(dir.resolve("value-$index"))
+                dir.resolve("value-$index").toFile().readText(Charsets.UTF_8)
             )).single()
         }
 
@@ -133,7 +133,7 @@ class OnlineRestoreJournalTest {
 
         private fun atomicWrite(file: Path, text: String) {
             val temp = Files.createTempFile(dir, "record", ".part")
-            Files.writeString(temp, text)
+            temp.toFile().writeText(text, Charsets.UTF_8)
             Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         }
     }
