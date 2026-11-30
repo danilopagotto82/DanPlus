@@ -1,5 +1,6 @@
 package com.nuvio.tv.ui.screens.settings
 
+import com.nuvio.tv.BuildConfig
 import com.nuvio.tv.R
 
 internal val SETTINGS_SEARCH_ENTRIES: List<SettingsSearchEntry> = listOf(
@@ -321,6 +322,22 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry(R.string.about_update_auto_install_title, R.string.about_update_auto_install_subtitle, SettingsCategory.ABOUT),
     SettingsSearchEntry(R.string.about_update_auto_install_notice_title, R.string.about_update_auto_install_notice_subtitle, SettingsCategory.ABOUT),
     SettingsSearchEntry(R.string.about_check_updates, R.string.about_check_updates_subtitle, SettingsCategory.ABOUT),
+    // Dialog controls are searchable aliases of the actual, visible Cinema row.
+    SettingsSearchEntry(
+        R.string.cinema_title, R.string.cinema_settings_subtitle, SettingsCategory.PLAYBACK,
+        aliasTitles = listOf(
+            R.string.cinema_activate,
+            R.string.cinema_quality,
+            R.string.cinema_language,
+            R.string.cinema_fallback,
+            R.string.cinema_limit_fhd,
+            R.string.cinema_allow_remux,
+            R.string.cinema_save,
+        ),
+        keywords = listOf("cinema", "remux", "dublado", "legendado", "quality", "language")
+    ),
+    SettingsSearchEntry(R.string.backup_online_save, R.string.backup_online_title, SettingsCategory.BACKUP),
+    SettingsSearchEntry(R.string.backup_online_restore, R.string.backup_online_title, SettingsCategory.BACKUP),
     SettingsSearchEntry(R.string.backup_now, R.string.backup_now_sub, SettingsCategory.BACKUP),
     SettingsSearchEntry(R.string.backup_include_secrets, R.string.backup_include_secrets_sub, SettingsCategory.BACKUP),
     SettingsSearchEntry(R.string.backup_save_phone, R.string.backup_save_phone_sub, SettingsCategory.BACKUP),
@@ -328,4 +345,7 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry(R.string.backup_restore_phone, R.string.backup_restore_phone_sub, SettingsCategory.BACKUP),
     SettingsSearchEntry(R.string.layout_hero_description_auto_scroll, R.string.layout_hero_description_auto_scroll_sub, SettingsCategory.LAYOUT, layout = LayoutSection.HOME_CONTENT, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.playback_release_decoder_on_background, R.string.playback_release_decoder_on_background_sub, SettingsCategory.PLAYBACK, playback = PlaybackSection.PLAYER, modes = SettingsSearchModes.ADVANCED),
-)
+).filterNot {
+    !BuildConfig.DANPLUS_ONLINE_BACKUP &&
+        (it.title == R.string.backup_online_save || it.title == R.string.backup_online_restore)
+}

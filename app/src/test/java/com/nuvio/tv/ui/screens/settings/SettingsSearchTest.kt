@@ -1,6 +1,8 @@
 package com.nuvio.tv.ui.screens.settings
 
 import android.view.KeyEvent
+import com.nuvio.tv.BuildConfig
+import com.nuvio.tv.R
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -160,6 +162,25 @@ class SettingsSearchTest {
         "MediaServersSettingsScreen.kt", "PlexSignInDialog.kt", "SettingsDesignSystem.kt",
         "SettingsSectionComponents.kt", "SiloSignInDialog.kt", "TrackingProviderDialogs.kt"
     )
+
+    @Test
+    fun cinemaDialogControlsRouteToReachableParentAndBackupRespectsFlag() {
+        val cinema = SETTINGS_SEARCH_ENTRIES.single { it.title == R.string.cinema_title }
+        assertEquals(SettingsCategory.PLAYBACK, cinema.category)
+        assertEquals(null, cinema.playback)
+        assertEquals(SettingsSearchModes.BOTH, cinema.modes)
+        assertEquals(setOf(
+            R.string.cinema_activate, R.string.cinema_quality, R.string.cinema_language,
+            R.string.cinema_fallback, R.string.cinema_limit_fhd, R.string.cinema_allow_remux,
+            R.string.cinema_save
+        ), cinema.aliasTitles.toSet())
+        assertTrue(SETTINGS_SEARCH_ENTRIES.none { it.title in cinema.aliasTitles })
+        val online = SETTINGS_SEARCH_ENTRIES.filter {
+            it.title == R.string.backup_online_save || it.title == R.string.backup_online_restore
+        }
+        assertEquals(if (BuildConfig.DANPLUS_ONLINE_BACKUP) 2 else 0, online.size)
+        assertTrue(online.all { it.category == SettingsCategory.BACKUP })
+    }
 
     private val rowsWithoutSearch = setOf("experience_mode_switch_to_advanced")
 

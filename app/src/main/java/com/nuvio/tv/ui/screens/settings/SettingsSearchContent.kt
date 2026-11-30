@@ -79,7 +79,9 @@ private fun Context.searchItems(entries: List<SettingsSearchEntry>): List<Settin
                 altTitle = normalizeSettingsSearchText(entry.literalTitle ?: english.text(entry.title)),
                 explanation = normalizeSettingsSearchText(explanation),
                 altExplanation = normalizeSettingsSearchText(english.text(entry.explanation)),
-                keywords = normalizeSettingsSearchText(entry.keywords.joinToString(" ")),
+                keywords = normalizeSettingsSearchText(
+                    (entry.keywords + entry.aliasTitles.flatMap { listOf(text(it), english.text(it)) }).joinToString(" ")
+                ),
                 path = normalizeSettingsSearchText(path)
             ),
             entry = entry,

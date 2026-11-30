@@ -22,7 +22,8 @@ internal data class SettingsSearchEntry(
     val modes: SettingsSearchModes = SettingsSearchModes.BOTH,
     val literalTitle: String? = null,
     val keywords: List<String> = emptyList(),
-    val look: SettingsSearchLook = SettingsSearchLook.BOTH
+    val look: SettingsSearchLook = SettingsSearchLook.BOTH,
+    val aliasTitles: List<Int> = emptyList()
 )
 
 internal fun SettingsSearchEntry.availableIn(isEssentialMode: Boolean): Boolean = when (modes) {
