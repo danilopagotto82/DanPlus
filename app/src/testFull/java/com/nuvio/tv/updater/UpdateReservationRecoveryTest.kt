@@ -155,6 +155,70 @@ class UpdateReservationRecoveryTest {
         assertTrue(File(tracked.value!!.apkPath).isFile)
     }
 
+    private val verifiedUpdate get() = update.copy(
+        assetDigest = "sha256:039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81"
+    )
+
+    @Test fun downloadReusesVerifiedOrphanWithoutNetwork() = runBlocking {
+        val file = saved("ota-recovery-pending.apk")
+        tracked.value = null
+        assertEquals(file.canonicalFile, store.download(verifiedUpdate).getOrThrow())
+        assertEquals(file.canonicalPath, tracked.value?.apkPath)
+    }
+
+    @Test fun manualInstallRejectsOrphanWithInvalidPackageOrSigner() = runBlocking {
+        val file = saved("ota-recovery-pending.apk")
+        tracked.value = null
+        every { ApkInstaller.validateUpdate(any(), any(), any(), any()) } throws IllegalArgumentException("Wrong signer")
+        assertFalse(store.submitManualInstall(verifiedUpdate) { fail("Invalid signer") })
+        assertTrue(file.isFile)
+        assertNull(tracked.value)
+    }
+
+    @Test fun manualInstallRecoversVerifiedOrphanAfterMetadataLoss() = runBlocking {
+        val file = saved("ota-recovery-pending.apk")
+        tracked.value = null
+        ManualInstallFeedback.set(ManualInstallPhase.INSTALLING)
+        var submitted: File? = null
+        assertTrue(store.submitManualInstall(verifiedUpdate) { submitted = it })
+        assertEquals("install-" + file.name, submitted?.name)
+        assertEquals(submitted?.absolutePath, tracked.value?.apkPath)
+        assertEquals(update.tag, tracked.value?.tag)
+        assertEquals(update.versionCode, tracked.value?.versionCode)
+    }
+
+    @Test fun manualInstallRecoversAlreadyReservedApkWithWrongMetadata() = runBlocking {
+        val file = saved("install-ota-recovery-pending.apk")
+        tracked.value = DownloadedUpdate("older", file.absolutePath, 1L)
+        var submitted: File? = null
+        assertTrue(store.submitManualInstall(verifiedUpdate) { submitted = it })
+        assertEquals(file.canonicalFile, submitted)
+        assertEquals(update.tag, tracked.value?.tag)
+    }
+
+    @Test fun manualInstallNeverAdoptsUnverifiedOrWrongDigestOrphan() = runBlocking {
+        val file = saved("ota-recovery-pending.apk")
+        tracked.value = null
+        assertFalse(store.submitManualInstall(update) { fail("Missing digest") })
+        assertFalse(store.submitManualInstall(verifiedUpdate.copy(assetDigest = "sha256:" + "0".repeat(64))) { fail("Wrong digest") })
+        assertTrue(file.isFile)
+        assertNull(tracked.value)
+    }
+
+    @Test fun manualInstallMissingFileRequestsFreshDownloadInsteadOfThrowing() = runBlocking {
+        val file = saved("ota-recovery-pending.apk")
+        assertTrue(file.delete())
+        assertFalse(store.submitManualInstall(verifiedUpdate) { fail("Missing file") })
+    }
+
+    @Test fun manualInstallStillRejectsBusyInstaller() = runBlocking {
+        saved("ota-recovery-pending.apk")
+        sessions = listOf(mockk<PackageInstaller.SessionInfo>())
+        assertTrue(runCatching {
+            store.submitManualInstall(verifiedUpdate) { fail("Busy installer") }
+        }.isFailure)
+    }
+
     @Test fun manualInstallerBlocksBackgroundReservationAndDiscard() = runBlocking {
         val file = saved()
         ManualInstallFeedback.set(ManualInstallPhase.SYSTEM_INSTALLER)

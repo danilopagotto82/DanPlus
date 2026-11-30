@@ -366,23 +366,15 @@ class UpdateViewModel @Inject constructor(
         ManualInstallFeedback.set(ManualInstallPhase.INSTALLING)
         _uiState.update { it.copy(manualInstallPhase = ManualInstallPhase.INSTALLING, errorMessage = null, showBanner = true) }
         viewModelScope.launch {
-            val ready = withContext(Dispatchers.IO) { downloadStore.downloadedFileFor(update) }
-            if (ready == null) {
-                ManualInstallFeedback.set(ManualInstallPhase.IDLE)
-                _uiState.update { it.copy(downloadedApkPath = null,
-                    errorMessage = context.getString(R.string.update_error_apk_missing), showBanner = true) }
-                return@launch
-            }
             if (!ApkInstaller.canRequestPackageInstalls(context)) {
                 ManualInstallFeedback.set(ManualInstallPhase.IDLE)
                 _uiState.update { it.copy(showUnknownSourcesDialog = true, showBanner = true) }
                 return@launch
             }
             _uiState.update { it.copy(showUnknownSourcesDialog = false) }
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    downloadStore.submitTrackedInstall(update.tag, update.versionCode, update.assetSizeBytes,
-                        update.assetDigest, background = false) { file ->
+            try {
+                val submitted = withContext(Dispatchers.IO) {
+                    downloadStore.submitManualInstall(update) { file ->
                         _uiState.update { it.copy(downloadedApkPath = file.absolutePath) }
                         try {
                             ApkInstaller.install(context, file, background = false)
@@ -392,11 +384,22 @@ class UpdateViewModel @Inject constructor(
                         }
                     }
                 }
-            }.onFailure { error ->
+                if (!submitted) {
+                    // An interrupted or lost download is recoverable: restart only the OTA download.
+                    ManualInstallFeedback.set(ManualInstallPhase.IDLE)
+                    _uiState.update { it.copy(manualInstallPhase = ManualInstallPhase.IDLE,
+                        downloadedApkPath = null, errorMessage = null, showBanner = true) }
+                    downloadUpdate()
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                ManualInstallFeedback.set(ManualInstallPhase.IDLE)
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "Manual OTA handoff failed", error)
                 val recovered = withContext(Dispatchers.IO) { downloadStore.downloadedFileFor(update) }
                 ManualInstallFeedback.set(ManualInstallPhase.FAILED)
                 _uiState.update { it.copy(downloadedApkPath = recovered?.absolutePath,
-                    errorMessage = error.message, showBanner = true) }
+                    errorMessage = context.getString(R.string.ml10_install_failed), showBanner = true) }
             }
         }
     }

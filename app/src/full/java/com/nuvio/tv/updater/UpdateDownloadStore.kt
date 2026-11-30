@@ -70,6 +70,11 @@ class UpdateDownloadStore @Inject constructor(
         if (installerBusy() || ManualInstallFeedback.phase.value.isActive) {
             return@withLock Result.failure(IllegalStateException("Update installer is busy"))
         }
+        // Reuse a complete verified APK even if its persisted record disappeared.
+        recoverVerifiedApk(update)?.let { recovered ->
+            updatePreferences.setDownloadedUpdate(update.tag, recovered.absolutePath, update.versionCode)
+            return@withLock Result.success(recovered)
+        }
         updatesDir.mkdirs()
         val temporary = File.createTempFile("ota-", ".part", updatesDir)
         var unpublished: File? = null
@@ -140,7 +145,53 @@ class UpdateDownloadStore @Inject constructor(
             ?: error("Update file is no longer available")
         ApkInstaller.validateUpdate(context, file, code, expectedSize)
         validateUpdateDigest(file, digest)
-        val handoff = if (file.name.startsWith("install-")) file else {
+        reserveAndSubmit(current, file, submit)
+    }
+
+    /**
+     * Manual installation is a single locked operation. Durable metadata is a hint,
+     * not the only proof of a completed download. Recover only an APK that matches
+     * the selected release digest, package, signer, version and size.
+     * False means there is no verified candidate; the UI must download again.
+     */
+    internal suspend fun submitManualInstall(update: AppUpdate, submit: suspend (File) -> Unit): Boolean =
+        downloadMutex.withLock {
+            check(!installerBusy()) { "Update installer is busy" }
+            val ready = downloadedFileFor(update) ?: recoverVerifiedApk(update) ?: return@withLock false
+            val current = DownloadedUpdate(update.tag, ready.absolutePath, update.versionCode)
+            // Re-establish the selected identity even when the old record was absent or stale.
+            // The lock remains held until PackageInstaller receives the reserved file.
+            reserveAndSubmit(current, ready, submit)
+            true
+        }
+
+    private fun recoverVerifiedApk(update: AppUpdate): File? {
+        // Without an authoritative digest, a loose file is never adopted.
+        val digest = update.assetDigest?.takeIf { it.matches(Regex("(?i)sha256:[a-f0-9]{64}")) }
+            ?: return null
+        val suffix = "-" + destinationFor(update).name
+        return updatesDir.listFiles().orEmpty().asSequence()
+            .filter { it.isFile && (it.name.startsWith("ota-") || it.name.startsWith("install-ota-")) &&
+                it.name.endsWith(suffix) }
+            .mapNotNull(::ownedApk)
+            .filter { update.assetSizeBytes == null || it.length() == update.assetSizeBytes }
+            .firstOrNull { candidate ->
+                runCatching {
+                    validateUpdateDigest(candidate, digest)
+                    ApkInstaller.validateUpdate(context, candidate, update.versionCode, update.assetSizeBytes)
+                }.isSuccess
+            }
+    }
+
+    private suspend fun reserveAndSubmit(
+        current: DownloadedUpdate, file: File, submit: suspend (File) -> Unit
+    ) {
+        val handoff = if (file.name.startsWith("install-")) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                updatePreferences.setDownloadedUpdate(current.tag, file.absolutePath, current.versionCode)
+            }
+            file
+        } else {
             val reserved = File(updatesDir, "install-" + file.name)
             check(!reserved.exists() && file.renameTo(reserved)) { "Could not reserve update for installer" }
             try {
