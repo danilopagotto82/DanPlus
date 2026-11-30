@@ -35,6 +35,25 @@ class BackupRestoreChecksTest {
     }
 
     @Test
+    fun `online checks accept the validated global Seekr slot and still check profile scoped values`() {
+        val entries = mapOf(
+            BackupPart.SETTINGS to listOf(cinemaEntry(mapOf("quality" to BackupValue.Text("BALANCED")))),
+            BackupPart.SECRETS to listOf(
+                BackupEntry(BackupStoreKind.PROTECTED, "danplus_seekr_key", 0, text = "fixture"),
+                BackupEntry(BackupStoreKind.PROTECTED, "scout_ask_keys", 2, text = "fixture")
+            )
+        )
+        BackupRestoreChecks.validateOnline(entries)
+        assertThrows(BackupFormatException::class.java) {
+            BackupRestoreChecks.validate(entries, entries.keys)
+        }
+        assertThrows(BackupFormatException::class.java) {
+            BackupRestoreChecks.validateOnline(entries + (BackupPart.SETTINGS to
+                listOf(cinemaEntry(mapOf("quality" to BackupValue.Text("unknown"))))))
+        }
+    }
+
+    @Test
     fun `a broken profile list is refused, an unchosen part is not looked at`() {
         val entry = BackupEntry(
             BackupStoreKind.BOX_STORE, "profile_settings", values = mapOf("profiles_json" to BackupValue.Text("not json"))

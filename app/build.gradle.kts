@@ -173,6 +173,7 @@ android {
         )
         buildConfigField("String", "DANPLUS_D12_SUPABASE_URL", buildConfigString(resolveProperty(devProperties, localProperties, "DANPLUS_D12_SUPABASE_URL")))
         buildConfigField("String", "DANPLUS_D12_SUPABASE_KEY", buildConfigString(resolveProperty(devProperties, localProperties, "DANPLUS_D12_SUPABASE_KEY")))
+        buildConfigField("boolean", "DANPLUS_ONLINE_BACKUP", (providers.gradleProperty("danplusOnlineBackup").orNull == "true").toString())
         buildConfigField("String", "DANPLUS_REPORTS_ANON_KEY", buildConfigString(resolveProperty(devProperties, localProperties, "DANPLUS_REPORTS_ANON_KEY")))
         buildConfigField("boolean", "DOVI_NATIVE_ENABLED", enableDoviNative.toString())
         buildConfigField("boolean", "DOVI_EXTRACTOR_HOOK_READY", doviExtractorHookReady.toString())

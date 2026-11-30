@@ -2,6 +2,7 @@ package com.nuvio.tv.core.sync
 
 import android.os.SystemClock
 import android.util.Log
+import com.nuvio.tv.BuildConfig
 import com.nuvio.tv.core.auth.AuthManager
 import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.data.local.AnimeSkipSettingsDataStore
@@ -63,6 +64,7 @@ class ProviderCredentialSyncService @Inject constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
+    internal suspend fun <T> withBackupRestore(action: suspend () -> T): T = syncMutex.withLock { action() }
     private val stateLock = Any()
     private val observedSnapshots = mutableMapOf<ProviderCredentialScope, ProviderCredentialSnapshot>()
     private val baselineSnapshots = mutableMapOf<ProviderCredentialScope, ProviderCredentialSnapshot>()
@@ -284,6 +286,10 @@ class ProviderCredentialSyncService @Inject constructor(
     private suspend fun handleLocalSnapshot(target: ProviderCredentialTarget, snapshot: ProviderCredentialSnapshot) {
         syncMutex.withLock {
             if (currentTarget(snapshot.profileId) != target) return
+            // A debounced emission can predate a manual restore or its rollback.
+            if (BuildConfig.DANPLUS_ONLINE_BACKUP &&
+                (currentSnapshot(snapshot.profileId) != snapshot || currentTarget(snapshot.profileId) != target)
+            ) return
             val credentialScope = target.scope
             val previous = synchronized(stateLock) {
                 observedSnapshots.put(credentialScope, snapshot)

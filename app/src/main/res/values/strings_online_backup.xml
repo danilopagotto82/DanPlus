@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_online_title">Online backup</string>
+    <string name="backup_online_save">Save online backup</string>
+    <string name="backup_online_restore">Restore online backup</string>
+    <string name="backup_online_continue">Continue to PIN</string>
+    <string name="backup_online_save_confirm">DanPlus keeps the new copy and the previous one. Keep your PIN to open this copy on another device.</string>
+    <string name="backup_online_credentials">Include portable keys and add-ons</string>
+    <string name="backup_online_credentials_sub">Includes keys you entered, such as Seekr, Scout, TMDB, MDBList, and debrid. Service sessions require a new sign-in on a new device.</string>
+    <string name="backup_online_restore_confirm">Preferences and included keys replace matching items for these profiles. History and library continue to come from your account. Sign in again to services on a new device.</string>
+    <string name="backup_online_current">Restore current copy (%1$s)</string>
+    <string name="backup_online_previous">Restore previous copy (%1$s)</string>
+    <string name="backup_online_empty">No online backup yet</string>
+    <string name="backup_online_owner">Sign in as the account owner on the official DanPlus server.</string>
+    <string name="backup_online_changed">The backup changed on another device. Open the action again to check the latest copies.</string>
+    <string name="backup_online_damaged">The online backup could not be verified.</string>
+    <string name="backup_online_profiles">The backup profiles could not be matched safely. Wait for your account profiles to load and check that they still exist.</string>
+    <string name="backup_online_credential_error">A protected key could not be read or saved. Check the keys in Settings and try again.</string>
+    <string name="backup_online_existing_session">This backup contains a private Real-Debrid key for a profile already signed in to Real-Debrid. The restore stopped to preserve that session.</string>
+    <string name="backup_online_rollback_error">Restore stopped and some local changes could not be undone. Your online copies are still available.</string>
+    <string name="backup_online_restore_error">The local restore failed. Changes from this attempt were undone.</string>
+    <string name="backup_online_size">The backup exceeds the 2 MiB limit for an encrypted copy.</string>
+    <string name="backup_online_error">Online backup unavailable. Check your connection and try again.</string>
+    <string name="backup_online_pin_failed">This PIN could not open the copy. Check the PIN or try the previous copy.</string>
+    <string name="backup_online_saved">Online backup saved.</string>
+    <string name="backup_online_saved_no_keys">Online backup saved. There were no portable keys or add-ons to include.</string>
+    <string name="backup_online_reopen">Online backup restored. Reopen DanPlus to load all restored preferences and keys.</string>
+</resources>

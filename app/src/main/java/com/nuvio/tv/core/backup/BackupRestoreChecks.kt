@@ -17,6 +17,15 @@ import kotlinx.serialization.json.intOrNull
 data class BackupApplyResult(val written: Int, val failed: Int)
 
 internal object BackupRestoreChecks {
+    fun validateOnline(entries: Map<BackupPart, List<BackupEntry>>) {
+        // The online document has already validated the slot-zero keys. Keep the legacy
+        // profile-slot rules for everything else, including Cinema settings.
+        val scoped = entries.mapValues { (_, items) ->
+            items.filterNot { it.kind == BackupStoreKind.PROTECTED && OnlineBackupDocument.isGlobalKey(it.store) }
+        }
+        validate(scoped, scoped.keys)
+    }
+
     /** Throws before anything is written when an entry of the chosen [parts] could not be restored as saved. */
     fun validate(entries: Map<BackupPart, List<BackupEntry>>, parts: Set<BackupPart>) {
         val cinemaSlots = mutableSetOf<Int>()

@@ -37,6 +37,13 @@ class ProtectedProfilePreferences(
         }
     }
 
+    /** A failed read aborts a backup and leaves the original encrypted value in place. */
+    internal fun readForBackup(profileId: Int): String? = synchronized(lock) {
+        val key = "profile.$profileId"
+        val value = preferences.getString(key, null) ?: return@synchronized null
+        cipher.open(key, value)
+    }
+
     fun write(profileId: Int, value: String?) = synchronized(lock) {
         val key = "profile.$profileId"
         val editor = preferences.edit()

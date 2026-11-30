@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_online_title">Backup online</string>
+    <string name="backup_online_save">Salvar backup online</string>
+    <string name="backup_online_restore">Restaurar backup online</string>
+    <string name="backup_online_continue">Continuar para o PIN</string>
+    <string name="backup_online_save_confirm">O DanPlus mantém a cópia nova e a anterior. Guarde seu PIN para abrir esta cópia em outro aparelho.</string>
+    <string name="backup_online_credentials">Incluir chaves portáteis e addons</string>
+    <string name="backup_online_credentials_sub">Inclui chaves que você digitou, como Seekr, Scout, TMDB, MDBList e debrid. As sessões de serviços exigem novo login em outro aparelho.</string>
+    <string name="backup_online_restore_confirm">As preferências e chaves incluídas substituem os itens correspondentes dos perfis. O histórico e a biblioteca continuam vindo da sua conta. Em outro aparelho, entre novamente nos serviços.</string>
+    <string name="backup_online_current">Restaurar cópia atual (%1$s)</string>
+    <string name="backup_online_previous">Restaurar cópia anterior (%1$s)</string>
+    <string name="backup_online_empty">Ainda não há backup online</string>
+    <string name="backup_online_owner">Entre como proprietário da conta no servidor oficial do DanPlus.</string>
+    <string name="backup_online_changed">O backup mudou em outro aparelho. Abra a ação novamente para conferir as cópias disponíveis.</string>
+    <string name="backup_online_damaged">Não foi possível verificar o backup online.</string>
+    <string name="backup_online_profiles">Não foi possível identificar os perfis da cópia com segurança. Aguarde o carregamento dos perfis da conta e confira se eles ainda existem.</string>
+    <string name="backup_online_credential_error">Não foi possível ler ou salvar uma chave protegida. Confira as chaves nos ajustes e tente novamente.</string>
+    <string name="backup_online_existing_session">Esta cópia inclui uma chave privada do Real-Debrid para um perfil que já tem sessão no serviço. A restauração foi interrompida para preservar essa sessão.</string>
+    <string name="backup_online_rollback_error">A restauração foi interrompida e parte das alterações locais não pôde ser desfeita. Suas cópias online continuam disponíveis.</string>
+    <string name="backup_online_restore_error">A restauração local falhou. As alterações desta tentativa foram desfeitas.</string>
+    <string name="backup_online_size">O backup excede o limite de 2 MiB por cópia cifrada.</string>
+    <string name="backup_online_error">Backup online indisponível. Confira sua conexão e tente novamente.</string>
+    <string name="backup_online_pin_failed">Este PIN não abriu a cópia. Confira o PIN ou tente a cópia anterior.</string>
+    <string name="backup_online_saved">Backup online salvo.</string>
+    <string name="backup_online_saved_no_keys">Backup online salvo. Nenhuma chave portátil ou addon estava disponível para incluir.</string>
+    <string name="backup_online_reopen">Backup online restaurado. Reabra o DanPlus para carregar todas as preferências e chaves recuperadas.</string>
+</resources>

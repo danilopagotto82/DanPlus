@@ -63,14 +63,17 @@ try {
     const supporterStore = declaration('data/local/SupporterMarkerStore.kt', /^\s*const val STORE = "[^"\r\n]+"/gm);
     const supporterTier = declaration('data/local/SupporterMarkerStore.kt', /^\s*const val KEY_TIER = "[^"\r\n]+"/gm);
     const font = declaration('core/player/ImportedSubtitleFonts.kt', /^\s*const val SELECTION_KEY = "[^"\r\n]+"/gm);
+    const realDebridDevicePrefix = declaration('core/debrid/RealDebridAuth.kt', /^internal const val REAL_DEBRID_DEVICE_PREFIX = "[^"\r\n]+"/gm);
     const keys = declaration('core/sync/ProfileSettingsSyncService.kt', /^internal val localOnlyPlayerProfileSettingsKeys = setOf\(.*?^\)/gms);
     const sources = [
         bridge('Local', 'com.nuvio.tv.data.local', `${cinema}\nobject SupporterMarkerStore {\n${supporterStore}\n${supporterTier}\n}`),
         bridge('Fonts', 'com.nuvio.tv.core.player', `object ImportedSubtitleFonts {\n${font}\n}`),
+        bridge('RealDebrid', 'com.nuvio.tv.core.debrid', realDebridDevicePrefix),
         bridge('SyncKeys', 'com.nuvio.tv.core.sync', keys),
         join(source, 'core/player/CinemaPreferences.kt'),
         ...['BackupCatalog', 'BackupCrypto', 'BackupFormat', 'BackupHistory', 'BackupSupporter', 'PortableBackupEnvelope']
             .map(name => join(backup, `${name}.kt`)),
+        join(backup, 'OnlineBackupDocument.kt'),
         ...readdirSync(backup).filter(name => /^DriveRecovery.*\.kt$/.test(name)).map(name => join(backup, name)),
         ...tests.map(name => join(testSource, `${name}.kt`)),
     ];

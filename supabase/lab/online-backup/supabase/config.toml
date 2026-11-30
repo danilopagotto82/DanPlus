@@ -1,0 +1,4 @@
+project_id = "thqbxidirbqvbtbfaudc"
+
+[functions.danplus-online-backup]
+verify_jwt = false

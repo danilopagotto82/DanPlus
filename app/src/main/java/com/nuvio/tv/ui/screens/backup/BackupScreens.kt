@@ -138,6 +138,49 @@ internal fun BackupFlow(state: BackupUiState, viewModel: BackupViewModel) {
 
     when (val dialog = state.dialog) {
         null, is BackupDialog.Phone -> Unit
+        is BackupDialog.OnlineSave -> NuvioDialog(
+            onDismiss = viewModel::dismissDialog,
+            title = stringResource(R.string.backup_online_save),
+            subtitle = stringResource(R.string.backup_online_save_confirm)
+        ) {
+            val cancel = remember { FocusRequester() }
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                SettingsToggleRow(
+                    title = stringResource(R.string.backup_online_credentials),
+                    subtitle = stringResource(R.string.backup_online_credentials_sub),
+                    checked = dialog.credentials,
+                    onToggle = viewModel::toggleOnlineCredentials
+                )
+                SettingsDialogActionRow {
+                    SettingsDialogActionButton(stringResource(R.string.action_cancel), viewModel::dismissDialog,
+                        modifier = Modifier.focusRequester(cancel))
+                    SettingsDialogActionButton(stringResource(R.string.backup_online_continue), viewModel::confirmOnlineSave)
+                }
+            }
+            LaunchedEffect(Unit) { runCatching { cancel.requestFocus() } }
+        }
+        is BackupDialog.OnlineRestore -> NuvioDialog(
+            onDismiss = viewModel::dismissDialog,
+            title = stringResource(R.string.backup_online_restore),
+            subtitle = stringResource(R.string.backup_online_restore_confirm)
+        ) {
+            val cancel = remember { FocusRequester() }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SettingsDialogActionButton(stringResource(R.string.action_cancel), viewModel::dismissDialog,
+                    modifier = Modifier.focusRequester(cancel))
+                SettingsDialogActionButton(
+                    stringResource(R.string.backup_online_current, dateTime(context, dialog.metadata.current.savedAtMs)),
+                    { viewModel.confirmOnlineRestore(previous = false) }
+                )
+                dialog.metadata.previous?.let {
+                    SettingsDialogActionButton(
+                        stringResource(R.string.backup_online_previous, dateTime(context, it.savedAtMs)),
+                        { viewModel.confirmOnlineRestore(previous = true) }
+                    )
+                }
+            }
+            LaunchedEffect(Unit) { runCatching { cancel.requestFocus() } }
+        }
         is BackupDialog.PortableExport -> NuvioDialog(
             onDismiss = viewModel::dismissDialog,
             title = stringResource(R.string.backup_export_encrypted),
@@ -493,20 +536,20 @@ private fun BackupPinOverlay(
     )
     val heading = stringResource(
         when (step) {
-            is BackupPinStep.Drive -> if (step.first == null) R.string.backup_pin_create_heading else R.string.backup_pin_confirm_heading
+            is BackupPinStep.OnlineSave -> if (step.first == null) R.string.backup_pin_create_heading else R.string.backup_pin_confirm_heading
             BackupPinStep.Create -> R.string.backup_pin_create_heading
             is BackupPinStep.Confirm -> R.string.backup_pin_confirm_heading
             is BackupPinStep.PortableExport -> if (step.first == null) {
                 R.string.backup_pin_create_heading
             } else R.string.backup_pin_confirm_heading
-            is BackupPinStep.Restore, is BackupPinStep.PortableImport -> R.string.backup_pin_restore_heading
+            is BackupPinStep.Restore, is BackupPinStep.PortableImport, is BackupPinStep.OnlineRestore -> R.string.backup_pin_restore_heading
         }
     )
     val support = when {
         !errorMessage.isNullOrEmpty() -> errorMessage
         busy -> stringResource(R.string.backup_pin_checking)
-        step is BackupPinStep.Drive -> stringResource(if (step.first == null) R.string.backup_portable_pin_create else R.string.backup_pin_confirm_support)
-        step is BackupPinStep.PortableImport -> stringResource(R.string.backup_portable_pin_open)
+        step is BackupPinStep.OnlineSave -> stringResource(if (step.first == null) R.string.backup_portable_pin_create else R.string.backup_pin_confirm_support)
+        step is BackupPinStep.PortableImport || step is BackupPinStep.OnlineRestore -> stringResource(R.string.backup_portable_pin_open)
         step is BackupPinStep.PortableExport && step.first == null -> stringResource(R.string.backup_portable_pin_create)
         step is BackupPinStep.PortableExport -> stringResource(R.string.backup_pin_confirm_support)
         step is BackupPinStep.Restore -> stringResource(R.string.backup_pin_restore_support)
@@ -515,13 +558,15 @@ private fun BackupPinOverlay(
     }
     val backHint = stringResource(
         when (step) {
-            is BackupPinStep.PortableExport, is BackupPinStep.PortableImport, is BackupPinStep.Drive -> R.string.action_cancel
+            is BackupPinStep.PortableExport, is BackupPinStep.PortableImport,
+            is BackupPinStep.OnlineSave, is BackupPinStep.OnlineRestore -> R.string.action_cancel
             is BackupPinStep.Restore -> R.string.backup_pin_restore_back
             else -> R.string.backup_pin_create_back
         }
     )
     val boxes = (pin.length + 1).coerceIn(BackupCrypto.MIN_PIN_LENGTH, BackupCrypto.MAX_PIN_LENGTH)
-    val minimum = if (step is BackupPinStep.PortableExport || step is BackupPinStep.PortableImport || step is BackupPinStep.Drive) {
+    val minimum = if (step is BackupPinStep.PortableExport || step is BackupPinStep.PortableImport ||
+        step is BackupPinStep.OnlineSave || step is BackupPinStep.OnlineRestore) {
         PortableBackupEnvelope.MIN_PIN_LENGTH
     } else BackupCrypto.MIN_PIN_LENGTH
     val canFinish = BackupCrypto.isValidPin(pin) && pin.length >= minimum && !busy

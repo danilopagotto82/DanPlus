@@ -18,6 +18,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -42,6 +44,10 @@ class ProfileDataStore @Inject constructor(
     private val moshi: Moshi
 ) {
     private val dataStore = context.profileDataStore
+    private val remoteProfileReplacement = Mutex()
+
+    internal suspend fun <T> withStableBackupProfiles(action: suspend () -> T): T =
+        remoteProfileReplacement.withLock { action() }
 
     private val profilesJsonKey = stringPreferencesKey("profiles_json")
     private val activeProfileIdKey = intPreferencesKey("active_profile_id")
@@ -163,7 +169,7 @@ class ProfileDataStore @Inject constructor(
     internal suspend fun replaceAllProfilesIfCurrent(
         profiles: List<UserProfile>,
         isCurrent: () -> Boolean
-    ): Boolean {
+    ): Boolean = remoteProfileReplacement.withLock {
         var replaced = false
         dataStore.edit { prefs ->
             if (!isCurrent()) return@edit
@@ -177,7 +183,7 @@ class ProfileDataStore @Inject constructor(
             }
             replaced = true
         }
-        return replaced
+        replaced
     }
 
     suspend fun clearAll() {

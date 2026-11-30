@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class BackupSaved(val file: SavedBackup, val document: BackupDocument, val supporter: Boolean = false)
 
@@ -28,6 +30,7 @@ class BackupManager @Inject constructor(
     val sections: List<BackupSection> = sections.sortedBy { it.id }
 
     private val prefs by lazy { context.getSharedPreferences("backup_restore", Context.MODE_PRIVATE) }
+    private val restoreLock = Mutex()
 
     private val _includeSecrets = MutableStateFlow(true)
     val includeSecrets: StateFlow<Boolean> = _includeSecrets.asStateFlow()
@@ -82,6 +85,35 @@ class BackupManager @Inject constructor(
         BackupSaved(saved, document, BackupSupporter.isSupporter(all))
     }
 
+    internal suspend fun onlinePayload(owner: String, credentials: Boolean, current: () -> Unit): String =
+        withContext(Dispatchers.IO) {
+            stores.withStableOnlineProfiles { profiles ->
+                current()
+                val entries = stores.collectOnline(profiles.keys, credentials)
+                stores.validateOnlineCredentials(entries[BackupPart.SECRETS].orEmpty())
+                current()
+                OnlineBackupDocument.encode(owner, stores.header(emptySet()), entries, credentials)
+            }
+        }
+
+    internal suspend fun restoreOnline(
+        document: BackupDocument,
+        verify: suspend () -> Unit,
+        current: () -> Unit
+    ) = restoreLock.withLock {
+        withContext(NonCancellable + Dispatchers.IO) {
+            stores.withStableOnlineProfiles { profiles ->
+                val entries = OnlineBackupDocument.restoreEntries(document, profiles)
+                BackupRestoreChecks.validateOnline(entries)
+                stores.validateOnlineCredentials(entries[BackupPart.SECRETS].orEmpty())
+                verify()
+                current()
+                stores.applyOnline(entries, current)
+            }
+            restarter.restart()
+        }
+    }
+
     fun read(id: String): BackupDocument? = files.read(id)?.let { runCatching { BackupFormat.decode(it) }.getOrNull() }
 
     /** Takes a file sent from a phone. Returns false when it is not an Arc backup. */
@@ -107,35 +139,37 @@ class BackupManager @Inject constructor(
      */
     suspend fun restore(document: BackupDocument, parts: Set<BackupPart>, chosenSections: Set<String>, pin: String?): Boolean =
         withContext(NonCancellable + Dispatchers.IO) {
-            val entries = document.entries.toMutableMap()
-            val box = document.sealedSecrets
-            if (box != null && pin != null) {
-                entries[BackupPart.SECRETS] = BackupFormat.decodeEntries(
-                    kotlinx.serialization.json.Json.parseToJsonElement(BackupCrypto.open(box, pin))
-                )
-            }
-            val chosen = parts.filter { it in entries }.toSet()
-            BackupRestoreChecks.validate(entries, chosen)
-            val applied = stores.apply(entries, chosen)
-            var written = applied.written
-            var failed = applied.failed
-            sections.filter { it.id in chosenSections }.forEach { section ->
-                try {
-                    section.restore(BackupSections.read(section.id, entries, withDevice = BackupPart.DEVICE in parts))
-                    written++
-                } catch (error: Exception) {
-                    failed++
+            restoreLock.withLock {
+                val entries = document.entries.toMutableMap()
+                val box = document.sealedSecrets
+                if (box != null && pin != null) {
+                    entries[BackupPart.SECRETS] = BackupFormat.decodeEntries(
+                        kotlinx.serialization.json.Json.parseToJsonElement(BackupCrypto.open(box, pin))
+                    )
                 }
+                val chosen = parts.filter { it in entries }.toSet()
+                BackupRestoreChecks.validate(entries, chosen)
+                val applied = stores.apply(entries, chosen)
+                var written = applied.written
+                var failed = applied.failed
+                sections.filter { it.id in chosenSections }.forEach { section ->
+                    try {
+                        section.restore(BackupSections.read(section.id, entries, withDevice = BackupPart.DEVICE in parts))
+                        written++
+                    } catch (error: Exception) {
+                        failed++
+                    }
+                }
+                if (written == 0) throw IOException("nothing restored, $failed failed")
+                _received.value = null
+                val offerSignIn = BackupPart.SETTINGS in parts && !stores.isSignedIn
+                if (BackupRestoreChecks.isPartial(written, failed)) {
+                    partialNotice.show(offerSignIn)
+                    return@withLock true
+                }
+                if (offerSignIn) signInOffer.arm()
+                restarter.restart()
             }
-            if (written == 0) throw IOException("nothing restored, $failed failed")
-            _received.value = null
-            val offerSignIn = BackupPart.SETTINGS in parts && !stores.isSignedIn
-            if (BackupRestoreChecks.isPartial(written, failed)) {
-                partialNotice.show(offerSignIn)
-                return@withContext true
-            }
-            if (offerSignIn) signInOffer.arm()
-            restarter.restart()
         }
 
     fun device(): BackupDevice = stores.currentDevice()

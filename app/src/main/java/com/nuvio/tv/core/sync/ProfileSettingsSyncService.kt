@@ -221,6 +221,16 @@ class ProfileSettingsSyncService @Inject constructor(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
+    @Volatile private var restoringBackup = false
+
+    internal suspend fun <T> withBackupRestore(action: suspend () -> T): T = syncMutex.withLock {
+        restoringBackup = true
+        try {
+            action()
+        } finally {
+            restoringBackup = false
+        }
+    }
 
     @Volatile
     private var applyingRemoteBlob: Boolean = false
@@ -695,7 +705,7 @@ class ProfileSettingsSyncService @Inject constructor(
                         // Recorded before the debounce so an edit survives the app being closed right after it.
                         .onEach { (profileId, _) ->
                             if (
-                                !applyingRemoteBlob &&
+                                !applyingRemoteBlob && !restoringBackup &&
                                 skipNextPushSignature == null &&
                                 profileDataStoreFactory.corruptedFileNames.isEmpty()
                             ) {
@@ -705,7 +715,7 @@ class ProfileSettingsSyncService @Inject constructor(
                 }
                 .debounce(SETTINGS_PUSH_DEBOUNCE_MS)
                 .collect { (profileId, signature) ->
-                    if (applyingRemoteBlob) return@collect
+                    if (applyingRemoteBlob || restoringBackup) return@collect
                     if (profileDataStoreFactory.corruptedFileNames.isNotEmpty()) {
                         if (!authManager.isAuthenticated) return@collect
                         Log.w(TAG, "DataStore corruption detected (${profileDataStoreFactory.corruptedFileNames}) — pulling from remote instead of pushing")

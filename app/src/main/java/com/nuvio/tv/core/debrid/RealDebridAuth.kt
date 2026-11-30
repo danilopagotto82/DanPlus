@@ -11,6 +11,8 @@ import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
 
+internal const val REAL_DEBRID_DEVICE_PREFIX = "rd-device"
+
 /**
  * The stored Real-Debrid credential is either a private API token or, after the device sign-in, the client id,
  * client secret and refresh token joined by '|'. Access tokens from the sign-in expire and are kept only on
@@ -21,14 +23,12 @@ internal data class RealDebridDeviceCredential(
     val clientSecret: String,
     val refreshToken: String
 ) {
-    fun encode(): String = listOf(PREFIX, clientId, clientSecret, refreshToken).joinToString("|")
+    fun encode(): String = listOf(REAL_DEBRID_DEVICE_PREFIX, clientId, clientSecret, refreshToken).joinToString("|")
 
     companion object {
-        private const val PREFIX = "rd-device"
-
         fun parse(stored: String): RealDebridDeviceCredential? {
             val parts = stored.trim().split('|')
-            if (parts.size != 4 || parts[0] != PREFIX) return null
+            if (parts.size != 4 || parts[0] != REAL_DEBRID_DEVICE_PREFIX) return null
             if (parts.drop(1).any { it.isBlank() }) return null
             return RealDebridDeviceCredential(parts[1], parts[2], parts[3])
         }
