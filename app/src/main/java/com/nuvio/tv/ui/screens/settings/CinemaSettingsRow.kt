@@ -28,6 +28,7 @@ import com.nuvio.tv.core.player.CinemaFallback
 import com.nuvio.tv.core.player.CinemaLanguage
 import com.nuvio.tv.core.player.CinemaPreferences
 import com.nuvio.tv.core.player.CinemaQuality
+import com.nuvio.tv.core.player.CinemaSelectionMode
 import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.data.local.CinemaSettingsStore
 import com.nuvio.tv.ui.components.NuvioDialog
@@ -42,7 +43,7 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-private enum class CinemaChoice { ACTIVATE, QUALITY, LANGUAGE, FALLBACK, FULL_HD, REMUX }
+private enum class CinemaChoice { ACTIVATE, MODE, QUALITY, LANGUAGE, FALLBACK, FULL_HD, REMUX }
 
 internal data class CinemaSettingsOwner(val profileId: Int, val revision: Long)
 
@@ -113,6 +114,16 @@ internal fun CinemaSettingsRow(
                 R.string.cinema_activate, shown.enabled, R.string.cinema_activate_yes_desc, R.string.cinema_activate_no_desc,
                 onSelected = { choose(shown.copy(enabled = it)) }, onDismiss = { picker = null }
             )
+            CinemaChoice.MODE -> SettingsSingleChoiceDialog(
+                title = stringResource(R.string.cinema_selection_mode),
+                options = listOf(
+                    SettingsPickerOption(CinemaSelectionMode.AUTOMATIC, stringResource(R.string.cinema_mode_automatic), stringResource(R.string.cinema_mode_automatic_desc)),
+                    SettingsPickerOption(CinemaSelectionMode.ADVANCED, stringResource(R.string.cinema_mode_advanced), stringResource(R.string.cinema_mode_advanced_desc))
+                ),
+                selectedValue = shown.selectionMode,
+                onOptionSelected = { choose(shown.copy(selectionMode = it)) },
+                onDismiss = { picker = null }, width = 520.dp
+            )
             CinemaChoice.QUALITY -> SettingsSingleChoiceDialog(
                 title = stringResource(R.string.cinema_quality),
                 options = CinemaQuality.entries.map {
@@ -172,12 +183,20 @@ internal fun CinemaSettingsRow(
                     enabled = !saving
                 )
                 SettingsActionRow(
+                    title = stringResource(R.string.cinema_selection_mode),
+                    subtitle = stringResource(if (shown.selectionMode == CinemaSelectionMode.AUTOMATIC) R.string.cinema_mode_automatic_desc else R.string.cinema_mode_advanced_desc),
+                    value = stringResource(if (shown.selectionMode == CinemaSelectionMode.AUTOMATIC) R.string.cinema_mode_automatic else R.string.cinema_mode_advanced),
+                    onClick = { openPicker(CinemaChoice.MODE) },
+                    modifier = Modifier.focusRequester(rowFocus.getValue(CinemaChoice.MODE)),
+                    enabled = !saving
+                )
+                SettingsActionRow(
                     title = stringResource(R.string.cinema_quality),
                     subtitle = stringResource(shown.quality.description),
                     value = stringResource(shown.quality.label),
                     onClick = { openPicker(CinemaChoice.QUALITY) },
                     modifier = Modifier.focusRequester(rowFocus.getValue(CinemaChoice.QUALITY)),
-                    enabled = !saving
+                    enabled = !saving && shown.selectionMode == CinemaSelectionMode.ADVANCED
                 )
                 SettingsActionRow(
                     title = stringResource(R.string.cinema_language),
@@ -201,7 +220,7 @@ internal fun CinemaSettingsRow(
                     value = stringResource(if (shown.limitToFullHd) R.string.cinema_on else R.string.cinema_off),
                     onClick = { openPicker(CinemaChoice.FULL_HD) },
                     modifier = Modifier.focusRequester(rowFocus.getValue(CinemaChoice.FULL_HD)),
-                    enabled = !saving
+                    enabled = !saving && shown.selectionMode == CinemaSelectionMode.ADVANCED
                 )
                 SettingsActionRow(
                     title = stringResource(R.string.cinema_allow_remux),
@@ -209,7 +228,7 @@ internal fun CinemaSettingsRow(
                     value = stringResource(if (shown.allowRemux) R.string.cinema_on else R.string.cinema_off),
                     onClick = { openPicker(CinemaChoice.REMUX) },
                     modifier = Modifier.focusRequester(rowFocus.getValue(CinemaChoice.REMUX)),
-                    enabled = !saving
+                    enabled = !saving && shown.selectionMode == CinemaSelectionMode.ADVANCED
                 )
                 SettingsActionRow(
                     title = stringResource(R.string.cinema_save),

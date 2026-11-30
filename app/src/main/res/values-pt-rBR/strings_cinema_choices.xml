@@ -14,4 +14,10 @@
     <string name="cinema_fhd_no_desc">Permite resoluções maiores quando o aparelho suporta.</string>
     <string name="cinema_remux_yes_desc">Permite cópias maiores de Blu-ray no modo Máximo, se o aparelho e a rede forem compatíveis.</string>
     <string name="cinema_remux_no_desc">Evita esses arquivos maiores de Blu-ray.</string>
+    <string name="cinema_selection_mode">Modo de sele&#231;&#227;o</string>
+    <string name="cinema_mode_automatic">Autom&#225;tico</string>
+    <string name="cinema_mode_automatic_desc">Avalia a internet e o aparelho antes de escolher. Faz um teste de rede pequeno apenas quando necess&#225;rio.</string>
+    <string name="cinema_mode_advanced">Avan&#231;ado</string>
+    <string name="cinema_mode_advanced_desc">Mant&#233;m suas escolhas de qualidade e formato. Sem teste autom&#225;tico de internet.</string>
+    <string name="cinema_watch">Assistir</string>
 </resources>

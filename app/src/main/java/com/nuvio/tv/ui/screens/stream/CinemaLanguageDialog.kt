@@ -1,6 +1,16 @@
 package com.nuvio.tv.ui.screens.stream
 
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.tv.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -31,14 +41,21 @@ internal fun CinemaLanguageDialog(
 ) {
     val first = remember { FocusRequester() }
     var rememberChoice by remember { mutableStateOf(CinemaRemember.PLAYBACK) }
+    var selected by remember { mutableStateOf<CinemaLanguage?>(null) }
     NuvioDialog(
         title = stringResource(R.string.cinema_choose_language),
+        cinematicPageSurface = true,
+        containerBorderColor = Color(0xFFD4AF37),
         onDismiss = onDismiss
     ) {
-        CinemaDialogAction(R.string.cinema_dubbed, Modifier.focusRequester(first)) {
-            onChoose(CinemaLanguage.DUBBED, rememberChoice)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            CinemaLanguageCard(CinemaLanguage.DUBBED, selected, Modifier.weight(1f).focusRequester(first)) {
+                selected = CinemaLanguage.DUBBED
+            }
+            CinemaLanguageCard(CinemaLanguage.SUBTITLED, selected, Modifier.weight(1f)) {
+                selected = CinemaLanguage.SUBTITLED
+            }
         }
-        CinemaDialogAction(R.string.cinema_subtitled) { onChoose(CinemaLanguage.SUBTITLED, rememberChoice) }
         SettingsActionRow(
             title = stringResource(R.string.cinema_remember_title),
             subtitle = null,
@@ -55,7 +72,37 @@ internal fun CinemaLanguageDialog(
                 }
             }
         )
+        Button(
+            onClick = { selected?.let { onChoose(it, rememberChoice) } },
+            enabled = selected != null,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.colors(
+                containerColor = Color(0xFFD4AF37), contentColor = Color(0xFF171105),
+                focusedContainerColor = Color(0xFFF3E5AB), focusedContentColor = Color(0xFF171105)
+            )
+        ) { Text(stringResource(R.string.cinema_watch)) }
         LaunchedEffect(Unit) { first.requestFocus() }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun CinemaLanguageCard(
+    language: CinemaLanguage, selected: CinemaLanguage?, modifier: Modifier, onClick: () -> Unit
+) {
+    val gold = Color(0xFFD4AF37)
+    val isSelected = selected == language
+    Button(
+        onClick = onClick, modifier = modifier,
+        colors = ButtonDefaults.colors(
+            containerColor = if (isSelected) gold else NuvioTheme.colors.Background.copy(alpha = 0.9f),
+            contentColor = if (isSelected) Color(0xFF171105) else gold,
+            focusedContainerColor = Color(0xFFF3E5AB), focusedContentColor = Color(0xFF171105)
+        )
+    ) {
+        Icon(if (language == CinemaLanguage.DUBBED) Icons.Default.VolumeUp else Icons.Default.Subtitles, contentDescription = null)
+        Spacer(Modifier.width(8.dp))
+        Text(stringResource(if (language == CinemaLanguage.DUBBED) R.string.cinema_dubbed else R.string.cinema_subtitled))
     }
 }
 
@@ -66,8 +113,8 @@ internal fun CinemaDialogAction(title: Int, modifier: Modifier = Modifier, onCli
         onClick = onClick,
         modifier = modifier.fillMaxWidth(),
         colors = ButtonDefaults.colors(
-            containerColor = NuvioTheme.colors.BackgroundCard,
-            contentColor = NuvioTheme.colors.TextPrimary
+            containerColor = NuvioTheme.colors.Background,
+            contentColor = Color(0xFFD4AF37), focusedContainerColor = Color(0xFFF3E5AB), focusedContentColor = Color(0xFF171105)
         )
     ) {
         Text(stringResource(title))

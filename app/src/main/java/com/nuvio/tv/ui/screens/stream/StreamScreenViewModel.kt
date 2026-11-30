@@ -31,6 +31,9 @@ import com.nuvio.tv.core.player.CinemaPlaybackIntent
 import com.nuvio.tv.core.player.alternative
 import com.nuvio.tv.core.player.CinemaQuality
 import com.nuvio.tv.core.player.CinemaRemember
+import com.nuvio.tv.core.player.CinemaAutoRecommendation
+import com.nuvio.tv.core.player.CinemaNetworkProbe
+import com.nuvio.tv.core.player.CinemaSelectionMode
 import com.nuvio.tv.core.player.CinemaSelection
 import com.nuvio.tv.core.player.CinemaTarget
 import com.nuvio.tv.core.player.FilenameEpisodeMatcher
@@ -82,6 +85,9 @@ import com.nuvio.tv.ui.util.localizedGenreLabel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
@@ -360,7 +366,8 @@ class StreamScreenViewModel @Inject constructor(
     internal fun takeCinemaNotice(): String? = cinemaNotice.also { cinemaNotice = null }
 
     private fun cinemaTarget() =
-        CinemaTarget(contentId, videoId, season, episode, _uiState.value.year?.toIntOrNull(), contentLanguage)
+        CinemaTarget(contentId, videoId, season, episode, _uiState.value.year?.toIntOrNull(), contentLanguage,
+            _uiState.value.runtime?.takeIf { it > 0 }?.toLong()?.times(60_000L))
 
     private var partyPickDone = false
     private val copyPrePick = StreamCopyPrePick(
@@ -664,6 +671,10 @@ class StreamScreenViewModel @Inject constructor(
                 CinemaDevice.capture(context)
             } else null
             if (cinema != null && !ownsCinemaPlayback()) return@launch
+            val cinemaSample = if (cinema?.selectionMode == CinemaSelectionMode.AUTOMATIC &&
+                cinemaDevice?.metered == false) {
+                async(Dispatchers.IO) { CinemaNetworkProbe.sample(context) }
+            } else null
             cinemaRequestedLanguage = cinemaLanguage
             cinemaQualityTarget = cinemaDevice?.maxHeight?.takeIf { cinema?.quality == CinemaQuality.MAXIMUM }
                 ?.let { if (cinema?.limitToFullHd == true) minOf(it, 1080) else it }
@@ -952,16 +963,31 @@ class StreamScreenViewModel @Inject constructor(
                     if (shouldAutoSelect && cinemaLanguage != null && cinemaDevice != null && ownsCinemaPlayback()) {
                         val preferences = latestDebridStreamPreferences ?: DebridStreamPreferences()
                         val target = cinemaTarget()
+                        val sample = if (cinemaSample != null) {
+                            try {
+                                withTimeoutOrNull(750L) { cinemaSample.await() }
+                            } catch (cancelled: CancellationException) {
+                                currentCoroutineContext().ensureActive()
+                                null
+                            } finally {
+                                if (!cinemaSample.isCompleted) cinemaSample.cancel()
+                            }
+                        } else null
+                        val effectiveCinema = CinemaAutoRecommendation.effective(cinema, cinemaDevice, sample)
+                        val measuredMbps = if (cinema.selectionMode == CinemaSelectionMode.AUTOMATIC)
+                            CinemaAutoRecommendation.reliableSpeed(sample) else null
+                        cinemaQualityTarget = cinemaDevice.maxHeight?.takeIf { effectiveCinema.quality == CinemaQuality.MAXIMUM }
+                            ?.let { if (effectiveCinema.limitToFullHd) minOf(it, 1080) else it }
                         val checking = allStreams.any { it.debridCacheStatus?.state == StreamDebridCacheState.CHECKING }
                         val plan = withContext(Dispatchers.Default) {
                             val preferred = CinemaSelection.candidates(
-                                allStreams, autoPlayInputs, preferences, cinema, cinemaDevice, target,
-                                cinemaLanguage, bingeGroupNextFilename
+                                allStreams, autoPlayInputs, preferences, effectiveCinema, cinemaDevice, target,
+                                cinemaLanguage, bingeGroupNextFilename, measuredMbps
                             )
                             CinemaSelection.plan(preferred, cinema.fallback, checking) {
                                 CinemaSelection.candidates(
-                                    allStreams, autoPlayInputs, preferences, cinema, cinemaDevice, target,
-                                    cinemaLanguage.alternative(), bingeGroupNextFilename
+                                    allStreams, autoPlayInputs, preferences, effectiveCinema, cinemaDevice, target,
+                                    cinemaLanguage.alternative(), bingeGroupNextFilename, measuredMbps
                                 )
                             }
                         }.takeUnless { resolvedAutoPlayTarget || autoPlayHandledForSession || !ownsCinemaPlayback() }
@@ -1391,13 +1417,13 @@ class StreamScreenViewModel @Inject constructor(
             //   is found use it immediately; otherwise keep waiting until all
             //   addons finish or the hard timeout (60s) forces a fallback.
             val timeoutMs = playerSettings.streamAutoPlayTimeoutSeconds * 1_000L
-            if (PlayerSettings.isBoundedTimeout(playerSettings.streamAutoPlayTimeoutSeconds)) {
+            if (cinema == null && PlayerSettings.isBoundedTimeout(playerSettings.streamAutoPlayTimeoutSeconds)) {
                 delay(timeoutMs)
             }
-            timeoutElapsed = true
+            timeoutElapsed = cinema == null
             val directDebridLoadedByTimeout = !directDebridAvailable ||
                 lastSuccessData?.any { it.addonName in directDebridSourceNames } == true
-            if (!autoSelectTriggered && lastSuccessData != null && directDebridLoadedByTimeout) {
+            if (cinema == null && !autoSelectTriggered && lastSuccessData != null && directDebridLoadedByTimeout) {
                 applySuccess(lastSuccessData, isAllLoaded = true)
                 if (resolvedAutoPlayTarget) {
                     autoSelectTriggered = true
@@ -1409,7 +1435,7 @@ class StreamScreenViewModel @Inject constructor(
             // user sees the stream picker.
             // For unlimited: keep the overlay — we continue checking as more
             // addons respond until the hard timeout below.
-            if (directFlowActive && !resolvedAutoPlayTarget && lastSuccessData != null && !isUnlimitedTimeout) {
+            if (cinema == null && directFlowActive && !resolvedAutoPlayTarget && lastSuccessData != null && !isUnlimitedTimeout) {
                 // If torrents are still pending cache check, the next emission
                 // will carry the result — don't tear down yet.
                 val hasCheckingTorrents = lastSuccessData?.any { group ->

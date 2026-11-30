@@ -14,4 +14,10 @@
     <string name="cinema_fhd_no_desc">Allows higher resolutions when supported by the device.</string>
     <string name="cinema_remux_yes_desc">Allows larger Blu-ray copies in Maximum mode on compatible equipment and networks.</string>
     <string name="cinema_remux_no_desc">Avoids these larger Blu-ray files.</string>
+    <string name="cinema_selection_mode">Selection mode</string>
+    <string name="cinema_mode_automatic">Automatic</string>
+    <string name="cinema_mode_automatic_desc">Estimates network speed and device capabilities before choosing. Uses a small network test only when needed.</string>
+    <string name="cinema_mode_advanced">Advanced</string>
+    <string name="cinema_mode_advanced_desc">Keeps your own quality and format choices. No automatic speed test.</string>
+    <string name="cinema_watch">Watch</string>
 </resources>

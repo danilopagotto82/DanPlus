@@ -161,14 +161,16 @@ test("LAB SQL and Edge retain current and previous per owner across failed write
         assert.equal((await read("current", { token: "B" })).envelope, three);
         assert.equal(await status("save", { envelope: one, expected: current.revision }), 200);
         assert.equal((await read("previous")).revision, current.revision);
-        // Real AES-GCM fixture above the former 2 MiB ceiling.
-        const large = seal(JSON.stringify({ sample: "x".repeat(3 * 1024 * 1024) }), 4);
-        assert.ok(Buffer.byteLength(large) > 2 * 1024 * 1024);
+        // Real AES-GCM fixture near the full encrypted 16 MiB ceiling.
+        const large = seal(JSON.stringify({ sample: "x".repeat(MAX_ENVELOPE / 4 * 3 - 1024) }), 4);
+        assert.ok(Buffer.byteLength(large) > MAX_ENVELOPE - 4096 && Buffer.byteLength(large) <= MAX_ENVELOPE);
         const beforeLarge = await read("meta");
         assert.equal(await status("save", { envelope: large, expected: beforeLarge.revision }), 200);
         const largeRead = await read("current");
         assert.equal(largeRead.envelope, large);
         assert.equal((await read("previous")).revision, beforeLarge.revision);
+        assert.equal(await status("save", { envelope: large, expected: largeRead.revision }), 200);
+        assert.equal((await read("previous")).envelope, large);
         assert.equal((await read("current", { token: "B" })).envelope, three);
         await db.exec("reset role");
         await db.exec(migration("online-backup.rollback.sql"));

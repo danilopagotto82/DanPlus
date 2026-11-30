@@ -20,7 +20,8 @@ internal data class CinemaTarget(
     val season: Int?,
     val episode: Int?,
     val year: Int?,
-    val originalLanguage: String?
+    val originalLanguage: String?,
+    val durationMs: Long? = null
 )
 
 internal data class CinemaCandidate(
@@ -40,7 +41,8 @@ internal class CinemaContinuation(
     private val preferences: DebridStreamPreferences,
     private val settings: CinemaPreferences,
     private val device: CinemaDevice,
-    private val language: CinemaLanguage
+    private val language: CinemaLanguage,
+    private val measuredMbps: Double? = null
 ) {
     fun rank(
         streams: List<Stream>,
@@ -50,7 +52,7 @@ internal class CinemaContinuation(
         allowAlternative: Boolean = true
     ): List<CinemaCandidate> {
         fun eligible(wanted: CinemaLanguage): List<CinemaCandidate> {
-            val ranked = CinemaSelection.candidates(streams, inputs, preferences, settings, device, target, wanted, nextFilename)
+            val ranked = CinemaSelection.candidates(streams, inputs, preferences, settings, device, target, wanted, nextFilename, measuredMbps)
                 .filter { !filenameOnly || (nextFilename != null && FilenameEpisodeMatcher.matches(it.stream.behaviorHints?.filename, nextFilename)) }
             if (bingeOnly) {
                 val group = inputs.preferredBingeGroup ?: return emptyList()
@@ -69,15 +71,17 @@ internal class CinemaContinuation(
 internal object CinemaSelection {
     private const val MAX_METADATA_LENGTH = 2_048
     private val portugueseBr = Regex("""(?iu)(?<![\p{L}\d])(?:pt[ ._-]br|por[ ._-]br|pob|brazilian portuguese|portugu[eê]s(?: do)? brasil)(?![\p{L}\d])""")
+    private val brazilFlag = "\uD83C\uDDE7\uD83C\uDDF7"
     private val portuguesePt = Regex("""(?i)(?<![\p{L}\d])(?:pt[ ._-]pt|por[ ._-]pt|european portuguese)(?![\p{L}\d])""")
-    private val audioLine = Regex("""(?imu)^\s*(?:[áa]udio|audio language|idioma do [áa]udio)\h*[:=]\h*([^\r\n]+)""")
+    private val audioLine = Regex("""(?imu)^\h*(?:[^\p{L}\p{N}\r\n]{0,12})?(?:[áa]udio|audio language|idioma do [áa]udio)\h*[:=]\h*([^\r\n]+)""")
     private val embeddedLine = Regex("""(?im)^\s*(?:legendas? embutidas?|embedded subtitles?)\h*[:=]\h*([^\r\n]+)""")
     private val subtitleTag = Regex("""(?i)\b(?:legendas?|legendad[oa]|subs?|subtitled|subtitles?|hardsub)\b""")
     private val forcedSubtitleTag = Regex("""(?iu)\b(?:forced|forçad[oa]s?)\b""")
     private val dubbedTag = Regex("""(?i)\b(?:dublad[oa]|dubbed|dub)\b""")
+    private val dualAudioTag = Regex("""(?i)\b(?:dual[ ._-]*audio|dual|multi[ ._-]*audio)\b""")
     private val originalTag = Regex("""(?i)\b(?:original|orig)\b""")
     private val episodeWithSeason = Regex("""(?i)(?<![a-z0-9])s\s*(\d{1,3})\s*e\s*(\d{1,4})(?!\d)|(?<![\w\d])(\d{1,2})x(\d{1,3})(?!\d)""")
-    private val episodeContinuation = Regex("""(?i)^\s*(?:[-_. ]?e(?:p)?\.?\s*\d|-\s*\d{1,3}(?!\w))""")
+    private val episodeContinuation = Regex("""(?i)^\h*(?:[^\p{L}\p{N}\r\n]{0,12})?(?:[-_. ]?e(?:p)?\.?\s*\d|-\s*\d{1,3}(?!\w))""")
     private val imdb = Regex("""(?i)tt\d+""")
     private val isoLanguages = Locale.getISOLanguages().toSet()
     private val originalCodes = isoLanguages.associateBy { code ->
@@ -103,29 +107,48 @@ internal object CinemaSelection {
         device: CinemaDevice,
         target: CinemaTarget,
         language: CinemaLanguage,
-        nextFilename: String? = null
+        nextFilename: String? = null,
+        measuredMbps: Double? = null
     ): List<CinemaCandidate> {
-        val scoped = StreamAutoPlaySelector.scopeCandidates(
-            streams, inputs.source, inputs.installedAddonNames, inputs.selectedAddons, inputs.selectedPlugins
-        )
-        val eligible = scoped.mapNotNull { stream ->
-            if (!StreamAutoPlaySelector.isPlayable(stream) || !matchesIdentity(stream, target)) return@mapNotNull null
+        // The repository supplies results from enabled sources for this content.
+        // Cinema must not inherit the legacy autoplay addon allowlist.
+        // The language chosen in Cinema overrides the unrelated legacy language filters.
+        val formatPreferences = preferences.copy(requiredLanguages = emptyList(), excludedLanguages = emptyList(),
+            preferredLanguages = emptyList())
+        var playable = 0
+        var identity = 0
+        var languageMatched = 0
+        val bandwidthFits = mutableMapOf<Stream, CinemaBandwidthPolicy.Fit>()
+        val eligible = streams.mapNotNull { stream ->
+            if (stream.isYouTube() || !StreamAutoPlaySelector.isPlayable(stream)) return@mapNotNull null
+            playable++
+            if (!matchesIdentity(stream, target)) return@mapNotNull null
+            identity++
             val candidate = languageCandidate(stream, target.originalLanguage, language) ?: return@mapNotNull null
-            val facts = DirectDebridStreamFilter.factsFor(stream, preferences)
-            candidate.copy(height = facts.resolution.value).takeIf {
-                DirectDebridStreamFilter.passesExclusionFilters(facts, preferences) &&
-                    DirectDebridStreamFilter.passesRequirements(facts, preferences) &&
-                    compatible(facts, settings, device)
-            }
+            languageMatched++
+            val facts = DirectDebridStreamFilter.factsFor(stream, formatPreferences)
+            if (!DirectDebridStreamFilter.passesExclusionFilters(facts, formatPreferences) ||
+                !DirectDebridStreamFilter.passesRequirements(facts, formatPreferences) ||
+                !compatible(facts, settings, device)) return@mapNotNull null
+            val duration = stream.durationMs?.takeIf { it > 0 }
+                ?: com.nuvio.tv.core.player.thumbnail.CopyChoice.parsedDurationMs(stream.clientResolve?.stream?.raw?.parsed?.duration)
+                ?: target.durationMs
+            val fit = CinemaBandwidthPolicy.classify(facts.size, duration, measuredMbps)
+            bandwidthFits[stream] = fit
+            if (fit == CinemaBandwidthPolicy.Fit.ABOVE_BUDGET) return@mapNotNull null
+            candidate.copy(height = facts.resolution.value)
         }
+        // Counts only: never log URLs, release names, IDs or credentials.
+        runCatching { android.util.Log.i("CinemaSelection", "gates total=" + streams.size +
+            " playable=$playable identity=$identity language=$languageMatched compatible=" + eligible.size) }
         val ranking = when (settings.quality) {
-            CinemaQuality.MAXIMUM -> preferences
-            CinemaQuality.BALANCED -> preferences.copy(
-                preferredQualities = listOf(DebridStreamQuality.WEB_DL, DebridStreamQuality.WEBRIP) + preferences.preferredQualities
+            CinemaQuality.MAXIMUM -> formatPreferences
+            CinemaQuality.BALANCED -> formatPreferences.copy(
+                preferredQualities = listOf(DebridStreamQuality.WEB_DL, DebridStreamQuality.WEBRIP) + formatPreferences.preferredQualities
             )
-            CinemaQuality.ECONOMY -> preferences.copy(
-                preferredResolutions = listOf(DebridStreamResolution.P720, DebridStreamResolution.P1080) + preferences.preferredResolutions,
-                preferredQualities = listOf(DebridStreamQuality.WEB_DL, DebridStreamQuality.WEBRIP) + preferences.preferredQualities
+            CinemaQuality.ECONOMY -> formatPreferences.copy(
+                preferredResolutions = listOf(DebridStreamResolution.P720, DebridStreamResolution.P1080) + formatPreferences.preferredResolutions,
+                preferredQualities = listOf(DebridStreamQuality.WEB_DL, DebridStreamQuality.WEBRIP) + formatPreferences.preferredQualities
             )
         }
         val byStream = eligible.associateBy { it.stream }
@@ -133,7 +156,8 @@ internal object CinemaSelection {
         val bingeGroup = inputs.preferredBingeGroup
         val bingeMatch = bingeGroup?.let { StreamAutoPlaySelector.selectBingeGroupMatch(ranked, it) }
         return ranked.map(byStream::getValue).sortedWith(
-            compareByDescending<CinemaCandidate> { it.embeddedSubtitle }
+            compareByDescending<CinemaCandidate> { bandwidthFits[it.stream] == CinemaBandwidthPolicy.Fit.WITHIN_BUDGET }
+                .thenByDescending { it.embeddedSubtitle }
                 .thenByDescending { nextFilename != null && FilenameEpisodeMatcher.matches(it.stream.behaviorHints?.filename, nextFilename) }
                 .thenByDescending { bingeGroup != null && (it.stream == bingeMatch || it.stream.behaviorHints?.bingeGroup == bingeGroup) }
         )
@@ -169,18 +193,32 @@ internal object CinemaSelection {
 
     internal fun languageCandidate(stream: Stream, original: String?, language: CinemaLanguage): CinemaCandidate? {
         // Only release/track metadata from this candidate; provider name, link and generic language flags are excluded.
-        val descriptions = listOfNotNull(stream.description, stream.title, stream.name).map { it.take(MAX_METADATA_LENGTH) }
+        val parsed = stream.clientResolve?.stream?.raw?.parsed
+        val descriptions = listOfNotNull(
+            stream.description, stream.title,
+            stream.name?.takeUnless { stream.addonName.isNotBlank() && it.contains(stream.addonName, ignoreCase = true) },
+            parsed?.rawTitle
+        ).map { it.take(MAX_METADATA_LENGTH) }
         val audio = descriptions.flatMap { text -> audioLine.findAll(text).map { it.groupValues[1] }.toList() }
             .map { it.substringBefore('|').substringBefore(';') }
         if (language == CinemaLanguage.DUBBED) {
             val brazilian = if (audio.isNotEmpty()) {
-                audio.any { portugueseBr.containsMatchIn(it) && !subtitleTag.containsMatchIn(it) } &&
+                audio.any { (portugueseBr.containsMatchIn(it) || brazilFlag in it) && !subtitleTag.containsMatchIn(it) } &&
                     audio.none { portuguesePt.containsMatchIn(it) }
             } else {
-                filenames(stream).plus(descriptions.filter { '\n' !in it }).any {
-                    dubbedTag.containsMatchIn(it) && portugueseBr.containsMatchIn(it) &&
-                        !portuguesePt.containsMatchIn(it) && !subtitleTag.containsMatchIn(it)
+                val fileLabels = filenames(stream)
+                val releaseLabels = descriptions
+                    .flatMap { it.lines() }
+                val parsedLanguages = parsed?.languages.orEmpty()
+                val conflictingFile = fileLabels.any {
+                    portuguesePt.containsMatchIn(it) || (subtitleTag.containsMatchIn(it) && portugueseBr.containsMatchIn(it))
                 }
+                !conflictingFile && (fileLabels.plus(releaseLabels).any {
+                    (dubbedTag.containsMatchIn(it) || dualAudioTag.containsMatchIn(it)) && (portugueseBr.containsMatchIn(it) || brazilFlag in it) &&
+                        !portuguesePt.containsMatchIn(it) && !subtitleTag.containsMatchIn(it)
+                } || (parsedLanguages.any(::isBrazilianPortuguese) &&
+                    parsedLanguages.none { portuguesePt.containsMatchIn(it) } &&
+                    (fileLabels + releaseLabels).any { (dubbedTag.containsMatchIn(it) || dualAudioTag.containsMatchIn(it)) && !subtitleTag.containsMatchIn(it) }))
             }
             return if (brazilian) CinemaCandidate(stream, language, "pt-BR") else null
         }

@@ -26,15 +26,15 @@ class CinemaAutoRecommendationTest {
         assertNull(result.language)
     }
 
-    @Test fun slowOrMeteredConnectionPrefersEconomyAndFullHdCap() {
-        for (result in listOf(
-            CinemaAutoRecommendation.recommend(tv, sample(10.0), null),
-            CinemaAutoRecommendation.recommend(tv.copy(metered = true), sample(400.0), null)
-        )) {
-            assertEquals(CinemaQuality.ECONOMY, result.quality)
-            assertTrue(result.limitToFullHd)
-            assertFalse(result.allowRemux)
-        }
+    @Test fun slowUnmeteredPreservesQualityWhileMeteredPrefersEconomy() {
+        val slow = CinemaAutoRecommendation.recommend(tv, sample(10.0), null)
+        val metered = CinemaAutoRecommendation.recommend(tv.copy(metered = true), sample(400.0), null)
+        assertEquals(CinemaQuality.BALANCED, slow.quality)
+        assertFalse(slow.limitToFullHd)
+        assertEquals(CinemaQuality.ECONOMY, metered.quality)
+        assertTrue(metered.limitToFullHd)
+        assertFalse(slow.allowRemux)
+        assertFalse(metered.allowRemux)
     }
 
     @Test fun uncertainMeasurementsNeverEnableRemux() {
@@ -44,8 +44,16 @@ class CinemaAutoRecommendationTest {
             val result = CinemaAutoRecommendation.recommend(tv, value, null)
             assertEquals(CinemaQuality.BALANCED, result.quality)
             assertFalse(result.allowRemux)
-            assertTrue(result.limitToFullHd)
+            assertFalse(result.limitToFullHd)
         }
+    }
+
+    @Test fun advancedModePreservesAllManualChoices() {
+        val settings = CinemaPreferences(enabled = true, quality = CinemaQuality.MAXIMUM,
+            fallback = CinemaFallback.MANUAL, allowRemux = true, limitToFullHd = true)
+        assertEquals(settings, CinemaAutoRecommendation.effective(settings, tv, sample(10.0)))
+        val automatic = settings.copy(selectionMode = CinemaSelectionMode.AUTOMATIC)
+        assertEquals(CinemaFallback.MANUAL, CinemaAutoRecommendation.effective(automatic, tv, sample(60.0)).fallback)
     }
 
     @Test fun unknownDisplayDoesNotPermitAutomatic4k() {

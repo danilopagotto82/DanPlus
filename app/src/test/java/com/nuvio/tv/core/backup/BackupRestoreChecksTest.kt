@@ -156,7 +156,7 @@ class BackupRestoreChecksTest {
         val cinema = spec(BackupStoreKind.PROFILE_STORE, "cinema_inteligente")
         val enabled = booleanPreferencesKey("enabled")
         val remux = booleanPreferencesKey("allow_remux")
-        val values = mapOf("enabled" to BackupValue.Flag(true), "quality" to BackupValue.Text("BALANCED"))
+        val values = mapOf("enabled" to BackupValue.Flag(true), "quality" to BackupValue.Text("BALANCED"), "selection_mode" to BackupValue.Text("AUTOMATIC"))
         val entry = cinemaEntry(values)
         val online = requireNotNull(OnlineBackupDocument.select(BackupPart.SETTINGS,
             entry.copy(values = values + ("allow_remux" to BackupValue.Flag(true))), false))
@@ -165,9 +165,11 @@ class BackupRestoreChecksTest {
         val prefs = mutablePreferencesOf(enabled to false, remux to false)
         prefs.replacePart(cinema, BackupPart.SETTINGS, online.values)
         assertEquals(true, prefs[enabled])
+        assertEquals("AUTOMATIC", prefs[stringPreferencesKey("selection_mode")])
         assertEquals(false, prefs[remux])
         prefs.replacePart(cinema, BackupPart.SETTINGS, mapOf("quality" to BackupValue.Text("ECONOMY")))
         assertEquals(true, prefs[enabled])
+        assertEquals("AUTOMATIC", prefs[stringPreferencesKey("selection_mode")])
     }
 
     private fun cinemaEntry(values: Map<String, BackupValue>) =

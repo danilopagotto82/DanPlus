@@ -3,6 +3,9 @@ package com.nuvio.tv.ui.screens.player
 import android.widget.Toast
 import com.nuvio.tv.R
 import com.nuvio.tv.core.player.AutoPlaySelection
+import com.nuvio.tv.core.player.CinemaAutoRecommendation
+import com.nuvio.tv.core.player.CinemaNetworkProbe
+import com.nuvio.tv.core.player.CinemaSelectionMode
 import com.nuvio.tv.core.player.CinemaCandidate
 import com.nuvio.tv.core.player.CinemaContinuation
 import com.nuvio.tv.core.player.CinemaDevice
@@ -30,6 +33,8 @@ internal suspend fun PlayerRuntimeController.cinemaContinuation(
     val intent = cinemaIntent ?: return null
     val preferences = cinemaSettingsStore.preferences(profileId).first().takeIf { it.enabled } ?: return null
     val device = withContext(Dispatchers.Default) { CinemaDevice.capture(context) }
+    val sample = if (preferences.selectionMode == CinemaSelectionMode.AUTOMATIC) CinemaNetworkProbe.cached(context) else null
+    val effective = CinemaAutoRecommendation.effective(preferences, device, sample)
     return CinemaContinuation(
         target,
         AutoPlaySelection.Inputs(
@@ -38,7 +43,7 @@ internal suspend fun PlayerRuntimeController.cinemaContinuation(
             preferredBingeGroup
         ),
         debridSettingsDataStore.settings.first().streamPreferences,
-        preferences, device, intent.language
+        effective, device, intent.language, CinemaAutoRecommendation.reliableSpeed(sample)
     )
 }
 

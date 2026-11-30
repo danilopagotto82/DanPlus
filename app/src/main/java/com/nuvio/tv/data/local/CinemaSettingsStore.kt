@@ -8,6 +8,7 @@ import com.nuvio.tv.core.player.CinemaFallback
 import com.nuvio.tv.core.player.CinemaLanguage
 import com.nuvio.tv.core.player.CinemaPreferences
 import com.nuvio.tv.core.player.CinemaQuality
+import com.nuvio.tv.core.player.CinemaSelectionMode
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flatMapLatest
@@ -44,6 +45,7 @@ class CinemaSettingsStore @Inject constructor(private val factory: ProfileDataSt
             it[fallback] = settings.fallback.name
             it[limitToFullHd] = settings.limitToFullHd
             it[allowRemux] = settings.allowRemux
+            it[selectionMode] = settings.selectionMode.name
             val selectedLanguage = settings.language
             if (selectedLanguage == null) it.remove(language) else it[language] = selectedLanguage.name
         }
@@ -60,6 +62,7 @@ class CinemaSettingsStore @Inject constructor(private val factory: ProfileDataSt
         val fallback = stringPreferencesKey("fallback")
         val limitToFullHd = booleanPreferencesKey("limit_to_full_hd")
         val allowRemux = booleanPreferencesKey("allow_remux")
+        val selectionMode = stringPreferencesKey("selection_mode")
         fun seriesLanguageKey(id: String) = stringPreferencesKey("series_language|$id")
 
         fun read(prefs: Preferences) = CinemaPreferences(
@@ -68,7 +71,8 @@ class CinemaSettingsStore @Inject constructor(private val factory: ProfileDataSt
             language = CinemaLanguage.entries.find { it.name == prefs[language] },
             fallback = CinemaFallback.entries.find { it.name == prefs[fallback] } ?: CinemaFallback.MANUAL,
             limitToFullHd = prefs[limitToFullHd] == true,
-            allowRemux = prefs[allowRemux] == true
+            allowRemux = prefs[allowRemux] == true,
+            selectionMode = CinemaSelectionMode.entries.find { it.name == prefs[selectionMode] } ?: CinemaSelectionMode.ADVANCED
         )
     }
 }

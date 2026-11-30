@@ -1,5 +1,6 @@
 package com.nuvio.tv.core.player
 
+internal enum class CinemaSelectionMode { ADVANCED, AUTOMATIC }
 internal enum class CinemaQuality { MAXIMUM, BALANCED, ECONOMY }
 internal enum class CinemaLanguage { DUBBED, SUBTITLED }
 internal enum class CinemaFallback { MANUAL, ASK, AUTOMATIC }
@@ -31,5 +32,6 @@ internal data class CinemaPreferences(
     val language: CinemaLanguage? = null,
     val fallback: CinemaFallback = CinemaFallback.MANUAL,
     val limitToFullHd: Boolean = false,
-    val allowRemux: Boolean = false
+    val allowRemux: Boolean = false,
+    val selectionMode: CinemaSelectionMode = CinemaSelectionMode.ADVANCED
 )

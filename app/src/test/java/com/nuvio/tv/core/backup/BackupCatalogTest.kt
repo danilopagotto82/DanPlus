@@ -36,6 +36,7 @@ class BackupCatalogTest {
         val cinema = spec(BackupStoreKind.PROFILE_STORE, "cinema_inteligente")
         val portable = mapOf(
             "enabled" to BackupValue.Flag(true),
+            "selection_mode" to BackupValue.Text("AUTOMATIC"),
             "quality" to BackupValue.Text("MAXIMUM"),
             "language" to BackupValue.Text("DUBBED"),
             "fallback" to BackupValue.Text("ASK")

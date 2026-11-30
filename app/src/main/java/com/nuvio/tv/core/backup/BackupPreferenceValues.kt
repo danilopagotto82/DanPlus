@@ -16,7 +16,7 @@ internal fun Preferences.toBackupValues(): Map<String, BackupValue> =
 internal fun MutablePreferences.replacePart(spec: BackupStoreSpec, part: BackupPart, values: Map<String, BackupValue>) {
     asMap().keys.filter {
         // Older backups did not carry the Cinema opt-in. Preserve it if absent.
-        val legacyCinemaOptIn = spec.name == com.nuvio.tv.data.local.CINEMA_SETTINGS_STORE && it.name == "enabled"
+        val legacyCinemaOptIn = spec.name == com.nuvio.tv.data.local.CINEMA_SETTINGS_STORE && it.name in setOf("enabled", "selection_mode")
         BackupCatalog.partFor(spec, it.name) == part && it.name !in values && !legacyCinemaOptIn
     }.forEach { remove(it) }
     values.forEach { (key, value) ->

@@ -87,12 +87,12 @@ class CinemaSelectionTest {
     }
 
     @Test
-    fun `continuity may prefer the eligible group but never override source scope`() {
+    fun `cinema continuity considers all enabled sources regardless of legacy autoplay allowlist`() {
         val cachedGroup = stream("Áudio: PT-BR", filename = "Series.S01E03.720p.mkv", group = "previous-release")
         val fallback = stream("Áudio: PT-BR", filename = "Series.S01E03.1080p.mkv", addon = "Fixture B")
         assertEquals(cachedGroup, select(listOf(fallback, cachedGroup), target = episode).first().stream)
         assertEquals(
-            listOf(fallback),
+            listOf(cachedGroup, fallback),
             select(listOf(fallback, cachedGroup), target = episode, scope = inputs.copy(selectedAddons = setOf("Fixture B"))).map { it.stream }
         )
     }
@@ -201,6 +201,36 @@ class CinemaSelectionTest {
         assertFalse(intent.owns(1, 1, 11))
         assertNull(CinemaPlaybackIntent.decode(null))
         assertNull(CinemaPlaybackIntent.decode("9:unknown"))
+    }
+
+    @Test
+    fun multilineReleaseMetadataAcrossAddons() {
+        val oldLanguagePreference = DebridStreamPreferences(
+            requiredLanguages = listOf(com.nuvio.tv.domain.model.DebridStreamLanguage.EN)
+        )
+        val ptAudio = stream("Audio: PT-BR")
+        assertEquals(ptAudio, select(listOf(ptAudio), preferences = oldLanguagePreference).single().stream)
+        val flag = "\uD83C\uDDE7\uD83C\uDDF7"
+        assertNull(CinemaSelection.languageCandidate(stream(flag), "ja", dubbed))
+        assertEquals("pt-BR", CinemaSelection.languageCandidate(stream("\uD83C\uDFA7 Audio: $flag / JA"), "ja", dubbed)?.audioLanguage)
+        assertNull(CinemaSelection.languageCandidate(stream("Legendas: $flag"), "ja", dubbed))
+        val actual = stream("1080p WEB-DL\nDublado PT-BR\n2 GB", addon = "Fixture B")
+        val misleading = stream("Legendas PT-BR", addon = "Dublado PT-BR")
+        assertEquals(listOf(actual), select(listOf(misleading, actual), scope = inputs.copy(
+            selectedAddons = setOf("Dublado PT-BR")
+        )).map { it.stream })
+    }
+
+    @Test
+    fun light4kBeatsHeavy4kAndFullHdWhenWithinMeasuredBudget() {
+        val light = stream("Audio: PT-BR", "Movie.2160p.mkv").copy(durationMs = 7_200_000L,
+            behaviorHints = StreamBehaviorHints(null, null, null, null, videoSize = 4_000_000_000L, filename = "Movie.2160p.mkv"))
+        val heavy = light.copy(behaviorHints = light.behaviorHints?.copy(videoSize = 80_000_000_000L))
+        val hd = stream("Audio: PT-BR", "Movie.1080p.mkv").copy(durationMs = 7_200_000L,
+            behaviorHints = StreamBehaviorHints(null, null, null, null, videoSize = 2_000_000_000L, filename = "Movie.1080p.mkv"))
+        val ranked = CinemaSelection.candidates(listOf(heavy, hd, light), inputs, DebridStreamPreferences(),
+            settings, device.copy(maxHeight = 2160), movie, dubbed, measuredMbps = 25.0)
+        assertEquals(listOf(light, hd), ranked.map { it.stream })
     }
 
     private fun continuation(fallback: CinemaFallback = CinemaFallback.MANUAL) =

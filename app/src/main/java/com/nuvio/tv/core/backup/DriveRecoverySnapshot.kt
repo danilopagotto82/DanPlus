@@ -47,6 +47,7 @@ internal object DriveRecoverySnapshots {
         BackupHistory.WATCHED to setOf("watched_items")
     )
     private val cinemaValues = mapOf(
+        "selection_mode" to listOf("AUTOMATIC", "ADVANCED"),
         "quality" to CinemaQuality.entries.map { it.name },
         "language" to CinemaLanguage.entries.map { it.name },
         "fallback" to CinemaFallback.entries.map { it.name }
