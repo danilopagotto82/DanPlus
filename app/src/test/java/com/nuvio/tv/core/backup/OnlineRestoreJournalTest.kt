@@ -87,6 +87,25 @@ class OnlineRestoreJournalTest {
         assertEquals(changes.map(RestoreChange::before), storage.values())
     }
 
+    @Test fun journalAllowsTwoNearLimitFileSnapshotsWithoutRemovingTheBound() {
+        val length = (PortableBackupEnvelope.MAX_ONLINE_BYTES - 8192)
+        val old = BackupEntry(BackupStoreKind.FILE, "scout_taste", 2, text = "A".repeat(length))
+        val new = old.copy(text = "B".repeat(length))
+        val record = RestoreRecord.Pending(binding, listOf(RestoreChange(old, new)))
+        val encoded = RestoreRecordCodec.encode(record)
+        val bytes = encoded.toByteArray(Charsets.UTF_8).size.toLong()
+        org.junit.Assert.assertTrue(RestoreJournalCapacity.sealedBytes(bytes) > 32L * 1024 * 1024)
+        RestoreJournalCapacity.requireFits(bytes)
+        org.junit.Assert.assertTrue(RestoreRecordCodec.decode(encoded) == record)
+        assertThrows(OnlineBackupTooLarge::class.java) {
+            RestoreJournalCapacity.requireFits(RestoreJournalCapacity.MAX_SEALED_BYTES)
+        }
+        assertThrows(OnlineBackupTooLarge::class.java) {
+            RestoreJournalCapacity.requireWorkingMemory(bytes, 64L * 1024 * 1024)
+        }
+        RestoreJournalCapacity.requireWorkingMemory(bytes, 256L * 1024 * 1024)
+    }
+
     private fun withFixture(test: (Storage) -> Unit) {
         val dir = Files.createTempDirectory("online-restore-")
         try {

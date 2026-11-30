@@ -77,7 +77,7 @@ internal class AndroidOnlineRestoreLocal @Inject constructor(
                 OnlineRestoreWindow.quarantine()
                 throw OnlineBackupRollbackFailed()
             }
-            if (error is OnlineBackupDenied || error is OnlineBackupExistingSession) throw error
+            if (error is OnlineBackupDenied || error is OnlineBackupExistingSession || error is OnlineBackupTooLarge) throw error
             throw OnlineBackupRestoreFailed()
         }
     }
@@ -90,6 +90,13 @@ internal class AndroidOnlineRestoreLocal @Inject constructor(
 
     private fun persist(record: RestoreRecord) {
         val encoded = RestoreRecordCodec.encode(record)
+        RestoreJournalCapacity.requireFits(encoded.length.toLong())
+        val plainBytes = encoded.toByteArray(Charsets.UTF_8).size.toLong()
+        RestoreJournalCapacity.requireFits(plainBytes)
+        val runtime = Runtime.getRuntime()
+        RestoreJournalCapacity.requireWorkingMemory(
+            plainBytes, runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
+        )
         check(RestoreRecordCodec.decode(encoded) == record)
         val sealed = cipher.seal(file.name, encoded).toByteArray(Charsets.UTF_8)
         check(sealed.size.toLong() <= MAX_JOURNAL_BYTES)
@@ -120,7 +127,7 @@ internal class AndroidOnlineRestoreLocal @Inject constructor(
             BackupStoreKind.PROTECTED -> return entry.copy(text = prefs(entry).getString(protectedKey(entry), null))
             BackupStoreKind.FILE -> return entry.copy(text = targetFile(entry).let { target ->
                 if (target.exists()) {
-                    check(target.isFile && target.length() <= MAX_JOURNAL_BYTES)
+                    check(target.isFile && target.length() <= RestoreJournalCapacity.LEGACY_FILE_BYTES)
                     encodeBytes(target.readBytes())
                 } else null
             })
@@ -237,7 +244,7 @@ internal class AndroidOnlineRestoreLocal @Inject constructor(
         raw.filterKeys { it in keys }.mapValues { checkNotNull(BackupValue.of(it.value)) }
 
     companion object {
-        private const val MAX_JOURNAL_BYTES = 32L * 1024 * 1024
+        private const val MAX_JOURNAL_BYTES = RestoreJournalCapacity.MAX_SEALED_BYTES
         fun journalFile(context: Context) = File(context.noBackupFilesDir, "online-restore-v1")
     }
 }

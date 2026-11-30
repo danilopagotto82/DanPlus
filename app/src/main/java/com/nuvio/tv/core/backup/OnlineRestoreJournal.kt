@@ -53,6 +53,30 @@ internal class OnlineRestoreJournal(
     }
 }
 
+/** A pending undo stores two snapshots, with possible nested base64 for file entries.
+ * Keep the original authenticated format and allow its bounded expansion.
+ */
+internal object RestoreJournalCapacity {
+    const val MAX_SEALED_BYTES = 3L * PortableBackupEnvelope.MAX_ONLINE_BYTES
+    const val LEGACY_FILE_BYTES = 32L * 1024 * 1024
+
+    // 12-byte IV (16 base64 characters), separator, and 16-byte GCM tag.
+    fun sealedBytes(plainBytes: Long): Long {
+        if (plainBytes < 0 || plainBytes > MAX_SEALED_BYTES) throw OnlineBackupTooLarge()
+        return 17L + 4L * ((plainBytes + 18L) / 3L)
+    }
+
+    fun requireFits(plainBytes: Long) {
+        if (sealedBytes(plainBytes) > MAX_SEALED_BYTES) throw OnlineBackupTooLarge()
+    }
+
+    // Conservative pre-write guard; not a promise that the runtime will have this memory.
+    fun requireWorkingMemory(plainBytes: Long, availableBytes: Long) {
+        if (plainBytes >= 8L * 1024 * 1024 &&
+            availableBytes < plainBytes * 6 + 16L * 1024 * 1024) throw OnlineBackupTooLarge()
+    }
+}
+
 internal object RestoreRecordCodec {
     fun encode(record: RestoreRecord): String = buildJsonObject {
         put("version", 1)
