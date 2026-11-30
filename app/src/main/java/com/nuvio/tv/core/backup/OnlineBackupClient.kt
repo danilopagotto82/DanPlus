@@ -32,6 +32,18 @@ internal class OnlineBackupSession(val owner: String, val token: String)
 internal data class OnlineBackupRevision(val revision: String, val savedAtMs: Long)
 internal data class OnlineBackupMetadata(val current: OnlineBackupRevision, val previous: OnlineBackupRevision?)
 internal data class OnlineBackupReceipt(val metadata: OnlineBackupMetadata, val emptyCredentials: Boolean)
+internal class OnlineRestorePreview(
+    val revision: OnlineBackupRevision,
+    val owner: String,
+    val document: BackupDocument,
+    val availableProfiles: Set<String>
+) {
+    val profileNames = OnlineBackupDocument.profileNames(document)
+    val keys = document.entries[BackupPart.SECRETS].orEmpty().flatMap(PortableKey::available).toSet()
+    val hasExtras = document.entries[BackupPart.SECRETS].orEmpty().any {
+        it.store == "addon_preferences" || it.store == "layout_settings"
+    }
+}
 
 @Singleton
 class OnlineBackupClient @Inject constructor(
@@ -92,12 +104,12 @@ class OnlineBackupClient @Inject constructor(
         }
     }
 
-    internal suspend fun restore(
+    internal suspend fun preview(
         session: OnlineBackupSession,
         selected: OnlineBackupRevision,
         previous: Boolean,
         pin: String
-    ): Boolean = operation.withLock {
+    ): OnlineRestorePreview = operation.withLock {
         withContext(Dispatchers.IO) {
             val saved = request(session, if (previous) "previous" else "current") ?: throw OnlineBackupMissing()
             if (readRevision(saved) != selected) throw OnlineBackupChanged()
@@ -105,11 +117,24 @@ class OnlineBackupClient @Inject constructor(
             if (digest(envelope) != saved.getString("sha256")) throw OnlineBackupDamaged()
             val plain = PortableBackupEnvelope.openOnline(envelope, pin)
             val document = OnlineBackupDocument.decode(plain, session.owner)
-            providerSync.withBackupRestore {
-                settingsSync.withBackupRestore {
-                    manager.restoreOnline(document, verify = {
+            BackupRestoreChecks.validateOnline(document.entries)
+            OnlineRestorePreview(selected, session.owner, document, manager.onlineRestoreProfileIds(session.owner))
+        }
+    }
+
+    internal suspend fun restore(
+        session: OnlineBackupSession,
+        preview: OnlineRestorePreview,
+        selection: OnlineRestoreSelection
+    ): Boolean = operation.withLock {
+        withContext(Dispatchers.IO) {
+            requireCurrent(session)
+            if (preview.owner != session.owner) throw OnlineBackupDenied()
+            settingsSync.withBackupRestore {
+                providerSync.withBackupRestore {
+                    manager.restoreOnline(session.owner, preview.document, selection, verify = {
                         val latest = metadata(session)
-                        if (selected != latest?.current && selected != latest?.previous) throw OnlineBackupChanged()
+                        if (preview.revision != latest?.current && preview.revision != latest?.previous) throw OnlineBackupChanged()
                     }, current = { requireCurrent(session) })
                 }
             }

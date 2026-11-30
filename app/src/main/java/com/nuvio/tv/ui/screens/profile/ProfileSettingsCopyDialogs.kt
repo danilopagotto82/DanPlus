@@ -30,9 +30,93 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.nuvio.tv.R
+import com.nuvio.tv.core.backup.PortableKey
 import com.nuvio.tv.domain.model.UserProfile
 import com.nuvio.tv.ui.components.NuvioDialog
+import com.nuvio.tv.ui.screens.settings.SettingsToggleRow
 import com.nuvio.tv.ui.theme.NuvioTheme
+
+@Composable
+internal fun PortableKey.label(): String = when (this) {
+    PortableKey.TORBOX -> "TorBox"
+    PortableKey.PREMIUMIZE -> "Premiumize"
+    PortableKey.ALLDEBRID -> "AllDebrid"
+    PortableKey.REAL_DEBRID -> stringResource(R.string.profile_keys_real_debrid)
+    PortableKey.MDBLIST -> "MDBList API"
+    PortableKey.ANISKIP -> "AniSkip"
+    PortableKey.SEEKR -> "Seekr"
+    PortableKey.TMDB -> "TMDB"
+    PortableKey.WETRAKR_CLIENT -> stringResource(R.string.profile_keys_wetrakr)
+    PortableKey.GEMINI -> stringResource(R.string.profile_keys_ask_service, "Gemini")
+    PortableKey.GROQ -> stringResource(R.string.profile_keys_ask_service, "Groq")
+    PortableKey.CHATGPT -> stringResource(R.string.profile_keys_ask_service, "ChatGPT")
+    PortableKey.CLAUDE -> stringResource(R.string.profile_keys_ask_service, "Claude")
+}
+
+@Composable
+internal fun ShareProfileKeysDialog(
+    source: UserProfile,
+    profiles: List<UserProfile>,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onShare: (List<UserProfile>, Set<PortableKey>, Boolean) -> Unit
+) {
+    val destinations = profiles.filter { it.id != source.id && it.serverProfileId != null }
+    var targets by remember(source) { mutableStateOf(emptySet<UserProfile>()) }
+    var keys by remember(source) { mutableStateOf(emptySet<PortableKey>()) }
+    var confirmingReplacement by remember(source) { mutableStateOf(false) }
+    val cancel = remember { FocusRequester() }
+    LaunchedEffect(confirmingReplacement) {
+        repeat(2) { withFrameNanos { } }
+        runCatching { cancel.requestFocus() }
+    }
+    if (confirmingReplacement) {
+        NuvioDialog(
+            onDismiss = { confirmingReplacement = false },
+            title = stringResource(R.string.profile_keys_replace),
+            subtitle = stringResource(R.string.profile_keys_replace_confirm),
+            solidWithoutBlur = true
+        ) {
+            SourceProfileButton(stringResource(R.string.profile_cancel), false,
+                modifier = Modifier.focusRequester(cancel), onClick = { confirmingReplacement = false })
+            SourceProfileButton(stringResource(R.string.profile_keys_replace), true, enabled = !busy) {
+                confirmingReplacement = false
+                onShare(targets.toList(), keys, true)
+            }
+        }
+        return
+    }
+    NuvioDialog(
+        onDismiss = { if (!busy) onDismiss() },
+        title = stringResource(R.string.profile_keys_title, source.name),
+        subtitle = stringResource(R.string.profile_keys_global),
+        width = 560.dp,
+        solidWithoutBlur = true
+    ) {
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
+            items(destinations, key = { "target-${it.id}" }) { target ->
+                SettingsToggleRow(title = target.copySourceLabel(), subtitle = null, checked = target in targets, onToggle = {
+                    if (!busy) targets = if (target in targets) targets - target else targets + target
+                })
+            }
+            items(PortableKey.entries.filterNot(PortableKey::global), key = { it.name }) { key ->
+                SettingsToggleRow(title = key.label(), subtitle = null, checked = key in keys, onToggle = {
+                    if (!busy) keys = if (key in keys) keys - key else keys + key
+                })
+            }
+        }
+        val ready = !busy && targets.isNotEmpty() && keys.isNotEmpty() && destinations.containsAll(targets)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SourceProfileButton(stringResource(R.string.profile_cancel), false,
+                modifier = Modifier.weight(1f).focusRequester(cancel), enabled = !busy, onClick = onDismiss)
+            SourceProfileButton(stringResource(if (busy) R.string.profile_copy_settings_copying else R.string.profile_keys_missing), true,
+                modifier = Modifier.weight(1.4f), enabled = ready) { onShare(targets.toList(), keys, false) }
+        }
+        SourceProfileButton(stringResource(R.string.profile_keys_replace_option), false, enabled = ready) {
+            confirmingReplacement = true
+        }
+    }
+}
 
 @Composable
 internal fun ProfileSettingsSourceDialog(

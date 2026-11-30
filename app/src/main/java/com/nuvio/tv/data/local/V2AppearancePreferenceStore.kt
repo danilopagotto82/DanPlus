@@ -6,7 +6,8 @@ import android.content.Context
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.MutablePreferences
 import com.nuvio.tv.domain.model.GlassPreset
-import androidx.datastore.preferences.core.edit
+import com.nuvio.tv.core.backup.editWithRestore as edit
+import com.nuvio.tv.core.backup.restoreAwareCorruptionFallback
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -27,7 +28,7 @@ import kotlinx.coroutines.flow.map
 // Device-level appearance also acts as the pre-profile snapshot. No hardware values go here.
 private val Context.v2AppearanceDataStore by preferencesDataStore(
     name = "appearance_v2",
-    corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler { androidx.datastore.preferences.core.emptyPreferences() }
+    corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler(::restoreAwareCorruptionFallback)
 )
 
 object V2AppearancePreferenceStore {

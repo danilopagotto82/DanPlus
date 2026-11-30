@@ -1,5 +1,11 @@
 package com.nuvio.tv.ui.screens.backup
 
+import com.nuvio.tv.core.backup.OnlineBackupSectionsUnsupported
+import com.nuvio.tv.core.backup.OnlineBackupEmptySelection
+import com.nuvio.tv.core.backup.OnlineRestorePreview
+import com.nuvio.tv.core.backup.OnlineRestoreSelection
+import com.nuvio.tv.core.backup.PortableKey
+
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
@@ -59,6 +65,12 @@ internal sealed interface BackupDialog {
     data class Message(val text: String) : BackupDialog
     data class OnlineSave(val current: OnlineBackupRevision?, val credentials: Boolean = false) : BackupDialog
     data class OnlineRestore(val metadata: OnlineBackupMetadata) : BackupDialog
+    data class OnlinePreview(
+        val profiles: Map<String, String>,
+        val availableProfiles: Set<String>,
+        val keys: Set<PortableKey>,
+        val hasExtras: Boolean
+    ) : BackupDialog
 }
 
 internal sealed interface BackupPinStep {
@@ -96,6 +108,7 @@ class BackupViewModel @Inject constructor(
     private val _onlineDate = MutableStateFlow(OnlineBackupDate())
     internal val onlineDate = _onlineDate.asStateFlow()
     private var onlineSession: OnlineBackupSession? = null
+    private var onlinePreview: OnlineRestorePreview? = null
     private var dateRequest = 0L
 
     internal data class OnlineBackupDate(val lastMs: Long? = null, @androidx.annotation.StringRes val message: Int? = null)
@@ -150,6 +163,14 @@ class BackupViewModel @Inject constructor(
         _state.update { it.copy(dialog = null, pin = BackupPinStep.OnlineRestore(selected, previous), pinError = null) }
     }
 
+    internal fun applyOnlinePreview(selection: OnlineRestoreSelection) = onlineAction {
+        val session = onlineSession ?: throw OnlineBackupDenied()
+        val preview = onlinePreview ?: throw OnlineBackupMissing()
+        online.restore(session, preview, selection)
+        dismissPin()
+        showMessage(context.getString(R.string.backup_online_reopen))
+    }
+
     private fun onlineAction(action: suspend () -> Unit) {
         if (_state.value.busy || !onlineEnabled) return
         _state.update { it.copy(busy = true, pinError = null) }
@@ -178,6 +199,8 @@ class BackupViewModel @Inject constructor(
         is OnlineBackupCredentialUnavailable -> R.string.backup_online_credential_error
         is OnlineBackupExistingSession -> R.string.backup_online_existing_session
         is OnlineBackupRollbackFailed -> R.string.backup_online_rollback_error
+        is OnlineBackupSectionsUnsupported -> R.string.backup_online_sections_unsupported
+        is OnlineBackupEmptySelection -> R.string.backup_online_empty_selection
         is OnlineBackupRestoreFailed -> R.string.backup_online_restore_error
         is OnlineBackupTooLarge -> R.string.backup_online_size
         else -> R.string.backup_online_error
@@ -255,9 +278,11 @@ class BackupViewModel @Inject constructor(
             }
             is BackupPinStep.OnlineRestore -> onlineAction {
                 val session = onlineSession ?: throw OnlineBackupDenied()
-                online.restore(session, step.selected, step.previous, pin)
-                dismissPin()
-                showMessage(context.getString(R.string.backup_online_reopen))
+                val preview = online.preview(session, step.selected, step.previous, pin)
+                onlinePreview = preview
+                _state.update { it.copy(pin = null, pinError = null, dialog = BackupDialog.OnlinePreview(
+                    preview.profileNames, preview.availableProfiles, preview.keys, preview.hasExtras
+                )) }
             }
             BackupPinStep.Create -> _state.update { it.copy(pin = BackupPinStep.Confirm(pin), pinError = null) }
             is BackupPinStep.Confirm -> if (step.first == pin) {
@@ -486,6 +511,7 @@ class BackupViewModel @Inject constructor(
     fun dismissDialog() {
         if (_state.value.dialog is BackupDialog.Phone) stopServer()
         onlineSession = null
+        onlinePreview = null
         manager.clearReceived()
         _state.update { it.copy(dialog = null) }
         refresh()
@@ -493,6 +519,7 @@ class BackupViewModel @Inject constructor(
 
     fun dismissPin() {
         onlineSession = null
+        onlinePreview = null
         _state.update { it.copy(pin = null, pinError = null) }
     }
 

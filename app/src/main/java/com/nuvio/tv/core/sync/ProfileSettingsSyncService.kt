@@ -219,9 +219,36 @@ class ProfileSettingsSyncService @Inject constructor(
     private val cwEnrichmentCache: ContinueWatchingEnrichmentCache,
     private val syncStateStore: ProfileSettingsSyncStateStore
 ) {
+    @Inject internal lateinit var backupStores: dagger.Lazy<com.nuvio.tv.core.backup.BackupStores>
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
     @Volatile private var restoringBackup = false
+
+    internal val keyShareAccount get() = authManager.authState
+
+    internal suspend fun shareProfileKeys(
+        owner: String,
+        source: com.nuvio.tv.domain.model.UserProfile,
+        destinations: List<com.nuvio.tv.domain.model.UserProfile>,
+        keys: Set<com.nuvio.tv.core.backup.PortableKey>,
+        replace: Boolean
+    ): com.nuvio.tv.core.backup.KeyShareResult = withContext(Dispatchers.IO) {
+        val current = {
+            if (authManager.currentUserId != owner || !authManager.hasLiveSession()) {
+                throw com.nuvio.tv.core.backup.OnlineBackupDenied()
+            }
+        }
+        current()
+        if (authManager.getEffectiveUserId(fallbackToOwnIdOnFailure = false) != owner) {
+            throw com.nuvio.tv.core.backup.OnlineBackupDenied()
+        }
+        current()
+        withContext(kotlinx.coroutines.NonCancellable) {
+            providerCredentialSyncService.withLocalKeyShare(owner) { trackCommit ->
+                backupStores.get().shareKeys(owner.lowercase(), source, destinations, keys, replace, trackCommit, current)
+            }
+        }
+    }
 
     internal suspend fun <T> withBackupRestore(action: suspend () -> T): T = syncMutex.withLock {
         restoringBackup = true
@@ -706,6 +733,7 @@ class ProfileSettingsSyncService @Inject constructor(
                         .onEach { (profileId, _) ->
                             if (
                                 !applyingRemoteBlob && !restoringBackup &&
+                                !com.nuvio.tv.core.backup.OnlineRestoreWindow.quarantined &&
                                 skipNextPushSignature == null &&
                                 profileDataStoreFactory.corruptedFileNames.isEmpty()
                             ) {
@@ -715,7 +743,9 @@ class ProfileSettingsSyncService @Inject constructor(
                 }
                 .debounce(SETTINGS_PUSH_DEBOUNCE_MS)
                 .collect { (profileId, signature) ->
-                    if (applyingRemoteBlob || restoringBackup) return@collect
+                    if (applyingRemoteBlob || restoringBackup ||
+                        com.nuvio.tv.core.backup.OnlineRestoreWindow.quarantined
+                    ) return@collect
                     if (profileDataStoreFactory.corruptedFileNames.isNotEmpty()) {
                         if (!authManager.isAuthenticated) return@collect
                         Log.w(TAG, "DataStore corruption detected (${profileDataStoreFactory.corruptedFileNames}) — pulling from remote instead of pushing")

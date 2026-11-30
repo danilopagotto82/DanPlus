@@ -2,7 +2,6 @@ package com.nuvio.tv.core.sync
 
 import android.os.SystemClock
 import android.util.Log
-import com.nuvio.tv.BuildConfig
 import com.nuvio.tv.core.auth.AuthManager
 import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.data.local.AnimeSkipSettingsDataStore
@@ -65,6 +64,36 @@ class ProviderCredentialSyncService @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
     internal suspend fun <T> withBackupRestore(action: suspend () -> T): T = syncMutex.withLock { action() }
+
+    // Preserve pending changes to unrelated providers while consuming the emissions from a local copy.
+    internal suspend fun <T> withLocalKeyShare(
+        owner: String,
+        action: suspend (trackCommit: suspend (Int, suspend () -> Unit) -> Unit) -> T
+    ): T =
+        syncMutex.withLock {
+            action { slot, commit ->
+                val original = currentSnapshot(slot)
+                commit()
+                if (authManager.currentUserId == owner && authManager.hasLiveSession()) {
+                    val current = runCatching { currentSnapshot(slot) }.getOrNull()
+                        ?: return@action
+                    val changes = current.values.filter { it !in original.values }.associateBy { it.provider }
+                    if (changes.isNotEmpty()) {
+                        val credentialScope = ProviderCredentialScope(owner, slot)
+                        synchronized(stateLock) {
+                            val observed = observedSnapshots[credentialScope] ?: original
+                            val baseline = baselineSnapshots[credentialScope] ?: original
+                            observedSnapshots[credentialScope] = observed.copy(values = observed.values.map {
+                                changes[it.provider] ?: it
+                            })
+                            baselineSnapshots[credentialScope] = baseline.copy(values = baseline.values.map {
+                                changes[it.provider] ?: it
+                            })
+                        }
+                    }
+                }
+            }
+        }
     private val stateLock = Any()
     private val observedSnapshots = mutableMapOf<ProviderCredentialScope, ProviderCredentialSnapshot>()
     private val baselineSnapshots = mutableMapOf<ProviderCredentialScope, ProviderCredentialSnapshot>()
@@ -112,6 +141,7 @@ class ProviderCredentialSyncService @Inject constructor(
         val target = currentTarget(profileId) ?: return@withContext Result.success(false)
         syncMutex.withLock {
             try {
+                if (com.nuvio.tv.core.backup.OnlineRestoreWindow.quarantined) return@withLock Result.success(false)
                 requireCurrentTarget(target)
                 val credentialScope = target.scope
                 val localSnapshot = currentSnapshot(profileId)
@@ -285,10 +315,10 @@ class ProviderCredentialSyncService @Inject constructor(
 
     private suspend fun handleLocalSnapshot(target: ProviderCredentialTarget, snapshot: ProviderCredentialSnapshot) {
         syncMutex.withLock {
+            if (com.nuvio.tv.core.backup.OnlineRestoreWindow.quarantined) return
             if (currentTarget(snapshot.profileId) != target) return
             // A debounced emission can predate a manual restore or its rollback.
-            if (BuildConfig.DANPLUS_ONLINE_BACKUP &&
-                (currentSnapshot(snapshot.profileId) != snapshot || currentTarget(snapshot.profileId) != target)
+            if (currentSnapshot(snapshot.profileId) != snapshot || currentTarget(snapshot.profileId) != target
             ) return
             val credentialScope = target.scope
             val previous = synchronized(stateLock) {

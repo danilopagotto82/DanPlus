@@ -30,6 +30,10 @@ class AccountLocalDataResetService @Inject constructor(
     private val snapshotStorage: ContinueWatchingSnapshotStorage = ContinueWatchingSnapshotStorage(context)
 ) {
     suspend fun clearAfterSignOut() = snapshotStorage.lifecycleMutex.withLock {
+        com.nuvio.tv.core.backup.OnlineRestoreWindow.edit { clearLocalData() }
+    }
+
+    private suspend fun clearLocalData() {
         withContext(Dispatchers.IO + NonCancellable) {
             runCatching { androidTvChannelManager.clearAll() }
                 .onFailure { Log.w(ACCOUNT_RESET_TAG, "Failed to clear Android TV channel data", it) }

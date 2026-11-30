@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -71,6 +72,10 @@ class AskKeyVault @Inject constructor(
     }
 
     fun current(profileId: Int = profileManager.get().activeProfileId.value): AskKeys = read(profileId)
+
+    internal fun refreshAfterLocalCopy() {
+        changes.update { it + 1 }
+    }
 
     fun save(config: AskConfig) {
         val id = profileManager.get().activeProfileId.value

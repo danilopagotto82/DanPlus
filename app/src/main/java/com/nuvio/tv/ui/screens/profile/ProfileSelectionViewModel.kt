@@ -1,6 +1,8 @@
 package com.nuvio.tv.ui.screens.profile
 
 import com.nuvio.tv.core.logging.forLog
+import com.nuvio.tv.core.backup.KeyShareResult
+import com.nuvio.tv.core.backup.PortableKey
 import com.nuvio.tv.core.util.StartupLatencyTrace
 
 import android.util.Log
@@ -100,6 +102,9 @@ class ProfileSelectionViewModel @Inject constructor(
 
     private val _isCopyingSettings = MutableStateFlow(false)
     val isCopyingSettings: StateFlow<Boolean> = _isCopyingSettings.asStateFlow()
+    internal val keyShareAccount = profileSettingsSyncService.keyShareAccount
+    private val _isSharingKeys = MutableStateFlow(false)
+    internal val isSharingKeys: StateFlow<Boolean> = _isSharingKeys.asStateFlow()
 
     val profilePinEnabled: StateFlow<Map<Int, Boolean>> = profileLockStateDataStore.pinEnabled
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
@@ -251,6 +256,30 @@ class ProfileSelectionViewModel @Inject constructor(
                 )
             } finally {
                 _isCopyingSettings.value = false
+            }
+            onComplete(result)
+        }
+    }
+
+    internal fun shareProfileKeys(
+        owner: String,
+        source: UserProfile,
+        destinations: List<UserProfile>,
+        keys: Set<PortableKey>,
+        replace: Boolean,
+        onComplete: (KeyShareResult?) -> Unit
+    ) {
+        if (_isSharingKeys.value) return
+        _isSharingKeys.value = true
+        viewModelScope.launch {
+            val result = try {
+                profileSettingsSyncService.shareProfileKeys(owner, source, destinations, keys, replace)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            } finally {
+                _isSharingKeys.value = false
             }
             onComplete(result)
         }

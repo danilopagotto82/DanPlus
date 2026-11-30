@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
-import androidx.datastore.preferences.core.edit
+import com.nuvio.tv.core.backup.editWithRestore as edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
@@ -33,6 +33,7 @@ import javax.inject.Singleton
 private val Context.profileDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "profile_settings",
     corruptionHandler = ReplaceFileCorruptionHandler { ex ->
+        if (com.nuvio.tv.core.backup.OnlineRestoreWindow.protecting) throw ex
         android.util.Log.e("ProfileDataStore", "DataStore corrupted: ${ex.message} — resetting to empty")
         emptyPreferences()
     }

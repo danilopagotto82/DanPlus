@@ -8,7 +8,8 @@ import androidx.datastore.core.DataMigration
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
-import androidx.datastore.preferences.core.edit
+import com.nuvio.tv.core.backup.editWithRestore as edit
+import com.nuvio.tv.core.backup.restoreAwareCorruptionFallback
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -22,7 +23,7 @@ import java.io.IOException
 // Device-wide (the thumbnail store is per device), so not part of the per-profile player settings.
 private val Context.seekThumbnailDataStore by preferencesDataStore(
     name = "seek_thumbnails",
-    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+    corruptionHandler = ReplaceFileCorruptionHandler(::restoreAwareCorruptionFallback),
     produceMigrations = {
         listOf(SeekThumbnailPreferences.beforePlayDefaultMigration)
     }

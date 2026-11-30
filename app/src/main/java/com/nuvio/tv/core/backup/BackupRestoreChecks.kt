@@ -2,6 +2,7 @@ package com.nuvio.tv.core.backup
 
 import android.system.ErrnoException
 import android.system.Os
+import android.system.OsConstants
 import com.nuvio.tv.core.player.CinemaFallback
 import com.nuvio.tv.core.player.CinemaLanguage
 import com.nuvio.tv.core.player.CinemaQuality
@@ -18,12 +19,7 @@ data class BackupApplyResult(val written: Int, val failed: Int)
 
 internal object BackupRestoreChecks {
     fun validateOnline(entries: Map<BackupPart, List<BackupEntry>>) {
-        // The online document has already validated the slot-zero keys. Keep the legacy
-        // profile-slot rules for everything else, including Cinema settings.
-        val scoped = entries.mapValues { (_, items) ->
-            items.filterNot { it.kind == BackupStoreKind.PROTECTED && OnlineBackupDocument.isGlobalKey(it.store) }
-        }
-        validate(scoped, scoped.keys)
+        validate(entries, entries.keys)
     }
 
     /** Throws before anything is written when an entry of the chosen [parts] could not be restored as saved. */
@@ -35,7 +31,10 @@ internal object BackupRestoreChecks {
                 when (entry.kind) {
                     BackupStoreKind.PROFILE_STORE -> requireProfile(entry)
                     BackupStoreKind.PROTECTED, BackupStoreKind.FILE -> {
-                        requireProfile(entry)
+                        if (entry.kind == BackupStoreKind.FILE) requireProfile(entry)
+                        else if (!BackupCatalog.validProtectedSlot(spec, entry.profileId)) {
+                            throw BackupFormatException("invalid credential slot for ${spec.name}")
+                        }
                         if (entry.text == null) throw BackupFormatException("no text in ${spec.name}")
                     }
                     BackupStoreKind.BOX_STORE, BackupStoreKind.PREFS, BackupStoreKind.SECTION -> Unit
@@ -98,17 +97,38 @@ internal object BackupRestoreChecks {
 
     /** The old file stays whole until the new one is complete. */
     fun writeWhole(file: File, text: String, replace: (File, File) -> Unit = ::renameBackup) {
+        writeBytes(file, text.toByteArray(Charsets.UTF_8), replace)
+    }
+
+    fun writeWholeBytes(file: File, bytes: ByteArray) {
+        val parent = checkNotNull(file.absoluteFile.parentFile)
+        val existed = parent.isDirectory
+        writeBytes(file, bytes, ::renameBackup)
+        syncPath(parent)
+        if (!existed) parent.parentFile?.let(::syncPath)
+    }
+
+    private fun writeBytes(file: File, bytes: ByteArray, replace: (File, File) -> Unit) {
         val parent = checkNotNull(file.absoluteFile.parentFile)
         parent.mkdirs()
         val temp = File.createTempFile(".backup-", ".part", parent)
         try {
             temp.outputStream().use { output ->
-                output.write(text.toByteArray(Charsets.UTF_8))
+                output.write(bytes)
                 output.fd.sync()
             }
             replace(temp, file)
         } finally {
             temp.delete()
+        }
+    }
+
+    fun syncPath(path: File) {
+        val fd = Os.open(path.absolutePath, OsConstants.O_RDONLY, 0)
+        try {
+            Os.fsync(fd)
+        } finally {
+            Os.close(fd)
         }
     }
 

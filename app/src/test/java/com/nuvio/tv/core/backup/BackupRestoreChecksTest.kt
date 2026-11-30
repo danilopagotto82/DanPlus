@@ -15,6 +15,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BackupRestoreChecksTest {
+    @Test fun fileAndOnlineValidatorsUseTheSameGlobalSlotRule() {
+        val globals = listOf("danplus_seekr_key", "danplus_tmdb_key", "danplus_wetrakr_client")
+        for (name in globals + "scout_ask_keys") {
+            val good = if (name in globals) 0 else 1
+            val valid = mapOf(BackupPart.SECRETS to listOf(BackupEntry(BackupStoreKind.PROTECTED, name, good, text = "fixture")))
+            BackupRestoreChecks.validate(valid, valid.keys)
+            BackupRestoreChecks.validateOnline(valid)
+            for (bad in listOf(null, -1, if (good == 0) 1 else 0)) {
+                val invalid = valid.mapValues { (_, entries) -> entries.map { it.copy(profileId = bad) } }
+                assertThrows(BackupFormatException::class.java) { BackupRestoreChecks.validate(invalid, valid.keys) }
+                assertThrows(BackupFormatException::class.java) { BackupRestoreChecks.validateOnline(invalid) }
+            }
+        }
+    }
     private fun spec(kind: BackupStoreKind, name: String) = requireNotNull(BackupCatalog.spec(kind, name))
 
     @Test
@@ -44,9 +58,7 @@ class BackupRestoreChecksTest {
             )
         )
         BackupRestoreChecks.validateOnline(entries)
-        assertThrows(BackupFormatException::class.java) {
-            BackupRestoreChecks.validate(entries, entries.keys)
-        }
+        BackupRestoreChecks.validate(entries, entries.keys)
         assertThrows(BackupFormatException::class.java) {
             BackupRestoreChecks.validateOnline(entries + (BackupPart.SETTINGS to
                 listOf(cinemaEntry(mapOf("quality" to BackupValue.Text("unknown"))))))

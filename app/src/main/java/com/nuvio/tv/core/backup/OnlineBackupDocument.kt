@@ -1,6 +1,8 @@
 package com.nuvio.tv.core.backup
 
 import com.nuvio.tv.core.debrid.REAL_DEBRID_DEVICE_PREFIX
+import com.nuvio.tv.core.party.PartyAvatars
+import com.nuvio.tv.core.scout.ask.AskKeysCodec
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -10,6 +12,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.put
 import java.io.IOException
+import java.net.URI
 
 internal class OnlineBackupTooLarge : IOException()
 internal class OnlineBackupProfilesUnavailable : IOException()
@@ -17,52 +20,42 @@ internal class OnlineBackupCredentialUnavailable : IOException()
 internal class OnlineBackupExistingSession : IOException()
 internal class OnlineBackupRestoreFailed : IOException()
 internal class OnlineBackupRollbackFailed : IOException()
+internal class OnlineBackupSectionsUnsupported : IOException()
+internal class OnlineBackupEmptySelection : IOException()
 
 /** Online policy is narrower than legacy file import. Only verified user-entered secrets are portable. */
 internal object OnlineBackupDocument {
-    internal val additionalKeys = listOf(
-        BackupStoreSpec(BackupStoreKind.PROTECTED, "danplus_tmdb_key", BackupPart.SECRETS, keyAlias = "danplus_tmdb_key_v1"),
-        BackupStoreSpec(BackupStoreKind.PROTECTED, "danplus_wetrakr_client", BackupPart.SECRETS, keyAlias = "danplus_wetrakr_client_v1")
-    )
-    private val globalKeys = additionalKeys.map { it.name }.toSet() + "danplus_seekr_key"
-    private val protectedStores = globalKeys + "scout_ask_keys"
     private val secretKeys = mapOf(
         "addon_preferences" to setOf(
             "installed_addon_urls", "installed_addon_urls_ordered", "installed_addon_enabled_states", "addon_user_set_names"
         ),
-        "layout_settings" to setOf("custom_poster_url_pattern"),
-        "mdblist_settings" to setOf("mdblist_api_key"),
-        "animeskip_settings" to setOf("animeskip_client_id"),
-        "debrid_settings" to setOf("torbox_api_key", "premiumize_api_key", "all_debrid_api_key", "real_debrid_api_key")
+        "layout_settings" to setOf("custom_poster_url_pattern")
     )
-    private val excludedStores = setOf("app_onboarding", BackupHistory.PENDING)
-    private val excludedPluginKeys = setOf("scraper_settings", "plugin_provider_plays", "synced_repos_to_review")
-    private val pluginUrls = setOf("repositories", "scrapers")
+    private val excludedStores = setOf("app_onboarding", "app_icon", "network_dns", BackupHistory.PENDING)
+    private val excludedPluginKeys = setOf(
+        "scraper_settings", "plugin_provider_plays", "synced_repos_to_review", "repositories", "scrapers"
+    )
     private val localSecurity = Regex("(^|_)(pin|parental|security|entitlement|keystore|hardware)(_|$)", RegexOption.IGNORE_CASE)
-
-    fun spec(kind: BackupStoreKind, name: String): BackupStoreSpec? =
-        additionalKeys.firstOrNull { it.kind == kind && it.name == name } ?: BackupCatalog.spec(kind, name)
-
-    fun isGlobalKey(name: String): Boolean = name in globalKeys
 
     fun isRealDebridSession(value: BackupValue?): Boolean =
         (value as? BackupValue.Text)?.value?.trim()?.startsWith("$REAL_DEBRID_DEVICE_PREFIX|", ignoreCase = true) == true
 
     fun includes(spec: BackupStoreSpec, credentials: Boolean): Boolean = when {
         spec.name in excludedStores -> false
-        spec.kind == BackupStoreKind.PROTECTED -> credentials && spec.name in protectedStores
+        spec.kind == BackupStoreKind.PROTECTED -> credentials && (spec.global || spec.name == "scout_ask_keys")
         spec.part == BackupPart.SECRETS -> credentials && spec.name in secretKeys
         else -> spec.part in setOf(BackupPart.PROFILES, BackupPart.SETTINGS, BackupPart.HISTORY)
     }
 
     fun select(part: BackupPart, entry: BackupEntry, credentials: Boolean): BackupEntry? {
-        val spec = spec(entry.kind, entry.store) ?: return null
+        val spec = BackupCatalog.spec(entry.kind, entry.store) ?: return null
         if (!includes(spec, credentials) || part == BackupPart.DEVICE) return null
         if (entry.kind == BackupStoreKind.PROTECTED) return entry.takeIf { part == BackupPart.SECRETS }
         if (entry.kind == BackupStoreKind.FILE) return entry.takeIf { part == BackupPart.SETTINGS }
         val values = entry.values.filter { (key, value) ->
             if (part == BackupPart.SECRETS) {
-                credentials && key in secretKeys[entry.store].orEmpty() &&
+                credentials && (key in secretKeys[entry.store].orEmpty() ||
+                    PortableKey.field(entry.store, key) != null) &&
                     when {
                         key == "installed_addon_urls" -> value is BackupValue.Texts
                         key == "real_debrid_api_key" && isRealDebridSession(value) -> false
@@ -70,14 +63,22 @@ internal object OnlineBackupDocument {
                     }
             } else {
                 !localSecurity.containsMatchIn(key) && BackupCatalog.partFor(spec, key) == part &&
-                    (entry.store != "plugin_settings" || key !in excludedPluginKeys && (credentials || key !in pluginUrls))
+                    (entry.store != "plugin_settings" || key !in excludedPluginKeys) &&
+                    (part != BackupPart.HISTORY || "_pending_" !in key) &&
+                    (entry.store != "scout" || key !in setOf("discovery_history_v1", "send_to_trackers") &&
+                        listOf("out:", "sent:", "pulled:").none(key::startsWith))
             }
         }
         return entry.copy(values = values).takeIf { values.isNotEmpty() }
     }
 
     fun encode(owner: String, header: BackupHeader, collected: Map<BackupPart, List<BackupEntry>>, credentials: Boolean): String {
-        val entries = collected.mapValues { (part, items) -> items.mapNotNull { select(part, it, credentials) } }
+        if (header.sections.isNotEmpty() || collected.values.flatten().any { it.kind == BackupStoreKind.SECTION }) {
+            throw OnlineBackupSectionsUnsupported()
+        }
+        val entries = collected.mapValues { (part, items) -> items.mapNotNull {
+            select(part, it, credentials)?.let(::portableContent)
+        } }
             .filterValues { it.isNotEmpty() }
         val document = BackupDocument(header.copy(parts = entries.keys), entries - BackupPart.SECRETS)
         return buildJsonObject {
@@ -85,6 +86,25 @@ internal object OnlineBackupDocument {
             put("document", Json.parseToJsonElement(BackupFormat.encode(document)))
             put("credentials", BackupFormat.encodeEntries(entries[BackupPart.SECRETS].orEmpty()))
         }.toString()
+    }
+
+    private fun portableContent(entry: BackupEntry): BackupEntry? {
+        if (entry.store == "scout_ask_keys") {
+            val keys = strictAskKeys(checkNotNull(entry.text))
+            val supported = PortableKey.entries.mapNotNull(PortableKey::ask).toSet()
+            val configs = keys.configs.filter { (provider, config) -> provider in supported && config.key.isNotBlank() }
+                .mapValues { (_, config) -> config.copy(model = "", baseUrl = "") }
+            if (configs.isEmpty()) return null
+            return entry.copy(text = AskKeysCodec.encode(keys.copy(active = keys.active?.takeIf(configs::containsKey), configs = configs)))
+        }
+        val raw = (entry.values["profiles_json"] as? BackupValue.Text)?.takeIf { entry.store == "profile_settings" }
+            ?: return entry
+        profileSlots(raw.value)
+        val profiles = (Json.parseToJsonElement(raw.value) as JsonArray).map {
+            val profile = it as JsonObject
+            JsonObject(profile.filterKeys { name -> name in setOf("id", "serverProfileId", "name") })
+        }
+        return entry.copy(values = entry.values + ("profiles_json" to BackupValue.Text(JsonArray(profiles).toString())))
     }
 
     fun decode(text: String, owner: String): BackupDocument {
@@ -118,8 +138,9 @@ internal object OnlineBackupDocument {
                 if (select(part, entry, true) != entry) throw BackupFormatException("disallowed backup entry")
                 when (entry.kind) {
                     BackupStoreKind.PROTECTED -> {
-                        val validSlot = if (isGlobalKey(entry.store)) entry.profileId == 0
-                        else entry.profileId in profiles.keys
+                        val spec = checkNotNull(BackupCatalog.spec(entry.kind, entry.store))
+                        val validSlot = BackupCatalog.validProtectedSlot(spec, entry.profileId) &&
+                            (spec.global || entry.profileId in profiles.keys)
                         if (!validSlot || entry.values.isNotEmpty() || entry.text.isNullOrBlank()) {
                             throw OnlineBackupCredentialUnavailable()
                         }
@@ -136,7 +157,7 @@ internal object OnlineBackupDocument {
                 if (entry.store == "profile_local_avatars") {
                     require(entry.values.all { (key, value) ->
                         val slot = key.drop(1).toIntOrNull()
-                        slot in profiles.keys && key == "p$slot" && value is BackupValue.Text
+                        slot in profiles.keys && key == "p$slot" && value is BackupValue.Text && PartyAvatars.isBundled(value.value)
                     })
                 }
             }
@@ -145,12 +166,22 @@ internal object OnlineBackupDocument {
     }
 
     private fun validateAddons(values: Map<String, BackupValue>) {
+        fun validUrl(value: String): Boolean = runCatching {
+            val uri = URI(value)
+            uri.scheme?.lowercase() in setOf("http", "https") && uri.host != null && uri.userInfo == null
+        }.getOrDefault(false)
+        val order = (values["installed_addon_urls_ordered"] as? BackupValue.Text)?.let {
+            (Json.parseToJsonElement(it.value) as? JsonArray)?.map { item ->
+                (item as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content
+            }
+        }
         for ((key, value) in values) {
             fun parse() = Json.parseToJsonElement((value as BackupValue.Text).value)
             fun text(item: Any?) = item is JsonPrimitive && item.isString
             require(when (key) {
-                "installed_addon_urls" -> value is BackupValue.Texts
-                "installed_addon_urls_ordered" -> (parse() as? JsonArray)?.all(::text) == true
+                "installed_addon_urls" -> value is BackupValue.Texts && value.value.all(::validUrl)
+                "installed_addon_urls_ordered" -> order != null && order.distinct().size == order.size &&
+                    order.all { it != null && validUrl(it) }
                 "addon_user_set_names" -> (parse() as? JsonObject)?.values?.all(::text) == true
                 "installed_addon_enabled_states" -> (parse() as? JsonObject)?.values?.all {
                     it is JsonPrimitive && !it.isString && it.booleanOrNull != null
@@ -163,6 +194,18 @@ internal object OnlineBackupDocument {
     fun profileJson(entries: Map<BackupPart, List<BackupEntry>>): String? =
         (entries[BackupPart.PROFILES].orEmpty().singleOrNull { it.store == "profile_settings" }
             ?.values?.get("profiles_json") as? BackupValue.Text)?.value
+
+    fun profileNames(document: BackupDocument): Map<String, String> {
+        val text = checkNotNull(profileJson(document.entries))
+        val slots = profileSlots(text)
+        return (Json.parseToJsonElement(text) as JsonArray).mapIndexed { index, item ->
+            val profile = item as JsonObject
+            val slot = (profile.getValue("id") as JsonPrimitive).intOrNull
+            slots.getValue(checkNotNull(slot)) to
+                ((profile["name"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                    ?: document.header.profileNames.getOrNull(index).orEmpty())
+        }.toMap()
+    }
 
     fun profileSlots(text: String?): Map<Int, String> {
         val array = text?.let { runCatching { Json.parseToJsonElement(it) as? JsonArray }.getOrNull() }
@@ -181,21 +224,37 @@ internal object OnlineBackupDocument {
         return profiles
     }
 
-    fun restoreEntries(document: BackupDocument, destination: Map<Int, String>): Map<BackupPart, List<BackupEntry>> {
+    fun restoreEntries(
+        document: BackupDocument,
+        destination: Map<Int, String>,
+        selection: OnlineRestoreSelection? = null
+    ): Map<BackupPart, List<BackupEntry>> {
         val source = profileSlots(profileJson(document.entries))
         if (destination.values.toSet().size != destination.size) throw OnlineBackupProfilesUnavailable()
-        val targets = source.mapValues { (_, remote) ->
+        val selectedProfiles = selection?.profiles ?: source.values.toSet()
+        if (!source.values.containsAll(selectedProfiles)) throw OnlineBackupProfilesUnavailable()
+        val targets = source.filterValues { it in selectedProfiles }.mapValues { (_, remote) ->
             destination.entries.singleOrNull { it.value == remote }?.key ?: throw OnlineBackupProfilesUnavailable()
         }
-        return document.entries.filterKeys { it != BackupPart.HISTORY }.mapValues { (_, entries) ->
-            entries.mapNotNull { entry ->
+        return document.entries.filterKeys { it != BackupPart.HISTORY }.mapNotNull { (part, entries) ->
+            val selected = entries.mapNotNull { original ->
+                val entry = if (selection == null) original else when {
+                    part != BackupPart.SECRETS -> original.takeIf { selection.settings }
+                    original.store == "addon_preferences" || original.store == "layout_settings" ->
+                        original.takeIf { selection.extras }
+                    original.kind == BackupStoreKind.PROTECTED ->
+                        original.takeIf { PortableKey.available(it).any(selection.keys::contains) }
+                    else -> original.copy(values = original.values.filterKeys {
+                        PortableKey.field(original.store, it) in selection.keys
+                    }).takeIf { it.values.isNotEmpty() }
+                } ?: return@mapNotNull null
                 if (entry.store == "profile_settings" && "profiles_json" in entry.values) return@mapNotNull null
+                if (entry.profileId != null && entry.profileId != 0 && entry.profileId !in targets) return@mapNotNull null
                 if (entry.store == "profile_local_avatars") {
-                    return@mapNotNull entry.copy(values = entry.values.mapKeys { (key, _) ->
-                        val target = key.takeIf { it.startsWith("p") }?.drop(1)?.toIntOrNull()?.let(targets::get)
-                            ?: throw OnlineBackupProfilesUnavailable()
-                        "p$target"
-                    })
+                    return@mapNotNull entry.copy(values = entry.values.mapNotNull { (key, value) ->
+                        val target = key.drop(1).toIntOrNull()?.let(targets::get)
+                        target?.let { "p$it" to value }
+                    }.toMap()).takeIf { it.values.isNotEmpty() }
                 }
                 val legacyAddons = entry.values["installed_addon_urls"] as? BackupValue.Texts
                 val values = if (entry.store == "addon_preferences" && legacyAddons != null &&
@@ -205,6 +264,7 @@ internal object OnlineBackupDocument {
                 )) else entry.values
                 entry.copy(profileId = entry.profileId?.let { if (it == 0) 0 else targets.getValue(it) }, values = values)
             }
-        }.filterValues { it.isNotEmpty() }
+            if (selected.isEmpty()) null else part to selected
+        }.toMap()
     }
 }

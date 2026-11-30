@@ -22,6 +22,7 @@ import coil3.bitmapFactoryMaxParallelism
 import okio.Path.Companion.toOkioPath
 import com.nuvio.tv.core.runtime.GuardedLifecycleCallbacks
 import com.nuvio.tv.core.runtime.PluginRuntimeHooks
+import com.nuvio.tv.core.backup.AndroidOnlineRestoreLocal
 import com.nuvio.tv.core.sync.StartupSyncService
 import com.nuvio.tv.core.sync.androidtv.AndroidTvChannelSyncService
 import com.nuvio.tv.core.network.IPv4FirstDns
@@ -44,20 +45,23 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import javax.inject.Inject
 
 @HiltAndroidApp
 class NuvioApplication : Application(), SingletonImageLoader.Factory {
 
-    @Inject lateinit var startupSyncService: StartupSyncService
-    @Inject lateinit var androidTvChannelSyncService: AndroidTvChannelSyncService
-    @Inject lateinit var playerSettingsDataStore: PlayerSettingsDataStore
-    @Inject lateinit var simklAnimeIdPreferenceHolder: SimklAnimeIdPreferenceHolder
-    @Inject lateinit var serverUserStateProjection: ServerUserStateProjection
-    @Inject lateinit var siloArtworkRefresher: com.nuvio.tv.data.mediaserver.silo.SiloArtworkRefresher
-    @Inject lateinit var plexArtworkSigner: com.nuvio.tv.data.mediaserver.plex.PlexArtworkSigner
-    @Inject lateinit var reportOutbox: com.nuvio.tv.data.repository.ReportOutbox
-    @Inject lateinit var screensaverController: com.nuvio.tv.core.player.ScreensaverController
+    @Inject internal lateinit var onlineRestoreLocal: dagger.Lazy<AndroidOnlineRestoreLocal>
+    @Inject lateinit var startupSyncService: dagger.Lazy<StartupSyncService>
+    @Inject lateinit var androidTvChannelSyncService: dagger.Lazy<AndroidTvChannelSyncService>
+    @Inject lateinit var playerSettingsDataStore: dagger.Lazy<PlayerSettingsDataStore>
+    @Inject lateinit var simklAnimeIdPreferenceHolder: dagger.Lazy<SimklAnimeIdPreferenceHolder>
+    @Inject lateinit var serverUserStateProjection: dagger.Lazy<ServerUserStateProjection>
+    @Inject lateinit var siloArtworkRefresher: dagger.Lazy<com.nuvio.tv.data.mediaserver.silo.SiloArtworkRefresher>
+    @Inject lateinit var plexArtworkSigner: dagger.Lazy<com.nuvio.tv.data.mediaserver.plex.PlexArtworkSigner>
+    @Inject lateinit var reportOutbox: dagger.Lazy<com.nuvio.tv.data.repository.ReportOutbox>
+    @Inject lateinit var screensaverController: dagger.Lazy<com.nuvio.tv.core.player.ScreensaverController>
 
     companion object {
         private const val CACHE_TAG = "NuvioCache"
@@ -134,23 +138,47 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     override fun onCreate() {
         com.nuvio.tv.core.util.StartupLatencyTrace.coldOnce("app_create")
-        warmStartPreferences()
-        com.nuvio.tv.core.network.ArcDns.init(this)
+        val recovering = AndroidOnlineRestoreLocal.journalFile(this).exists()
+        if (!recovering) {
+            warmStartPreferences()
+            com.nuvio.tv.core.network.ArcDns.init(this)
+        }
         super.onCreate()
+        if (recovering) {
+            val rolledBack = try {
+                runBlocking(Dispatchers.IO) { onlineRestoreLocal.get().recover() }
+            } catch (_: Exception) {
+                throw IllegalStateException(getString(R.string.backup_online_startup_quarantine))
+            }
+            if (rolledBack) {
+                android.widget.Toast.makeText(this, R.string.backup_online_startup_rolled_back, android.widget.Toast.LENGTH_LONG).show()
+            }
+            warmStartPreferences()
+            com.nuvio.tv.core.network.ArcDns.init(this)
+        }
+        startupSyncService.get()
+        val channelSync = androidTvChannelSyncService.get()
+        val playerSettings = playerSettingsDataStore.get()
+        simklAnimeIdPreferenceHolder.get()
+        val serverProjection = serverUserStateProjection.get()
+        siloArtworkRefresher.get()
+        plexArtworkSigner.get()
+        val outbox = reportOutbox.get()
+        val screensaver = screensaverController.get()
         com.nuvio.tv.core.tmdb.TmdbApiKey.load(this)
         com.nuvio.tv.core.player.thumbnail.SeekrPreviews.load(this)
         com.nuvio.tv.core.util.StartupLatencyTrace.coldOnce("app_injected")
-        com.nuvio.tv.data.repository.ArcCrashFile.install(this) { screensaverController.playbackActive.value }
+        com.nuvio.tv.data.repository.ArcCrashFile.install(this) { screensaver.playbackActive.value }
         com.nuvio.tv.data.repository.ArcBuildLog.start(this)
         com.nuvio.tv.data.repository.ArcMainWatchdog.start(this)
-        com.nuvio.tv.data.repository.ArcHeartbeat.start(this) { screensaverController.playbackActive.value }
+        com.nuvio.tv.data.repository.ArcHeartbeat.start(this) { screensaver.playbackActive.value }
         PluginRuntimeHooks.onApplicationCreate(this)
-        androidTvChannelSyncService.start()
+        channelSync.start()
         // Hydrate the AFR fps cache from disk (background load) so cold
         // rewatches take the preflight hit path (switch before prepare).
         com.nuvio.tv.core.player.FrameRateUtils.initFrameRateCachePersistence(this)
-        serverUserStateProjection.start()
-        reportOutbox.start()
+        serverProjection.start()
+        outbox.start()
         // Load locale synchronously so it's available before Activity.attachBaseContext.
         // SharedPreferences reads are fast (cached in memory after first access).
         val tag = getSharedPreferences("app_locale", Context.MODE_PRIVATE)
@@ -168,7 +196,7 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
 
         // The playback window follows the Automatic speed-up switch from the first connection on, prewarm included.
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-            playerSettingsDataStore.playerSettings
+            playerSettings.playerSettings
                 .map { it.autoSpeedupEnabled }
                 .distinctUntilChanged()
                 .collect { com.nuvio.tv.core.network.PlaybackSocketFactory.windowEnabled = it }
@@ -238,12 +266,12 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
                 .callTimeout(8, TimeUnit.SECONDS)
                 .addInterceptor(
                     com.nuvio.tv.data.mediaserver.silo.SiloArtworkInterceptor({
-                        if (::siloArtworkRefresher.isInitialized) siloArtworkRefresher else null
+                        if (::siloArtworkRefresher.isInitialized) siloArtworkRefresher.get() else null
                     })
                 )
                 .addInterceptor(
                     com.nuvio.tv.data.mediaserver.plex.PlexArtworkInterceptor({
-                        if (::plexArtworkSigner.isInitialized) plexArtworkSigner else null
+                        if (::plexArtworkSigner.isInitialized) plexArtworkSigner.get() else null
                     })
                 )
                 .addInterceptor { chain ->

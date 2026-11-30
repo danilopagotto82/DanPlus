@@ -87,7 +87,8 @@ class BackupManager @Inject constructor(
 
     internal suspend fun onlinePayload(owner: String, credentials: Boolean, current: () -> Unit): String =
         withContext(Dispatchers.IO) {
-            stores.withStableOnlineProfiles { profiles ->
+            if (sections.isNotEmpty()) throw OnlineBackupSectionsUnsupported()
+            stores.withStableOnlineProfiles(owner) { profiles ->
                 current()
                 val entries = stores.collectOnline(profiles.keys, credentials)
                 stores.validateOnlineCredentials(entries[BackupPart.SECRETS].orEmpty())
@@ -97,21 +98,29 @@ class BackupManager @Inject constructor(
         }
 
     internal suspend fun restoreOnline(
+        owner: String,
         document: BackupDocument,
+        selection: OnlineRestoreSelection,
         verify: suspend () -> Unit,
         current: () -> Unit
     ) = restoreLock.withLock {
         withContext(NonCancellable + Dispatchers.IO) {
-            stores.withStableOnlineProfiles { profiles ->
-                val entries = OnlineBackupDocument.restoreEntries(document, profiles)
+            if (sections.isNotEmpty()) throw OnlineBackupSectionsUnsupported()
+            verify()
+            stores.withStableOnlineProfiles(owner) { profiles ->
+                val entries = OnlineBackupDocument.restoreEntries(document, profiles, selection)
                 BackupRestoreChecks.validateOnline(entries)
                 stores.validateOnlineCredentials(entries[BackupPart.SECRETS].orEmpty())
-                verify()
                 current()
-                stores.applyOnline(entries, current)
+                stores.applyOnline(RestoreBinding(owner, profiles), entries, selection.keys, current)
             }
             restarter.restart()
         }
+    }
+
+    internal suspend fun onlineRestoreProfileIds(owner: String): Set<String> = withContext(Dispatchers.IO) {
+        if (sections.isNotEmpty()) throw OnlineBackupSectionsUnsupported()
+        stores.withStableOnlineProfiles(owner) { it.values.toSet() }
     }
 
     fun read(id: String): BackupDocument? = files.read(id)?.let { runCatching { BackupFormat.decode(it) }.getOrNull() }

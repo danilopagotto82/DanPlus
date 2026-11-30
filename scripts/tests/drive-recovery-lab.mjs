@@ -41,6 +41,14 @@ const libs = [stdlib, annotations, kotlinx('coroutines-core', '1.10.2'), kotlinx
     kotlinx('serialization-json', '1.9.0'), jar('org.json', 'json', '20250517'), jar('junit', 'junit', '4.13.2'),
     jar('org.hamcrest', 'hamcrest-core', '1.3'), jar('com.squareup.okhttp3', 'okhttp-jvm', '5.3.2'),
     jar('com.squareup.okio', 'okio-jvm', '3.17.0')];
+const restoreChecks = tests.includes('BackupRestoreChecksTest');
+if (restoreChecks) {
+    libs.push(jar('androidx.datastore', 'datastore-preferences-core-jvm', '1.1.1'));
+    if (!process.env.DANPLUS_ANDROID_FIXTURE) {
+        throw new Error('BackupRestoreChecksTest requires DANPLUS_ANDROID_FIXTURE pointing to cached android.jar');
+    }
+    libs.push(realpathSync(process.env.DANPLUS_ANDROID_FIXTURE));
+}
 
 const scratch = mkdtempSync(join(root, '.drive-recovery-lab-'));
 function bridge(file, pkg, code) {
@@ -65,18 +73,29 @@ try {
     const font = declaration('core/player/ImportedSubtitleFonts.kt', /^\s*const val SELECTION_KEY = "[^"\r\n]+"/gm);
     const realDebridDevicePrefix = declaration('core/debrid/RealDebridAuth.kt', /^internal const val REAL_DEBRID_DEVICE_PREFIX = "[^"\r\n]+"/gm);
     const keys = declaration('core/sync/ProfileSettingsSyncService.kt', /^internal val localOnlyPlayerProfileSettingsKeys = setOf\(.*?^\)/gms);
+    const askCodec = declaration('core/scout/ask/AskKeyVault.kt', /^data class AskKeys[\s\S]*?(?=^\/\*\* AI keys)/gm);
     const sources = [
         bridge('Local', 'com.nuvio.tv.data.local', `${cinema}\nobject SupporterMarkerStore {\n${supporterStore}\n${supporterTier}\n}`),
         bridge('Fonts', 'com.nuvio.tv.core.player', `object ImportedSubtitleFonts {\n${font}\n}`),
         bridge('RealDebrid', 'com.nuvio.tv.core.debrid', realDebridDevicePrefix),
         bridge('SyncKeys', 'com.nuvio.tv.core.sync', keys),
+        bridge('AskCodec', 'com.nuvio.tv.core.scout.ask', `import kotlinx.serialization.json.*\n\n${askCodec}`),
+        bridge('Config', 'com.nuvio.tv', 'object BuildConfig { const val SCOUT_ENABLED = true }'),
         join(source, 'core/player/CinemaPreferences.kt'),
+        join(source, 'core/party/PartyAvatars.kt'),
+        join(source, 'core/scout/ask/AskModels.kt'),
         ...['BackupCatalog', 'BackupCrypto', 'BackupFormat', 'BackupHistory', 'BackupSupporter', 'PortableBackupEnvelope']
             .map(name => join(backup, `${name}.kt`)),
         join(backup, 'OnlineBackupDocument.kt'),
+        join(backup, 'PortableKeys.kt'),
+        join(backup, 'OnlineRestoreJournal.kt'),
         ...readdirSync(backup).filter(name => /^DriveRecovery.*\.kt$/.test(name)).map(name => join(backup, name)),
         ...tests.map(name => join(testSource, `${name}.kt`)),
     ];
+    if (restoreChecks) {
+        // The JVM tests call writeWhole with an injected replacement. OS calls require an Android device.
+        sources.push(join(backup, 'BackupRestoreChecks.kt'), join(backup, 'BackupPreferenceValues.kt'));
+    }
     const output = join(scratch, 'lab.jar');
     java(compiler, 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-no-stdlib', '-no-reflect', '-jvm-target', '17',
         '-classpath', libs.join(delimiter), '-d', output, ...sources);

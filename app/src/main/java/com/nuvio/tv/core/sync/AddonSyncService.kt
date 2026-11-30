@@ -62,10 +62,14 @@ class AddonSyncService @Inject constructor(
                 return@withContext Result.success(Unit)
             }
 
-            val snapshot = owner?.let { addonPreferences.readAddonSnapshot(profileId) }
-            val localUrls = snapshot?.urls ?: addonPreferences.installedAddonUrls.first()
-            val userSetNames = snapshot?.names ?: addonPreferences.userSetNames.first()
-            val enabledStates = snapshot?.enabled ?: addonPreferences.addonEnabledStates.first()
+            val (localUrls, userSetNames, enabledStates) = com.nuvio.tv.core.backup.OnlineRestoreWindow.edit {
+                val snapshot = owner?.let { addonPreferences.readAddonSnapshot(profileId) }
+                Triple(
+                    snapshot?.urls ?: addonPreferences.installedAddonUrls.first(),
+                    snapshot?.names ?: addonPreferences.userSetNames.first(),
+                    snapshot?.enabled ?: addonPreferences.addonEnabledStates.first()
+                )
+            }
             Log.d(TAG, "pushToRemote: localUrls count=${localUrls.size} for profile $profileId")
 
             val params = buildJsonObject {

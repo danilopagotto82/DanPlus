@@ -343,15 +343,9 @@ class ScoutTasteRepository @Inject constructor(
         }
     }
 
-    private fun save(target: File, titles: List<ScoutTasteTitle>) {
-        runCatching {
-            target.parentFile?.mkdirs()
-            val temp = File(target.path + ".tmp")
-            temp.writeText(adapter.toJson(titles))
-            if (!temp.renameTo(target)) {
-                target.delete()
-                temp.renameTo(target)
-            }
+    private suspend fun save(target: File, titles: List<ScoutTasteTitle>) {
+        com.nuvio.tv.core.backup.OnlineRestoreWindow.edit {
+            runCatching { com.nuvio.tv.core.backup.BackupRestoreChecks.writeWhole(target, adapter.toJson(titles)) }
         }
     }
 

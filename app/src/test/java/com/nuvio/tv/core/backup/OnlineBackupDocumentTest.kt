@@ -17,9 +17,9 @@ class OnlineBackupDocumentTest {
     private val input = mapOf(
         BackupPart.PROFILES to listOf(
             BackupEntry(BackupStoreKind.BOX_STORE, "profile_settings", values = mapOf(
-                "profiles_json" to BackupValue.Text("""[{"id":1,"serverProfileId":"dan"},{"id":2,"serverProfileId":"other"}]""")
+                "profiles_json" to BackupValue.Text("""[{"id":1,"serverProfileId":"dan","avatarUrl":"private-avatar-fixture"},{"id":2,"serverProfileId":"other"}]""")
             )),
-            BackupEntry(BackupStoreKind.PREFS, "profile_local_avatars", values = mapOf("p1" to BackupValue.Text("avatar")))
+            BackupEntry(BackupStoreKind.PREFS, "profile_local_avatars", values = mapOf("p1" to BackupValue.Text("fun:animals/fox")))
         ),
         BackupPart.SETTINGS to listOf(
             preference(CINEMA_SETTINGS_STORE, 1, "quality" to "MAXIMUM"),
@@ -32,7 +32,7 @@ class OnlineBackupDocumentTest {
         ),
         BackupPart.SECRETS to listOf(
             protected("danplus_seekr_key", 0, seekrKey),
-            protected("scout_ask_keys", 2, """{"active":"gemini","configs":{"gemini":{"key":"scout-portable","model":"","baseUrl":""}}}"""),
+            protected("scout_ask_keys", 2, """{"active":"gemini","configs":{"gemini":{"key":"scout-portable","model":"private-model-fixture","baseUrl":""},"other":{"key":"custom-provider-fixture","model":"custom","baseUrl":"https://fixture.invalid"}}}"""),
             protected("danplus_tmdb_key", 0, "tmdb-portable"),
             protected("danplus_wetrakr_client", 0, "wetrakr-client-portable"),
             preference("mdblist_settings", 1, "mdblist_api_key" to "mdb-portable"),
@@ -62,6 +62,9 @@ class OnlineBackupDocumentTest {
         assertFalse(payload.contains("-session"))
         assertFalse(payload.contains("local-value"))
         assertFalse(payload.contains("server-local"))
+        assertFalse(payload.contains("private-avatar-fixture"))
+        assertFalse(payload.contains("private-model-fixture"))
+        assertFalse(payload.contains("custom-provider-fixture"))
         val restored = OnlineBackupDocument.restoreEntries(document, mapOf(2 to "dan", 1 to "other"))
         assertFalse(BackupPart.HISTORY in restored)
         val credentials = restored.getValue(BackupPart.SECRETS).associateBy { it.store }
@@ -118,6 +121,89 @@ class OnlineBackupDocumentTest {
             listOf(preference(CINEMA_SETTINGS_STORE, 1, "quality" to "MAXIMUM"))))
         val legacy = PortableBackupInput.parse(BackupFormat.encode(manual)) as PortableBackupInput.Legacy
         assertEquals(manual, legacy.document)
+    }
+
+    @Test fun selectiveCrossDeviceRestoreLetsUnselectedProfilesBeAbsentAndKeepsGlobalSlotOnce() {
+        val document = OnlineBackupDocument.decode(OnlineBackupDocument.encode(owner, header, input, true), owner)
+        val selected = OnlineRestoreSelection(setOf("dan"), setOf(PortableKey.TMDB, PortableKey.TORBOX,
+            PortableKey.GEMINI), settings = false, extras = false)
+        val restored = OnlineBackupDocument.restoreEntries(document, mapOf(3 to "dan"), selected)
+        assertEquals(setOf(BackupPart.SECRETS), restored.keys)
+        assertEquals(listOf(
+            protected("danplus_tmdb_key", 0, "tmdb-portable"),
+            preference("debrid_settings", 3, "torbox_api_key" to "torbox-portable")
+        ), restored.getValue(BackupPart.SECRETS))
+        assertThrows(OnlineBackupProfilesUnavailable::class.java) {
+            OnlineBackupDocument.restoreEntries(document, mapOf(3 to "other"), selected)
+        }
+    }
+
+    @Test fun settingsKeepCatalogCollectionAndAddonOrderAndExcludeKnownDeviceAndOpaqueFields() {
+        val order = """["https://fixture.invalid/z/manifest.json","https://fixture.invalid/a/manifest.json"]"""
+        val collections = """[{"id":"z","title":"Last in alphabet","folders":[]},{"id":"a","title":"First in alphabet","folders":[]}]"""
+        val configuration = input + mapOf(
+            BackupPart.SETTINGS to listOf(
+                preference("layout_settings", 2, "home_catalog_order_keys" to """["b","a"]"""),
+                preference("collections", 2, "collections_json" to collections),
+                preference("plugin_settings", 2, "repositories" to "opaque", "scraper_settings" to "opaque"),
+                preference("scout", 2, "send_to_trackers" to "local"),
+                BackupEntry(BackupStoreKind.BOX_STORE, "device_ui_preferences_v2",
+                    values = mapOf("automatic_quality_tier" to BackupValue.Text("local"),
+                        "interface_experience" to BackupValue.Text("NUVIO_V2")))
+            ),
+            BackupPart.SECRETS to listOf(preference("addon_preferences", 2, "installed_addon_urls_ordered" to order))
+        )
+        val decoded = OnlineBackupDocument.decode(OnlineBackupDocument.encode(owner, header, configuration, true), owner)
+        val selection = OnlineRestoreSelection(setOf("other"), emptySet(), settings = true, extras = true)
+        val restored = OnlineBackupDocument.restoreEntries(decoded, mapOf(1 to "other"), selection)
+        val settings = restored.getValue(BackupPart.SETTINGS).associateBy { it.store }
+        assertEquals(setOf("layout_settings", "collections", "device_ui_preferences_v2"), settings.keys)
+        assertEquals(preference("layout_settings", 1, "home_catalog_order_keys" to """["b","a"]"""), settings["layout_settings"])
+        assertEquals(preference("collections", 1, "collections_json" to collections), settings["collections"])
+        assertEquals(setOf("interface_experience"), settings.getValue("device_ui_preferences_v2").values.keys)
+        assertEquals(preference("addon_preferences", 1, "installed_addon_urls_ordered" to order),
+            restored.getValue(BackupPart.SECRETS).single())
+    }
+
+    @Test fun futureBackupSectionsFailBeforeAnOnlineEnvelopeIsCreated() {
+        assertThrows(OnlineBackupSectionsUnsupported::class.java) {
+            OnlineBackupDocument.encode(owner, header.copy(sections = mapOf("fixture" to false)), input, true)
+        }
+        assertThrows(OnlineBackupSectionsUnsupported::class.java) {
+            OnlineBackupDocument.encode(owner, header, input + (BackupPart.DEVICE to listOf(
+                BackupEntry(BackupStoreKind.SECTION, "fixture", text = "test")
+            )), true)
+        }
+    }
+
+    @Test fun representativeEnvelopeFitsAtTheLimitAndOversizeDoesNotReplaceThePriorCopy() {
+        val catalogs = (1..7000).map { id ->
+            """{"id":"catalog-$id","title":"Synthetic catalog $id","showAllTab":true,"folders":[{"id":"folder-$id","title":"Folder $id","tileShape":"SQUARE","sources":[{"provider":"addon","addonId":"org.fixture","type":"movie","catalogId":"catalog-$id"}]}]}"""
+        }
+        fun payload(count: Int, padding: Int = 0) = OnlineBackupDocument.encode(owner, header, input + (BackupPart.SETTINGS to listOf(
+            preference("collections", 1, "collections_json" to
+                (catalogs.take(count) + """{"id":"last","title":"Last ${"x".repeat(padding)}","folders":[]}""")
+                    .joinToString(",", "[", "]"))
+        )), true)
+        val size = PortableBackupEnvelope.sealOnline(payload(0), pin).length
+        val nearLimit = payload(0).length + (PortableBackupEnvelope.MAX_ONLINE_BYTES - size) / 4 * 3
+        var low = 0
+        var high = catalogs.size
+        assertTrue(payload(high).length > nearLimit)
+        while (high - low > 1) {
+            val middle = (low + high) / 2
+            if (payload(middle).length <= nearLimit) low = middle else high = middle
+        }
+        val padding = nearLimit - payload(low).length
+        val content = payload(low, padding)
+        var saved = PortableBackupEnvelope.sealOnline(content, pin)
+        val original = saved
+        assertTrue(saved.length in (PortableBackupEnvelope.MAX_ONLINE_BYTES - 3)..PortableBackupEnvelope.MAX_ONLINE_BYTES)
+        assertEquals(content, PortableBackupEnvelope.openOnline(saved, pin))
+        assertThrows(OnlineBackupTooLarge::class.java) {
+            saved = PortableBackupEnvelope.sealOnline(payload(low, padding + 3), pin)
+        }
+        assertEquals(original, saved)
     }
 
     private fun protected(store: String, slot: Int, text: String) =

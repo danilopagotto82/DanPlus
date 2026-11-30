@@ -252,6 +252,9 @@ fun ProfileSelectionScreen(
     var pendingRatingLimit by remember { mutableStateOf<Triple<UserProfile, UserProfile, com.nuvio.tv.core.ratinglimit.RatingLimit?>?>(null) }
     var pendingAddProfile by remember { mutableStateOf(false) }
     var settingsCopyTarget by remember { mutableStateOf<UserProfile?>(null) }
+    var shareKeysSource by remember { mutableStateOf<Pair<UserProfile, String>?>(null) }
+    val keyShareAccount by viewModel.keyShareAccount.collectAsState()
+    val isSharingKeys by viewModel.isSharingKeys.collectAsState()
     var settingsCopyError by remember { mutableStateOf<String?>(null) }
     var pinOverlayState by remember { mutableStateOf<ProfilePinOverlayState?>(null) }
     var pinOverlayError by remember { mutableStateOf<String?>(null) }
@@ -336,7 +339,7 @@ fun ProfileSelectionScreen(
         )
 
         val mainContentInteractive = !showCreateProfile && profileToEdit == null && longPressedProfile == null &&
-            profileToDelete == null && settingsCopyTarget == null
+            profileToDelete == null && settingsCopyTarget == null && shareKeysSource == null
         AnimatedContent(
             targetState = pinOverlayState,
             transitionSpec = {
@@ -746,6 +749,24 @@ fun ProfileSelectionScreen(
                     )
                 }
 
+                val keyOwner = (keyShareAccount as? com.nuvio.tv.domain.model.AuthState.FullAccount)?.userId
+                if (keyOwner != null && profile.serverProfileId != null &&
+                    profiles.any { it.id != profile.id && it.serverProfileId != null }
+                ) {
+                    ProfileDialogButton(
+                        label = stringResource(R.string.profile_keys_action),
+                        onClick = {
+                            longPressedProfile = null
+                            shareKeysSource = profile to keyOwner
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.colors(
+                            containerColor = NuvioTheme.colors.BackgroundCard,
+                            contentColor = NuvioTheme.colors.TextPrimary
+                        )
+                    )
+                }
+
                 ProfileDialogButton(
                     label = stringResource(if (profilePinEnabled[profile.id] == true) R.string.profile_pin_change else R.string.profile_pin_set),
                     onClick = {
@@ -798,6 +819,20 @@ fun ProfileSelectionScreen(
                             contentColor = NuvioTheme.colors.TextPrimary
                         )
                     )
+                }
+            }
+        }
+
+        shareKeysSource?.let { (source, owner) ->
+            ShareProfileKeysDialog(source, profiles, isSharingKeys, onDismiss = { shareKeysSource = null }) { targets, keys, replace ->
+                viewModel.shareProfileKeys(owner, source, targets, keys, replace) { result ->
+                    shareKeysSource = null
+                    profileActionMessage = when {
+                        result?.quarantined == true -> context.getString(R.string.profile_keys_quarantine, result.changed)
+                        result == null -> context.getString(R.string.profile_keys_failed)
+                        result.accountChanged -> context.getString(R.string.profile_keys_account_changed, result.changed)
+                        else -> context.getString(R.string.profile_keys_result, result.changed, result.skipped, result.failedTargets)
+                    }
                 }
             }
         }

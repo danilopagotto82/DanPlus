@@ -21,6 +21,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -59,11 +62,14 @@ import com.nuvio.tv.core.backup.BackupDocument
 import com.nuvio.tv.core.backup.BackupHistory
 import com.nuvio.tv.core.backup.BackupPart
 import com.nuvio.tv.core.backup.PortableBackupEnvelope
+import com.nuvio.tv.core.backup.OnlineRestoreSelection
+import com.nuvio.tv.core.backup.PortableKey
 import com.nuvio.tv.ui.components.NuvioDialog
 import com.nuvio.tv.ui.components.PinPad
 import com.nuvio.tv.ui.components.pinAfterKey
 import com.nuvio.tv.ui.screens.addon.QrCodeOverlay
 import com.nuvio.tv.ui.screens.profile.ProfilePinBoxes
+import com.nuvio.tv.ui.screens.profile.label
 import com.nuvio.tv.ui.screens.settings.SettingsActionRow
 import com.nuvio.tv.ui.screens.settings.SettingsDialogActionButton
 import com.nuvio.tv.ui.screens.settings.SettingsDialogActionRow
@@ -181,6 +187,7 @@ internal fun BackupFlow(state: BackupUiState, viewModel: BackupViewModel) {
             }
             LaunchedEffect(Unit) { runCatching { cancel.requestFocus() } }
         }
+        is BackupDialog.OnlinePreview -> OnlineRestoreChoices(dialog, viewModel::dismissDialog, viewModel::applyOnlinePreview)
         is BackupDialog.PortableExport -> NuvioDialog(
             onDismiss = viewModel::dismissDialog,
             title = stringResource(R.string.backup_export_encrypted),
@@ -342,6 +349,62 @@ internal fun BackupFlow(state: BackupUiState, viewModel: BackupViewModel) {
             LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
         }
     }
+}
+
+@Composable
+private fun OnlineRestoreChoices(
+    dialog: BackupDialog.OnlinePreview,
+    onDismiss: () -> Unit,
+    onConfirm: (OnlineRestoreSelection) -> Unit
+) {
+    var profiles by remember(dialog) { mutableStateOf(dialog.profiles.keys.intersect(dialog.availableProfiles)) }
+    var keys by remember(dialog) { mutableStateOf(emptySet<PortableKey>()) }
+    var settings by remember(dialog) { mutableStateOf(true) }
+    var extras by remember(dialog) { mutableStateOf(false) }
+    val cancel = remember { FocusRequester() }
+    NuvioDialog(
+        onDismiss = onDismiss,
+        title = stringResource(R.string.backup_online_restore),
+        subtitle = stringResource(R.string.backup_online_preview),
+        width = 560.dp
+    ) {
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 310.dp)) {
+            item {
+                SettingsToggleRow(stringResource(R.string.backup_online_restore_settings), null, settings, { settings = !settings })
+            }
+            if (dialog.hasExtras) item {
+                SettingsToggleRow(stringResource(R.string.backup_online_restore_extras), null, extras, { extras = !extras })
+            }
+            items(dialog.profiles.entries.toList(), key = { "profile-${it.key}" }) { (id, name) ->
+                val available = id in dialog.availableProfiles
+                SettingsToggleRow(
+                    title = name.ifBlank { stringResource(R.string.profile_default_name, dialog.profiles.keys.indexOf(id) + 1) },
+                    subtitle = if (available) null else stringResource(R.string.backup_online_profiles),
+                    checked = id in profiles,
+                    onToggle = { profiles = if (id in profiles) profiles - id else profiles + id },
+                    enabled = available
+                )
+            }
+            items(dialog.keys.sortedBy { it.ordinal }, key = { it.name }) { key ->
+                SettingsToggleRow(
+                    title = key.label(),
+                    subtitle = if (key.global) stringResource(R.string.backup_online_global_key) else null,
+                    checked = key in keys,
+                    onToggle = { keys = if (key in keys) keys - key else keys + key }
+                )
+            }
+        }
+        val ready = settings || keys.any(PortableKey::global) ||
+            (profiles.isNotEmpty() && (extras || keys.isNotEmpty()))
+        SettingsDialogActionRow {
+            SettingsDialogActionButton(stringResource(R.string.action_cancel), onDismiss,
+                modifier = Modifier.focusRequester(cancel))
+            SettingsDialogActionButton(stringResource(R.string.backup_online_apply_selection), {
+                onConfirm(OnlineRestoreSelection(profiles, keys, settings, extras))
+            }, enabled = ready)
+        }
+    }
+    LaunchedEffect(Unit) { runCatching { cancel.requestFocus() } }
 }
 
 @Composable

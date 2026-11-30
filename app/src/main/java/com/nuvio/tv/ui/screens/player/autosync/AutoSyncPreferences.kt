@@ -3,6 +3,7 @@ package com.nuvio.tv.ui.screens.player.autosync
 import android.content.Context
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
+import com.nuvio.tv.core.backup.OnlineRestoreWindow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -59,9 +60,9 @@ internal object AutoSyncPreferences {
         return _enabled.value
     }
 
-    fun setAggressiveMode(context: Context, enabled: Boolean) {
+    fun setAggressiveMode(context: Context, enabled: Boolean) = OnlineRestoreWindow.writeSynchronously {
         ensureLoaded(context)
-        if (_aggressiveMode.value == enabled) return
+        if (_aggressiveMode.value == enabled) return@writeSynchronously
         _aggressiveMode.value = enabled
         context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -70,9 +71,9 @@ internal object AutoSyncPreferences {
             .apply()
     }
 
-    fun setEnabled(context: Context, enabled: Boolean) {
+    fun setEnabled(context: Context, enabled: Boolean) = OnlineRestoreWindow.writeSynchronously {
         ensureLoaded(context)
-        if (_enabled.value == enabled) return
+        if (_enabled.value == enabled) return@writeSynchronously
         _enabled.value = enabled
         _enabledState.value = enabled
         context.applicationContext
@@ -82,9 +83,9 @@ internal object AutoSyncPreferences {
             .apply()
     }
 
-    fun setSyncToleranceMs(context: Context, toleranceMs: Int) {
+    fun setSyncToleranceMs(context: Context, toleranceMs: Int) = OnlineRestoreWindow.writeSynchronously {
         ensureLoaded(context)
-        if (toleranceMs !in syncToleranceOptionsMs || _syncToleranceMs.value == toleranceMs) return
+        if (toleranceMs !in syncToleranceOptionsMs || _syncToleranceMs.value == toleranceMs) return@writeSynchronously
         _syncToleranceMs.value = toleranceMs
         context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

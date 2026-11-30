@@ -218,3 +218,6 @@ node --test supabase/tests/danplus-drive-recovery-index.test.mjs
 
 ## ML15/ML16 - 3.1.0 (HOLD release)
 PID 7336 exit 0; 33 JVM + 3 Node relatados PASS. Leia docs/danplus/CHECKPOINT_ML15_BACKUP_ONLINE_20261129.md e docs/danplus/AUD01_ML15_ML16_ARC4_AUDITORIA_20261129.md. Rollback duravel, paridade catalogo, ML16 e homologacao real pendentes. Preservar branch 2d95c3f e APKs 1652; nao iniciar novo Codex sem autorizacao do complemento, nao publicar.
+
+## 3.1.0 - ML16, economia maxima
+46 JVM PASS, 42 Kotlin isolados compilados, 48 XML PASS. Codex encerrado intencionalmente. Leia docs/danplus/CHECKPOINT_ML16_RESIDUAL_3_1_0.md. Gate 1653 LAB candidato, release HOLD. Sem novos agentes pagos.

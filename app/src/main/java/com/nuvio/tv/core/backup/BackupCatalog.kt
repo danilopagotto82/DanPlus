@@ -19,10 +19,29 @@ data class BackupStoreSpec(
     /** PROTECTED only: the key the owner encrypts with. */
     val keyAlias: String? = null,
     /** FILE only: the file name in front of `_<profile>.json`. */
-    val filePrefix: String? = null
+    val filePrefix: String? = null,
+    /** PROTECTED only: credentials shared by all profiles live in slot zero. */
+    val global: Boolean = false
 )
 
 object BackupCatalog {
+    private val legacySessionStores = setOf(
+        "trakt_auth_store", "wetrakr_auth", "mdblist_auth", "nuvio_simkl_auth", "real_debrid_tokens",
+        "media_servers", "floppy_auth", "server_configuration"
+    )
+    private val sessionFields = Regex("(^|_)(token|session|password|cookie|client_secret|service_role)(_|$)", RegexOption.IGNORE_CASE)
+
+    /** Keep the legacy descriptors for old files, while new exports omit stored sessions. */
+    internal fun localExport(part: BackupPart, entry: BackupEntry): BackupEntry? {
+        if (entry.store in legacySessionStores) return null
+        if (part != BackupPart.SECRETS || entry.values.isEmpty()) return entry
+        val values = entry.values.filter { (key, value) ->
+            !sessionFields.containsMatchIn(key) &&
+                (key != "real_debrid_api_key" || !OnlineBackupDocument.isRealDebridSession(value))
+        }
+        return entry.copy(values = values).takeIf { values.isNotEmpty() }
+    }
+
     private val secretKeyPattern = Regex(
         "(api_?key|token|secret|password|passwd|cookie|session|client_?id|credential|addon_urls?|poster_url_pattern|^custom_url$|_auth$|^auth_)"
     )
@@ -79,9 +98,13 @@ object BackupCatalog {
         ),
         BackupStoreSpec(BackupStoreKind.BOX_STORE, "app_onboarding", BackupPart.SETTINGS),
         BackupStoreSpec(BackupStoreKind.BOX_STORE, "appearance_v2", BackupPart.SETTINGS),
-        BackupStoreSpec(BackupStoreKind.BOX_STORE, "device_ui_preferences_v2", BackupPart.SETTINGS),
+        BackupStoreSpec(
+            BackupStoreKind.BOX_STORE, "device_ui_preferences_v2", BackupPart.SETTINGS,
+            deviceKeys = setOf("schema_version", "ui_scale_mode", "manual_ui_scale_percent",
+                "auto_scale_fine_tune_percent", "automatic_quality_tier", "quality_assessment_key")
+        ),
         BackupStoreSpec(BackupStoreKind.BOX_STORE, "seek_thumbnails", BackupPart.SETTINGS),
-        BackupStoreSpec(BackupStoreKind.BOX_STORE, "torrent_settings", BackupPart.SETTINGS),
+        BackupStoreSpec(BackupStoreKind.BOX_STORE, "torrent_settings", BackupPart.SETTINGS, deviceKeys = setOf("cache_size")),
         BackupStoreSpec(BackupStoreKind.BOX_STORE, "ui_scale_prefs", BackupPart.DEVICE),
         BackupStoreSpec(BackupStoreKind.BOX_STORE, "device_local_player_prefs", BackupPart.DEVICE),
 
@@ -101,7 +124,9 @@ object BackupCatalog {
         BackupStoreSpec(BackupStoreKind.PROTECTED, "floppy_auth", BackupPart.SECRETS, keyAlias = "com.nuvio.tv.floppy.credentials.v1"),
         BackupStoreSpec(BackupStoreKind.PROTECTED, "mdblist_auth", BackupPart.SECRETS, keyAlias = "com.nuvio.tv.mdblist.credentials.v1"),
         BackupStoreSpec(BackupStoreKind.PROTECTED, "wetrakr_auth", BackupPart.SECRETS, keyAlias = "com.nuvio.tv.wetrakr.credentials.v1"),
-        BackupStoreSpec(BackupStoreKind.PROTECTED, "danplus_seekr_key", BackupPart.SECRETS, keyAlias = "danplus_seekr_key_v1"),
+        globalKey("danplus_seekr_key"),
+        globalKey("danplus_tmdb_key"),
+        globalKey("danplus_wetrakr_client"),
         BackupStoreSpec(BackupStoreKind.PROTECTED, "scout_ask_keys", BackupPart.SECRETS, keyAlias = "scout_ask_keys_v1"),
 
         BackupStoreSpec(BackupStoreKind.FILE, "scout_taste", BackupPart.SETTINGS, filePrefix = "scout/taste")
@@ -109,6 +134,12 @@ object BackupCatalog {
 
     fun spec(kind: BackupStoreKind, name: String): BackupStoreSpec? =
         stores.firstOrNull { it.kind == kind && it.name == name }
+
+    internal fun validProtectedSlot(spec: BackupStoreSpec, slot: Int?): Boolean =
+        if (spec.global) slot == 0 else slot != null && slot >= 1
+
+    private fun globalKey(name: String) =
+        BackupStoreSpec(BackupStoreKind.PROTECTED, name, BackupPart.SECRETS, keyAlias = "${name}_v1", global = true)
 
     /** Where one key of [spec] belongs, or null when it is never copied. */
     fun partFor(spec: BackupStoreSpec, key: String): BackupPart? {

@@ -514,8 +514,10 @@ fun ThemeSettingsContent(
             onOptionSelected = { tag ->
                 val previousTag = selectedTag
                 val newTag = tag ?: ""
-                context.getSharedPreferences("app_locale", android.content.Context.MODE_PRIVATE)
-                    .edit().putString("locale_tag", newTag).apply()
+                com.nuvio.tv.core.backup.OnlineRestoreWindow.writeSynchronously {
+                    context.getSharedPreferences("app_locale", android.content.Context.MODE_PRIVATE)
+                        .edit().putString("locale_tag", newTag).apply()
+                }
                 LocaleCache.localeTag = newTag
                 selectedTag = tag
                 showLanguageDialog = false

@@ -43,16 +43,16 @@ class LocalProfileAvatars @Inject constructor(
 
     fun get(profileId: Int): String? = _avatars.value[profileId]
 
-    fun set(profileId: Int, ref: String?) {
+    fun set(profileId: Int, ref: String?) = com.nuvio.tv.core.backup.OnlineRestoreWindow.writeSynchronously {
         val clean = ref?.takeIf(PartyAvatars::isBundled)
-        if (_avatars.value[profileId] == clean) return
+        if (_avatars.value[profileId] == clean) return@writeSynchronously
         preferences.edit().apply { if (clean == null) remove(key(profileId)) else putString(key(profileId), clean) }.apply()
         _avatars.value = _avatars.value.toMutableMap().apply { if (clean == null) remove(profileId) else put(profileId, clean) }
     }
 
     override fun removeProfile(profileId: Int) = set(profileId, null)
 
-    override fun clearAllProfiles() {
+    override fun clearAllProfiles() = com.nuvio.tv.core.backup.OnlineRestoreWindow.writeSynchronously {
         preferences.edit().clear().apply()
         _avatars.value = emptyMap()
     }
