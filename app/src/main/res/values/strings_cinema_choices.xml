@@ -1,0 +1,17 @@
+<resources>
+    <string name="cinema_activate_yes_desc">The app helps choose a source that fits your preferences.</string>
+    <string name="cinema_activate_no_desc">Use your usual playback settings.</string>
+    <string name="cinema_max_desc">Follows your quality preferences and device limits. Can use larger files.</string>
+    <string name="cinema_balanced_desc">Prefers streaming releases for good everyday picture quality.</string>
+    <string name="cinema_economy_desc">Prefers 720p and Full HD to reduce data use.</string>
+    <string name="cinema_language_ask_desc">Asks whether you want dubbed or subtitled playback.</string>
+    <string name="cinema_dubbed_desc">Looks for a Portuguese audio track.</string>
+    <string name="cinema_subtitled_desc">Looks for original audio with Portuguese subtitles.</string>
+    <string name="cinema_manual_desc">Shows sources so you can choose one yourself.</string>
+    <string name="cinema_fallback_ask_desc">Asks before playing an alternative.</string>
+    <string name="cinema_auto_desc">Tries an alternative and tells you if the requested language is not confirmed.</string>
+    <string name="cinema_fhd_yes_desc">Limits automatic source selection to Full HD or lower.</string>
+    <string name="cinema_fhd_no_desc">Allows higher resolutions when supported by the device.</string>
+    <string name="cinema_remux_yes_desc">Allows larger Blu-ray copies in Maximum mode on compatible equipment and networks.</string>
+    <string name="cinema_remux_no_desc">Avoids these larger Blu-ray files.</string>
+</resources>

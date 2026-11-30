@@ -1,0 +1,17 @@
+<resources>
+    <string name="cinema_activate_yes_desc">O app ajuda a escolher uma fonte de acordo com suas preferências.</string>
+    <string name="cinema_activate_no_desc">Usa suas configurações normais de reprodução.</string>
+    <string name="cinema_max_desc">Respeita suas preferências e o seu aparelho. Pode usar arquivos maiores.</string>
+    <string name="cinema_balanced_desc">Prefere fontes de streaming, com boa qualidade para o dia a dia.</string>
+    <string name="cinema_economy_desc">Prefere 720p e Full HD para economizar internet.</string>
+    <string name="cinema_language_ask_desc">Pergunta se você quer assistir dublado ou legendado.</string>
+    <string name="cinema_dubbed_desc">Procura uma faixa de áudio em português.</string>
+    <string name="cinema_subtitled_desc">Procura áudio original com legendas em português.</string>
+    <string name="cinema_manual_desc">Mostra as fontes para você escolher.</string>
+    <string name="cinema_fallback_ask_desc">Pede sua permissão antes de reproduzir uma alternativa.</string>
+    <string name="cinema_auto_desc">Tenta uma alternativa e avisa se o idioma escolhido não estiver confirmado.</string>
+    <string name="cinema_fhd_yes_desc">Limita a escolha automática a Full HD ou menos.</string>
+    <string name="cinema_fhd_no_desc">Permite resoluções maiores quando o aparelho suporta.</string>
+    <string name="cinema_remux_yes_desc">Permite cópias maiores de Blu-ray no modo Máximo, se o aparelho e a rede forem compatíveis.</string>
+    <string name="cinema_remux_no_desc">Evita esses arquivos maiores de Blu-ray.</string>
+</resources>

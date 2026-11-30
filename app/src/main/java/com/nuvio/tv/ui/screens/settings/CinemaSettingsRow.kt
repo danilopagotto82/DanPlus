@@ -14,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
@@ -40,6 +41,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+
+private enum class CinemaChoice { ACTIVATE, QUALITY, LANGUAGE, FALLBACK, FULL_HD, REMUX }
 
 internal data class CinemaSettingsOwner(val profileId: Int, val revision: Long)
 
@@ -90,7 +93,12 @@ internal fun CinemaSettingsRow(
     if (shown != null && owner != null) {
         val context = LocalContext.current
         val device = remember { CinemaDevice.capture(context) }
-        val focus = remember { FocusRequester() }
+        val rowFocus = remember { CinemaChoice.entries.associateWith { FocusRequester() } }
+        val scroll = rememberScrollState()
+        var picker by remember(owner) { mutableStateOf<CinemaChoice?>(null) }
+        var returnFocus by remember(owner) { mutableStateOf(CinemaChoice.ACTIVATE) }
+        fun openPicker(choice: CinemaChoice) { returnFocus = choice; picker = choice }
+        fun choose(next: CinemaPreferences) { draft = next; picker = null }
         var saving by remember { mutableStateOf(false) }
         var saveFailed by remember { mutableStateOf(false) }
         val unknown = stringResource(R.string.cinema_unknown)
@@ -100,7 +108,47 @@ internal fun CinemaSettingsRow(
             null -> unknown
         }
 
-        NuvioDialog(
+        when (picker) {
+            CinemaChoice.ACTIVATE -> CinemaBooleanPicker(
+                R.string.cinema_activate, shown.enabled, R.string.cinema_activate_yes_desc, R.string.cinema_activate_no_desc,
+                onSelected = { choose(shown.copy(enabled = it)) }, onDismiss = { picker = null }
+            )
+            CinemaChoice.QUALITY -> SettingsSingleChoiceDialog(
+                title = stringResource(R.string.cinema_quality),
+                options = CinemaQuality.entries.map {
+                    SettingsPickerOption(it, stringResource(it.label), stringResource(it.description))
+                },
+                selectedValue = shown.quality,
+                onOptionSelected = { choose(shown.copy(quality = it)) },
+                onDismiss = { picker = null }, width = 520.dp
+            )
+            CinemaChoice.LANGUAGE -> SettingsSingleChoiceDialog(
+                title = stringResource(R.string.cinema_language),
+                options = listOf<CinemaLanguage?>(null, CinemaLanguage.DUBBED, CinemaLanguage.SUBTITLED).map {
+                    SettingsPickerOption(it, stringResource(it.fixedLabel), stringResource(it.fixedDescription))
+                },
+                selectedValue = shown.language,
+                onOptionSelected = { choose(shown.copy(language = it)) },
+                onDismiss = { picker = null }, width = 520.dp
+            )
+            CinemaChoice.FALLBACK -> SettingsSingleChoiceDialog(
+                title = stringResource(R.string.cinema_fallback),
+                options = CinemaFallback.entries.map {
+                    SettingsPickerOption(it, stringResource(it.label), stringResource(it.description))
+                },
+                selectedValue = shown.fallback,
+                onOptionSelected = { choose(shown.copy(fallback = it)) },
+                onDismiss = { picker = null }, width = 520.dp
+            )
+            CinemaChoice.FULL_HD -> CinemaBooleanPicker(
+                R.string.cinema_limit_fhd, shown.limitToFullHd, R.string.cinema_fhd_yes_desc, R.string.cinema_fhd_no_desc,
+                onSelected = { choose(shown.copy(limitToFullHd = it)) }, onDismiss = { picker = null }
+            )
+            CinemaChoice.REMUX -> CinemaBooleanPicker(
+                R.string.cinema_allow_remux, shown.allowRemux, R.string.cinema_remux_yes_desc, R.string.cinema_remux_no_desc,
+                onSelected = { choose(shown.copy(allowRemux = it)) }, onDismiss = { picker = null }
+            )
+            null -> NuvioDialog(
             title = stringResource(R.string.cinema_title),
             subtitle = stringResource(
                 R.string.cinema_device_summary,
@@ -113,59 +161,54 @@ internal fun CinemaSettingsRow(
         ) {
             Column(
                 verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm),
-                modifier = Modifier.verticalScroll(rememberScrollState())
+                modifier = Modifier.verticalScroll(scroll)
             ) {
-                SettingsToggleRow(
+                SettingsActionRow(
                     title = stringResource(R.string.cinema_activate),
-                    subtitle = null,
-                    checked = shown.enabled,
-                    onToggle = { draft = shown.copy(enabled = !shown.enabled) },
-                    modifier = Modifier.focusRequester(focus),
+                    subtitle = stringResource(if (shown.enabled) R.string.cinema_activate_yes_desc else R.string.cinema_activate_no_desc),
+                    value = stringResource(if (shown.enabled) R.string.cinema_on else R.string.cinema_off),
+                    onClick = { openPicker(CinemaChoice.ACTIVATE) },
+                    modifier = Modifier.focusRequester(rowFocus.getValue(CinemaChoice.ACTIVATE)),
                     enabled = !saving
                 )
                 SettingsActionRow(
                     title = stringResource(R.string.cinema_quality),
-                    subtitle = null,
+                    subtitle = stringResource(shown.quality.description),
                     value = stringResource(shown.quality.label),
-                    onClick = {
-                        draft = shown.copy(quality = CinemaQuality.entries[(shown.quality.ordinal + 1) % CinemaQuality.entries.size])
-                    },
+                    onClick = { openPicker(CinemaChoice.QUALITY) },
+                    modifier = Modifier.focusRequester(rowFocus.getValue(CinemaChoice.QUALITY)),
                     enabled = !saving
                 )
                 SettingsActionRow(
                     title = stringResource(R.string.cinema_language),
-                    subtitle = null,
+                    subtitle = stringResource(shown.language.fixedDescription),
                     value = stringResource(shown.language.fixedLabel),
-                    onClick = {
-                        draft = shown.copy(language = when (shown.language) {
-                            null -> CinemaLanguage.DUBBED
-                            CinemaLanguage.DUBBED -> CinemaLanguage.SUBTITLED
-                            CinemaLanguage.SUBTITLED -> null
-                        })
-                    },
+                    onClick = { openPicker(CinemaChoice.LANGUAGE) },
+                    modifier = Modifier.focusRequester(rowFocus.getValue(CinemaChoice.LANGUAGE)),
                     enabled = !saving
                 )
                 SettingsActionRow(
                     title = stringResource(R.string.cinema_fallback),
-                    subtitle = null,
+                    subtitle = stringResource(shown.fallback.description),
                     value = stringResource(shown.fallback.label),
-                    onClick = {
-                        draft = shown.copy(fallback = CinemaFallback.entries[(shown.fallback.ordinal + 1) % CinemaFallback.entries.size])
-                    },
+                    onClick = { openPicker(CinemaChoice.FALLBACK) },
+                    modifier = Modifier.focusRequester(rowFocus.getValue(CinemaChoice.FALLBACK)),
                     enabled = !saving
                 )
-                SettingsToggleRow(
+                SettingsActionRow(
                     title = stringResource(R.string.cinema_limit_fhd),
-                    subtitle = null,
-                    checked = shown.limitToFullHd,
-                    onToggle = { draft = shown.copy(limitToFullHd = !shown.limitToFullHd) },
+                    subtitle = stringResource(if (shown.limitToFullHd) R.string.cinema_fhd_yes_desc else R.string.cinema_fhd_no_desc),
+                    value = stringResource(if (shown.limitToFullHd) R.string.cinema_on else R.string.cinema_off),
+                    onClick = { openPicker(CinemaChoice.FULL_HD) },
+                    modifier = Modifier.focusRequester(rowFocus.getValue(CinemaChoice.FULL_HD)),
                     enabled = !saving
                 )
-                SettingsToggleRow(
+                SettingsActionRow(
                     title = stringResource(R.string.cinema_allow_remux),
-                    subtitle = stringResource(R.string.cinema_remux_hint),
-                    checked = shown.allowRemux,
-                    onToggle = { draft = shown.copy(allowRemux = !shown.allowRemux) },
+                    subtitle = stringResource(if (shown.allowRemux) R.string.cinema_remux_yes_desc else R.string.cinema_remux_no_desc),
+                    value = stringResource(if (shown.allowRemux) R.string.cinema_on else R.string.cinema_off),
+                    onClick = { openPicker(CinemaChoice.REMUX) },
+                    modifier = Modifier.focusRequester(rowFocus.getValue(CinemaChoice.REMUX)),
                     enabled = !saving
                 )
                 SettingsActionRow(
@@ -191,7 +234,11 @@ internal fun CinemaSettingsRow(
                     enabled = !saving
                 )
             }
-            LaunchedEffect(Unit) { focus.requestFocus() }
+            LaunchedEffect(returnFocus) {
+                repeat(2) { androidx.compose.runtime.withFrameNanos { } }
+                rowFocus.getValue(returnFocus).requestFocus()
+            }
+            }
         }
     }
 }
@@ -212,4 +259,38 @@ private val CinemaFallback.label: Int get() = when (this) {
     CinemaFallback.MANUAL -> R.string.cinema_manual
     CinemaFallback.ASK -> R.string.cinema_ask
     CinemaFallback.AUTOMATIC -> R.string.cinema_automatic_notice
+}
+
+
+@Composable
+private fun CinemaBooleanPicker(
+    title: Int, selected: Boolean, yesDescription: Int, noDescription: Int,
+    onSelected: (Boolean) -> Unit, onDismiss: () -> Unit
+) {
+    SettingsSingleChoiceDialog(
+        title = stringResource(title),
+        options = listOf(
+            SettingsPickerOption(true, stringResource(R.string.cinema_on), stringResource(yesDescription)),
+            SettingsPickerOption(false, stringResource(R.string.cinema_off), stringResource(noDescription))
+        ),
+        selectedValue = selected, onOptionSelected = onSelected, onDismiss = onDismiss, width = 520.dp
+    )
+}
+
+private val CinemaQuality.description: Int get() = when (this) {
+    CinemaQuality.MAXIMUM -> R.string.cinema_max_desc
+    CinemaQuality.BALANCED -> R.string.cinema_balanced_desc
+    CinemaQuality.ECONOMY -> R.string.cinema_economy_desc
+}
+
+private val CinemaLanguage?.fixedDescription: Int get() = when (this) {
+    null -> R.string.cinema_language_ask_desc
+    CinemaLanguage.DUBBED -> R.string.cinema_dubbed_desc
+    CinemaLanguage.SUBTITLED -> R.string.cinema_subtitled_desc
+}
+
+private val CinemaFallback.description: Int get() = when (this) {
+    CinemaFallback.MANUAL -> R.string.cinema_manual_desc
+    CinemaFallback.ASK -> R.string.cinema_fallback_ask_desc
+    CinemaFallback.AUTOMATIC -> R.string.cinema_auto_desc
 }
