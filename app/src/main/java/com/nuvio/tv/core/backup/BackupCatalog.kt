@@ -49,7 +49,7 @@ object BackupCatalog {
     private val neverCopiedPattern = Regex("^(migration_|last_playback_diagnostics|enable_buffer_logs|assessment_revert|audio_rejection)")
 
     private val playerDeviceKeys: Set<String> by lazy { localOnlyPlayerProfileSettingsKeys }
-    private val cinemaPortableKeys = setOf("quality", "language", "fallback")
+    private val cinemaPortableKeys = setOf("enabled", "quality", "language", "fallback")
 
     val stores: List<BackupStoreSpec> = listOf(
         profile("theme_settings"),

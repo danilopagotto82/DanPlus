@@ -83,10 +83,11 @@ internal object BackupRestoreChecks {
 
     private fun validateCinema(spec: BackupStoreSpec, part: BackupPart, values: Map<String, BackupValue>) {
         val valid = part == BackupPart.SETTINGS && values.isNotEmpty() && values.all { (key, value) ->
-            BackupCatalog.partFor(spec, key) == part && value is BackupValue.Text && when (key) {
-                "quality" -> CinemaQuality.entries.any { it.name == value.value }
-                "fallback" -> CinemaFallback.entries.any { it.name == value.value }
-                "language" -> CinemaLanguage.entries.any { it.name == value.value }
+            BackupCatalog.partFor(spec, key) == part && when (key) {
+                "enabled" -> value is BackupValue.Flag
+                "quality" -> value is BackupValue.Text && CinemaQuality.entries.any { it.name == value.value }
+                "fallback" -> value is BackupValue.Text && CinemaFallback.entries.any { it.name == value.value }
+                "language" -> value is BackupValue.Text && CinemaLanguage.entries.any { it.name == value.value }
                 else -> false
             }
         }

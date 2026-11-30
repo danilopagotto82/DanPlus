@@ -35,12 +35,12 @@ class BackupCatalogTest {
     fun `cinema backup keeps only the portable intentions`() {
         val cinema = spec(BackupStoreKind.PROFILE_STORE, "cinema_inteligente")
         val portable = mapOf(
+            "enabled" to BackupValue.Flag(true),
             "quality" to BackupValue.Text("MAXIMUM"),
             "language" to BackupValue.Text("DUBBED"),
             "fallback" to BackupValue.Text("ASK")
         )
         val local = mapOf(
-            "enabled" to BackupValue.Flag(true),
             "limit_to_full_hd" to BackupValue.Flag(true),
             "allow_remux" to BackupValue.Flag(true),
             "future_device_setting" to BackupValue.Flag(true),

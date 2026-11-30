@@ -86,6 +86,7 @@ class BackupRestoreChecksTest {
         val valid = cinemaEntry(mapOf("quality" to BackupValue.Text("BALANCED")))
         val malformed = listOf(
             valid.copy(values = mapOf("quality" to BackupValue.Flag(true))),
+            valid.copy(values = mapOf("enabled" to BackupValue.Text("true"))),
             valid.copy(values = mapOf("fallback" to BackupValue.Text("unknown"))),
             valid.copy(values = valid.values + ("allow_remux" to BackupValue.Flag(true))),
             valid.copy(values = valid.values + ("series_language|tt0000042" to BackupValue.Text("DUBBED"))),
@@ -148,6 +149,25 @@ class BackupRestoreChecksTest {
         assertEquals(false, prefs[enabled])
         assertEquals(true, prefs[fullHd])
         assertEquals(false, prefs[remux])
+    }
+
+    @Test
+    fun cinemaOptInIsPortableButHardwareRemainsLocal() {
+        val cinema = spec(BackupStoreKind.PROFILE_STORE, "cinema_inteligente")
+        val enabled = booleanPreferencesKey("enabled")
+        val remux = booleanPreferencesKey("allow_remux")
+        val values = mapOf("enabled" to BackupValue.Flag(true), "quality" to BackupValue.Text("BALANCED"))
+        val entry = cinemaEntry(values)
+        val online = requireNotNull(OnlineBackupDocument.select(BackupPart.SETTINGS,
+            entry.copy(values = values + ("allow_remux" to BackupValue.Flag(true))), false))
+        assertEquals(values, online.values)
+        BackupRestoreChecks.validateOnline(mapOf(BackupPart.SETTINGS to listOf(online)))
+        val prefs = mutablePreferencesOf(enabled to false, remux to false)
+        prefs.replacePart(cinema, BackupPart.SETTINGS, online.values)
+        assertEquals(true, prefs[enabled])
+        assertEquals(false, prefs[remux])
+        prefs.replacePart(cinema, BackupPart.SETTINGS, mapOf("quality" to BackupValue.Text("ECONOMY")))
+        assertEquals(true, prefs[enabled])
     }
 
     private fun cinemaEntry(values: Map<String, BackupValue>) =
