@@ -176,34 +176,38 @@ class OnlineBackupDocumentTest {
         }
     }
 
+    @Test fun onlinePinAllowsSixDigitsAndPreservesLongPins() {
+        val payload = OnlineBackupDocument.encode(owner, header, input, true)
+        val shortPin = "942681"
+        val envelope = PortableBackupEnvelope.sealOnline(payload, shortPin)
+        assertEquals(payload, PortableBackupEnvelope.openOnline(envelope, shortPin))
+        assertThrows(WrongBackupPinException::class.java) { PortableBackupEnvelope.openOnline(envelope, "942682") }
+        assertThrows(IllegalArgumentException::class.java) { PortableBackupEnvelope.sealOnline(payload, "94268") }
+        val longPin = "942681035724"
+        assertEquals(payload, PortableBackupEnvelope.openOnline(PortableBackupEnvelope.sealOnline(payload, longPin), longPin))
+    }
+
     @Test fun representativeEnvelopeFitsAtTheLimitAndOversizeDoesNotReplaceThePriorCopy() {
-        val catalogs = (1..7000).map { id ->
-            """{"id":"catalog-$id","title":"Synthetic catalog $id","showAllTab":true,"folders":[{"id":"folder-$id","title":"Folder $id","tileShape":"SQUARE","sources":[{"provider":"addon","addonId":"org.fixture","type":"movie","catalogId":"catalog-$id"}]}]}"""
-        }
-        fun payload(count: Int, padding: Int = 0) = OnlineBackupDocument.encode(owner, header, input + (BackupPart.SETTINGS to listOf(
+        fun payload(padding: Int) = OnlineBackupDocument.encode(owner, header, input + (BackupPart.SETTINGS to listOf(
             preference("collections", 1, "collections_json" to
-                (catalogs.take(count) + """{"id":"last","title":"Last ${"x".repeat(padding)}","folders":[]}""")
-                    .joinToString(",", "[", "]"))
+                """[{"id":"large","title":"${"x".repeat(padding)}","folders":[]}]""")
         )), true)
-        val size = PortableBackupEnvelope.sealOnline(payload(0), pin).length
-        val nearLimit = payload(0).length + (PortableBackupEnvelope.MAX_ONLINE_BYTES - size) / 4 * 3
-        var low = 0
-        var high = catalogs.size
-        assertTrue(payload(high).length > nearLimit)
-        while (high - low > 1) {
-            val middle = (low + high) / 2
-            if (payload(middle).length <= nearLimit) low = middle else high = middle
-        }
-        val padding = nearLimit - payload(low).length
-        val content = payload(low, padding)
-        var saved = PortableBackupEnvelope.sealOnline(content, pin)
-        val original = saved
-        assertTrue(saved.length in (PortableBackupEnvelope.MAX_ONLINE_BYTES - 3)..PortableBackupEnvelope.MAX_ONLINE_BYTES)
-        assertEquals(content, PortableBackupEnvelope.openOnline(saved, pin))
+        val large = payload(3 * 1024 * 1024)
+        val saved = PortableBackupEnvelope.sealOnline(large, "942681")
+        assertTrue(saved.toByteArray(Charsets.UTF_8).size > 2 * 1024 * 1024)
+        assertEquals(large, PortableBackupEnvelope.openOnline(saved, "942681"))
+        val base = payload(0)
+        val baseSize = PortableBackupEnvelope.sealOnline(base, pin).toByteArray(Charsets.UTF_8).size
+        val padding = (PortableBackupEnvelope.MAX_ONLINE_BYTES - baseSize) / 4 * 3
+        val content = payload(padding)
+        var nearLimit = PortableBackupEnvelope.sealOnline(content, pin)
+        val original = nearLimit
+        assertTrue(nearLimit.toByteArray(Charsets.UTF_8).size in (PortableBackupEnvelope.MAX_ONLINE_BYTES - 3)..PortableBackupEnvelope.MAX_ONLINE_BYTES)
+        assertEquals(content, PortableBackupEnvelope.openOnline(nearLimit, pin))
         assertThrows(OnlineBackupTooLarge::class.java) {
-            saved = PortableBackupEnvelope.sealOnline(payload(low, padding + 3), pin)
+            nearLimit = PortableBackupEnvelope.sealOnline(payload(padding + 3), pin)
         }
-        assertEquals(original, saved)
+        assertEquals(original, nearLimit)
     }
 
     private fun protected(store: String, slot: Int, text: String) =

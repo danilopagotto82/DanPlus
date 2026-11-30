@@ -42,10 +42,12 @@
     <string name="profile_keys_quarantine">%1$d chaves foram confirmadas. Reabra o DanPlus para recuperar o perfil interrompido.</string>
     <string name="profile_keys_result">Chaves copiadas: %1$d · Ignoradas: %2$d · Perfis com falhas: %3$d</string>
     <string name="backup_online_restore_error">A restauração local falhou. As alterações desta tentativa foram desfeitas.</string>
-    <string name="backup_online_size">O backup excede o limite de 2 MiB por cópia cifrada.</string>
+    <string name="backup_online_size">O backup excede o limite de 16 MiB por cópia cifrada.</string>
     <string name="backup_online_error">Backup online indisponível. Confira sua conexão e tente novamente.</string>
     <string name="backup_online_pin_failed">Este PIN não abriu a cópia. Confira o PIN ou tente a cópia anterior.</string>
     <string name="backup_online_saved">Backup online salvo.</string>
     <string name="backup_online_saved_no_keys">Backup online salvo. Nenhuma chave portátil ou addon estava disponível para incluir.</string>
     <string name="backup_online_reopen">Backup online restaurado. Reabra o DanPlus para carregar todas as preferências e chaves recuperadas.</string>
+    <string name="backup_online_pin_create">Use de 6 a 16 dígitos. Guarde este PIN para restaurar o backup online. Um PIN maior protege melhor suas chaves.</string>
+    <string name="backup_online_pin_open">Informe o PIN de 6 a 16 dígitos do backup online.</string>
 </resources>

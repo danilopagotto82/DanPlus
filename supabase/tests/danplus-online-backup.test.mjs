@@ -118,6 +118,7 @@ test("LAB SQL and Edge retain current and previous per owner across failed write
     try {
         await db.exec("create role anon; create role authenticated; create role service_role bypassrls");
         await db.exec(migration("online-backup.sql"));
+        await db.exec(migration("online-backup-capacity-16mib.sql"));
         for (const role of ["anon", "authenticated"]) {
             await db.exec("set role " + role);
             await assert.rejects(db.query("select * from danplus_backup_lab.revisions"), /permission denied/);
@@ -160,6 +161,15 @@ test("LAB SQL and Edge retain current and previous per owner across failed write
         assert.equal((await read("current", { token: "B" })).envelope, three);
         assert.equal(await status("save", { envelope: one, expected: current.revision }), 200);
         assert.equal((await read("previous")).revision, current.revision);
+        // Real AES-GCM fixture above the former 2 MiB ceiling.
+        const large = seal(JSON.stringify({ sample: "x".repeat(3 * 1024 * 1024) }), 4);
+        assert.ok(Buffer.byteLength(large) > 2 * 1024 * 1024);
+        const beforeLarge = await read("meta");
+        assert.equal(await status("save", { envelope: large, expected: beforeLarge.revision }), 200);
+        const largeRead = await read("current");
+        assert.equal(largeRead.envelope, large);
+        assert.equal((await read("previous")).revision, beforeLarge.revision);
+        assert.equal((await read("current", { token: "B" })).envelope, three);
         await db.exec("reset role");
         await db.exec(migration("online-backup.rollback.sql"));
         assert.equal((await db.query("select to_regnamespace('danplus_backup_lab') as name")).rows[0].name, null);

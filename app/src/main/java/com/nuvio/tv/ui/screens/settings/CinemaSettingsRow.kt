@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -80,6 +82,7 @@ internal fun CinemaSettingsRow(
         subtitle = stringResource(R.string.cinema_settings_subtitle),
         value = stringResource(if (settings?.enabled == true) R.string.cinema_on else R.string.cinema_off),
         onClick = { draft = settings },
+        leadingIcon = Icons.Default.Movie,
         modifier = modifier
     )
 

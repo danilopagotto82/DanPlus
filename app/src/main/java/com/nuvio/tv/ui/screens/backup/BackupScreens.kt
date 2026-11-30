@@ -611,8 +611,9 @@ private fun BackupPinOverlay(
     val support = when {
         !errorMessage.isNullOrEmpty() -> errorMessage
         busy -> stringResource(R.string.backup_pin_checking)
-        step is BackupPinStep.OnlineSave -> stringResource(if (step.first == null) R.string.backup_portable_pin_create else R.string.backup_pin_confirm_support)
-        step is BackupPinStep.PortableImport || step is BackupPinStep.OnlineRestore -> stringResource(R.string.backup_portable_pin_open)
+        step is BackupPinStep.OnlineSave -> stringResource(if (step.first == null) R.string.backup_online_pin_create else R.string.backup_pin_confirm_support)
+        step is BackupPinStep.OnlineRestore -> stringResource(R.string.backup_online_pin_open)
+        step is BackupPinStep.PortableImport -> stringResource(R.string.backup_portable_pin_open)
         step is BackupPinStep.PortableExport && step.first == null -> stringResource(R.string.backup_portable_pin_create)
         step is BackupPinStep.PortableExport -> stringResource(R.string.backup_pin_confirm_support)
         step is BackupPinStep.Restore -> stringResource(R.string.backup_pin_restore_support)
@@ -628,10 +629,11 @@ private fun BackupPinOverlay(
         }
     )
     val boxes = (pin.length + 1).coerceIn(BackupCrypto.MIN_PIN_LENGTH, BackupCrypto.MAX_PIN_LENGTH)
-    val minimum = if (step is BackupPinStep.PortableExport || step is BackupPinStep.PortableImport ||
-        step is BackupPinStep.OnlineSave || step is BackupPinStep.OnlineRestore) {
-        PortableBackupEnvelope.MIN_PIN_LENGTH
-    } else BackupCrypto.MIN_PIN_LENGTH
+    val minimum = when (step) {
+        is BackupPinStep.OnlineSave, is BackupPinStep.OnlineRestore -> PortableBackupEnvelope.MIN_ONLINE_PIN_LENGTH
+        is BackupPinStep.PortableExport, is BackupPinStep.PortableImport -> PortableBackupEnvelope.MIN_PIN_LENGTH
+        else -> BackupCrypto.MIN_PIN_LENGTH
+    }
     val canFinish = BackupCrypto.isValidPin(pin) && pin.length >= minimum && !busy
 
     fun finish() {

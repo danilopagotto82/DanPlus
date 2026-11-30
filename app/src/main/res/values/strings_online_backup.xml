@@ -42,10 +42,12 @@
     <string name="profile_keys_quarantine">%1$d keys were confirmed. Reopen DanPlus to recover the interrupted profile.</string>
     <string name="profile_keys_result">Keys copied: %1$d · Skipped: %2$d · Profiles with errors: %3$d</string>
     <string name="backup_online_restore_error">The local restore failed. Changes from this attempt were undone.</string>
-    <string name="backup_online_size">The backup exceeds the 2 MiB limit for an encrypted copy.</string>
+    <string name="backup_online_size">The backup exceeds the 16 MiB limit for an encrypted copy.</string>
     <string name="backup_online_error">Online backup unavailable. Check your connection and try again.</string>
     <string name="backup_online_pin_failed">This PIN could not open the copy. Check the PIN or try the previous copy.</string>
     <string name="backup_online_saved">Online backup saved.</string>
     <string name="backup_online_saved_no_keys">Online backup saved. There were no portable keys or add-ons to include.</string>
     <string name="backup_online_reopen">Online backup restored. Reopen DanPlus to load all restored preferences and keys.</string>
+    <string name="backup_online_pin_create">Use 6 to 16 digits. Keep this PIN to restore your online backup. A longer PIN is safer when saving keys.</string>
+    <string name="backup_online_pin_open">Enter the 6- to 16-digit PIN for your online backup.</string>
 </resources>

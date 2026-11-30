@@ -11,16 +11,17 @@ internal object PortableBackupEnvelope {
     private const val MAX_BACKUP_BYTES = 16 * 1024 * 1024
     const val MAX_FILE_BYTES = 24 * 1024 * 1024
     const val MIN_PIN_LENGTH = 12
-    const val MAX_ONLINE_BYTES = 2 * 1024 * 1024
+    const val MIN_ONLINE_PIN_LENGTH = BackupCrypto.MIN_PIN_LENGTH
+    const val MAX_ONLINE_BYTES = 16 * 1024 * 1024
 
     fun sealOnline(payload: String, pin: String): String {
         if (payload.toByteArray(Charsets.UTF_8).size > (MAX_ONLINE_BYTES / 4 * 3)) throw OnlineBackupTooLarge()
-        return sealText(pin, ONLINE_FORMAT) { payload }.also(::checkOnlineSize)
+        return sealText(pin, ONLINE_FORMAT, MIN_ONLINE_PIN_LENGTH) { payload }.also(::checkOnlineSize)
     }
 
     fun openOnline(text: String, pin: String): String {
         checkOnlineSize(text)
-        require(pin.length >= MIN_PIN_LENGTH && BackupCrypto.isValidPin(pin))
+        require(pin.length >= MIN_ONLINE_PIN_LENGTH && BackupCrypto.isValidPin(pin))
         return BackupCrypto.open(requireNotNull(inspect(text, ONLINE_FORMAT)), pin)
     }
 
@@ -40,8 +41,8 @@ internal object PortableBackupEnvelope {
         return plain
     }
 
-    private inline fun sealText(pin: String, format: String, encode: () -> String): String {
-        require(BackupCrypto.isValidPin(pin) && pin.length >= MIN_PIN_LENGTH)
+    private inline fun sealText(pin: String, format: String, minimumPinLength: Int = MIN_PIN_LENGTH, encode: () -> String): String {
+        require(BackupCrypto.isValidPin(pin) && pin.length >= minimumPinLength)
         val text = encode()
         require(text.toByteArray(Charsets.UTF_8).size <= MAX_BACKUP_BYTES)
         val box = BackupCrypto.seal(text, pin)
