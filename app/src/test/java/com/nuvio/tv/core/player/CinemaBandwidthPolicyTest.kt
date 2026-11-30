@@ -22,16 +22,16 @@ class CinemaBandwidthPolicyTest {
 
     @Test fun noMetadataOrMeasurementIsNotProofOfFit() {
         val policy = CinemaBandwidthPolicy
-        assertEquals(policy.Fit.UNKNOWN, policy.classify(null, 7200000, 40.0))
-        assertEquals(policy.Fit.UNKNOWN, policy.classify(1000, null, 40.0))
-        assertEquals(policy.Fit.UNKNOWN, policy.classify(1000, 7200000, Double.NaN))
-        assertEquals(policy.Fit.UNKNOWN, policy.classify(1000, 7200000, 0.0))
+        assertEquals(CinemaBandwidthPolicy.Fit.UNKNOWN, policy.classify(null, 7200000, 40.0))
+        assertEquals(CinemaBandwidthPolicy.Fit.UNKNOWN, policy.classify(1000, null, 40.0))
+        assertEquals(CinemaBandwidthPolicy.Fit.UNKNOWN, policy.classify(1000, 7200000, Double.NaN))
+        assertEquals(CinemaBandwidthPolicy.Fit.UNKNOWN, policy.classify(1000, 7200000, 0.0))
     }
 
     @Test fun sameSizeShorterEpisodeNeedsMoreBandwidth() {
         val policy = CinemaBandwidthPolicy
-        assertEquals(policy.Fit.WITHIN_BUDGET, policy.classify(5_000_000_000L, 7_200_000, 40.0))
-        assertEquals(policy.Fit.ABOVE_BUDGET, policy.classify(5_000_000_000L, 1_200_000, 40.0))
+        assertEquals(CinemaBandwidthPolicy.Fit.WITHIN_BUDGET, policy.classify(5_000_000_000L, 7_200_000, 40.0))
+        assertEquals(CinemaBandwidthPolicy.Fit.ABOVE_BUDGET, policy.classify(5_000_000_000L, 1_200_000, 40.0))
     }
 
     @Test fun noCandidateFitsDoesNotSilentlySelectUnsafeSource() {
