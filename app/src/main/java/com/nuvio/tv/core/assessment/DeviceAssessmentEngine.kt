@@ -1,5 +1,6 @@
 package com.nuvio.tv.core.assessment
 
+import com.nuvio.tv.domain.model.DebridStreamPreferences
 import android.app.Activity
 import android.content.Context
 import android.os.Build
@@ -70,9 +71,10 @@ object DeviceAssessmentEngine {
         diagnostics: LastPlaybackDiagnostics,
         onSweepState: (String) -> Unit,
         onSweepPassAdded: (String) -> Unit,
-        onSweepPassResult: (String, Double?, com.nuvio.tv.core.network.StreamSweepEngine.PassNote?) -> Unit
+        onSweepPassResult: (String, Double?, com.nuvio.tv.core.network.StreamSweepEngine.PassNote?) -> Unit,
+        sourcePreferences: DebridStreamPreferences? = null
     ): AssessmentResult = DiagnosticRunCoordinator.shared.run(DiagnosticRunCoordinator.COMPARISON) {
-        runOwned(context, activity, settings, diagnostics, onSweepState, onSweepPassAdded, onSweepPassResult)
+        runOwned(context, activity, settings, diagnostics, onSweepState, onSweepPassAdded, onSweepPassResult, sourcePreferences)
     }
 
 
@@ -83,12 +85,13 @@ object DeviceAssessmentEngine {
         diagnostics: LastPlaybackDiagnostics,
         onSweepState: (String) -> Unit,
         onSweepPassAdded: (String) -> Unit,
-        onSweepPassResult: (String, Double?, com.nuvio.tv.core.network.StreamSweepEngine.PassNote?) -> Unit
+        onSweepPassResult: (String, Double?, com.nuvio.tv.core.network.StreamSweepEngine.PassNote?) -> Unit,
+        sourcePreferences: DebridStreamPreferences?
     ): AssessmentResult {
         val now = System.currentTimeMillis()
 
         // --- Queryable device facts ---
-        val facts = AssessmentDeviceFacts.capture(context, activity, settings)
+        val facts = AssessmentDeviceFacts.capture(context, activity, settings, includeSourceCapabilities = sourcePreferences != null)
         val safeLimitMb = facts.safeLimitMb
         val warningLimitMb = facts.warningLimitMb
         val ramLabel = NuvioExoPlayerPerformanceHelper.getFriendlyRamLabel(context)
@@ -785,6 +788,24 @@ object DeviceAssessmentEngine {
             }
         )
 
+        val sourcePlan = sourcePreferences?.let { preferences ->
+            facts.sourceCapabilities?.let { capabilities ->
+                val bufferSeconds = AssessmentBufferRules.capacitySeconds(minOf(autoBufferMb, safeLimitMb), bitrateMbps)
+                val insufficientBuffer = bufferSeconds != null && bufferSeconds * 1_000L < settings.bufferSettings.minBufferMs
+                val ultraHdSample = diagnostics.videoResolution?.substringBefore('x')?.toIntOrNull()?.let { it >= 3840 } == true
+                val verdict = sweep?.verdictKind?.takeIf { sweepUsable }
+                val headroom = when {
+                    !ultraHdSample -> AssessmentSourceHeadroom.UNKNOWN
+                    insufficientBuffer || verdict == StreamSweepEngine.VerdictKind.CANNOT_SUSTAIN ||
+                        verdict == StreamSweepEngine.VerdictKind.MARGINAL -> AssessmentSourceHeadroom.LIMITED
+                    verdict == StreamSweepEngine.VerdictKind.LEAVE_PARALLEL_OFF ||
+                        (rec?.meetsTarget == true && rec.fitsSafeBudget) -> AssessmentSourceHeadroom.ENOUGH
+                    else -> AssessmentSourceHeadroom.UNKNOWN
+                }
+                assessSourcePreferences(preferences, capabilities, headroom)
+            }
+        }
+
         return AssessmentResult(
             timestampMs = now,
             header = header,
@@ -800,7 +821,8 @@ object DeviceAssessmentEngine {
             applyPlan = plan,
             errorText = sweep?.errorText,
             deviceFacts = facts,
-            measuredBaselineMbps = sweep?.baselineMbps?.takeIf { sweepUsable && it > 0.0 }
+            measuredBaselineMbps = sweep?.baselineMbps?.takeIf { sweepUsable && it > 0.0 },
+            sourcePlan = sourcePlan
         )
     }
 

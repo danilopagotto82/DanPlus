@@ -645,6 +645,10 @@ class PlaybackSettingsViewModel @Inject constructor(
         playerSettingsDataStore.setParallelChunkSizeKb(clampedChunkKb)
     }
 
+    suspend fun setAskPlaybackLanguage(enabled: Boolean) {
+        playerSettingsDataStore.setAskPlaybackLanguage(enabled)
+    }
+
     suspend fun setStreamAutoPlayMode(mode: StreamAutoPlayMode) {
         playerSettingsDataStore.setStreamAutoPlayMode(mode)
     }

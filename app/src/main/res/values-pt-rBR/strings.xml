@@ -4703,4 +4703,21 @@
     <string name="backup_portable_pin_create">Use de 12 a 16 dígitos. Guarde este PIN para abrir o arquivo exportado em outro aparelho.</string>
     <string name="backup_portable_pin_open">Informe o PIN de 12 a 16 dígitos deste arquivo criptografado.</string>
     <string name="backup_portable_destination">Escolha um provedor de arquivos ou envie o arquivo criptografado para o telefone.</string>
+    <string name="playback_language_ask">Perguntar idioma ao assistir</string>
+    <string name="playback_language_ask_sub">Escolha Dublado, Legendado ou Padrão antes da seleção de fonte.</string>
+    <string name="playback_language_title">Idioma da reprodução</string>
+    <string name="playback_language_dubbed">Dublado</string>
+    <string name="playback_language_subtitled">Legendado</string>
+    <string name="playback_language_default">Padrão</string>
+    <string name="playback_language_dubbed_fallback">A reprodução automática exige áudio em português anunciado pela fonte. Você pode escolher qualquer fonte aqui.</string>
+    <string name="playback_language_external">O player externo controla as faixas. O próximo episódio automático fica desativado para esta escolha de idioma.</string>
+    <string name="assessment_include_sources">Configurar também o seletor de fontes</string>
+    <string name="assessment_include_sources_sub">Revise as preferências de ordenação sugeridas com os resultados desta avaliação.</string>
+    <string name="assessment_sources_review">Revisar preferências de fontes</string>
+    <string name="assessment_sources_keep">Mantenha as preferências de fontes atuais.</string>
+    <string name="assessment_sources_resolution">Ordem das resoluções</string>
+    <string name="assessment_sources_video_format">Ordem dos formatos de vídeo</string>
+    <string name="assessment_sources_video_codec">Ordem dos codecs de vídeo</string>
+    <string name="assessment_sources_audio_format">Ordem dos formatos de áudio</string>
+    <string name="assessment_sources_order">Atual: %1$s\nSugerida: %2$s</string>
 </resources>

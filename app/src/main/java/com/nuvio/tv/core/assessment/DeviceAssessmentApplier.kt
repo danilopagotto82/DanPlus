@@ -1,5 +1,10 @@
 package com.nuvio.tv.core.assessment
 
+import com.google.gson.Gson
+import com.nuvio.tv.data.local.DebridSettingsDataStore
+import com.nuvio.tv.domain.model.DebridStreamPreferences
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import androidx.media3.common.util.UnstableApi
 import com.nuvio.tv.data.local.Dv7HandlingMode
 import com.nuvio.tv.data.local.FrameRateMatchingMode
@@ -61,6 +66,30 @@ object DeviceAssessmentApplier {
     }
 
     @androidx.annotation.OptIn(UnstableApi::class)
+    internal suspend fun applyWithSources(
+        dataStore: PlayerSettingsDataStore,
+        sourceStore: DebridSettingsDataStore,
+        plan: AssessmentApplyPlan,
+        sourcePlan: AssessmentSourcePlan,
+        profile: IntentProfileOption?,
+        safeLimitMb: Int,
+        profileId: Int,
+        inputs: AssessmentInputs?,
+        isCurrent: () -> Boolean
+    ): ApplyOutcome = mutation.withLock {
+        if (!isCurrent()) throw StaleAssessment()
+        applyOwned(dataStore, plan, profile, safeLimitMb, profileId, sourceStore, sourcePlan, isCurrent) { before ->
+            if (inputs != null) {
+                val (savedSettings, diagnostics) = dataStore.assessmentInputValuesForProfile(profileId).first()
+                if (!inputs.matches(before, diagnostics) || !inputs.matches(savedSettings, diagnostics)) {
+                    throw StaleAssessment()
+                }
+            }
+            if (!isCurrent()) throw StaleAssessment()
+        }
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
     suspend fun apply(
         dataStore: PlayerSettingsDataStore,
         plan: AssessmentApplyPlan,
@@ -75,13 +104,40 @@ object DeviceAssessmentApplier {
     private suspend fun applyOwned(
         dataStore: PlayerSettingsDataStore, plan: AssessmentApplyPlan,
         profile: IntentProfileOption?, safeLimitMb: Int, profileId: Int,
+        sourceStore: DebridSettingsDataStore? = null,
+        sourcePlan: AssessmentSourcePlan? = null,
+        sourceCurrent: () -> Boolean = { true },
         validateBeforeWrite: suspend (PlayerSettings) -> Unit = {}
     ): ApplyOutcome {
         val before = dataStore.playerSettingsForProfile(profileId).first()
         validateBeforeWrite(before)
-        dataStore.setAssessmentRevertSnapshot(snapshotJson(before), profileId = profileId)
-
+        val sourceChanges = sourcePlan?.takeIf { it.fields.isNotEmpty() }
         var written = 0
+        if (sourceChanges == null) {
+            dataStore.setAssessmentRevertSnapshot(snapshotJson(before), profileId = profileId)
+        } else {
+            val store = checkNotNull(sourceStore)
+            // Keep the existing snapshot intact if the source compare-and-set is refused.
+            withContext(NonCancellable) {
+                val previous = dataStore.assessmentRevertSnapshotForProfile(profileId).first()
+                if (!sourceCurrent()) throw StaleAssessment()
+                dataStore.setAssessmentRevertSnapshot(snapshotJson(before, sourceChanges), profileId = profileId)
+                val accepted = try {
+                    store.updateAssessmentStreamPreferences(profileId, sourceChanges.before, sourceCurrent) {
+                        sourceChanges.recommended
+                    }
+                } catch (error: Exception) {
+                    dataStore.setAssessmentRevertSnapshot(previous, profileId = profileId)
+                    throw error
+                }
+                if (!accepted) {
+                    dataStore.setAssessmentRevertSnapshot(previous, profileId = profileId)
+                    throw StaleAssessment()
+                }
+            }
+            written = sourceChanges.fields.size
+        }
+
         suspend fun step(block: suspend () -> Unit) {
             block()
             written += 1
@@ -161,11 +217,34 @@ object DeviceAssessmentApplier {
     suspend fun revert(dataStore: PlayerSettingsDataStore, profileId: Int = dataStore.activeProfileId): Boolean =
         mutation.withLock { revertOwned(dataStore, profileId) }
 
-    private suspend fun revertOwned(dataStore: PlayerSettingsDataStore, profileId: Int): Boolean {
+    internal suspend fun revertWithSources(
+        dataStore: PlayerSettingsDataStore, sourceStore: DebridSettingsDataStore, profileId: Int, isCurrent: () -> Boolean
+    ): Boolean = mutation.withLock {
+        if (!isCurrent()) throw StaleAssessment()
+        revertOwned(dataStore, profileId, sourceStore, isCurrent)
+    }
+
+    private suspend fun revertOwned(
+        dataStore: PlayerSettingsDataStore, profileId: Int,
+        sourceStore: DebridSettingsDataStore? = null, isCurrent: () -> Boolean = { true }
+    ): Boolean {
         val json = dataStore.assessmentRevertSnapshotForProfile(profileId).first() ?: return false
         val snap = runCatching { JSONObject(json) }.getOrNull() ?: run {
             dataStore.setAssessmentRevertSnapshot(null, profileId = profileId)
             return false
+        }
+
+        if (snap.has("sourcePreferencesBefore") && snap.has("sourcePreferencesAfter")) {
+            val store = sourceStore ?: return false
+            val gson = Gson()
+            val before = gson.fromJson(snap.getJSONObject("sourcePreferencesBefore").toString(), DebridStreamPreferences::class.java)
+            val after = gson.fromJson(snap.getJSONObject("sourcePreferencesAfter").toString(), DebridStreamPreferences::class.java)
+            val sourcePlan = AssessmentSourcePlan(before, after)
+            if (!store.updateAssessmentStreamPreferences(profileId, expected = null, isCurrent = isCurrent, update = sourcePlan::restore)) {
+                throw StaleAssessment()
+            }
+        } else if (!isCurrent()) {
+            throw StaleAssessment()
         }
 
         // The mode preset below also rewrites rewind duration. Older snapshots
@@ -208,8 +287,13 @@ object DeviceAssessmentApplier {
         return true
     }
 
-    private fun snapshotJson(s: PlayerSettings): String = JSONObject().apply {
+    private fun snapshotJson(s: PlayerSettings, sourcePlan: AssessmentSourcePlan? = null): String = JSONObject().apply {
         put("timestampMs", System.currentTimeMillis())
+        if (sourcePlan != null) {
+            val gson = Gson()
+            put("sourcePreferencesBefore", JSONObject(gson.toJson(sourcePlan.before)))
+            put("sourcePreferencesAfter", JSONObject(gson.toJson(sourcePlan.recommended)))
+        }
         put("nuvioPerformanceModeEnabled", s.nuvioPerformanceModeEnabled)
         put("bufferEngineEnabled", s.bufferEngineEnabled)
         put("parallelNetworkEnabled", s.parallelNetworkEnabled)

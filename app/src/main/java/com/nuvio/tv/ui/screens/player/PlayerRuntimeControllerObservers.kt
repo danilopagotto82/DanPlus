@@ -1,5 +1,7 @@
 package com.nuvio.tv.ui.screens.player
 
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 import android.util.Log
 import com.nuvio.tv.core.build.IssueReports
 import com.nuvio.tv.core.player.OpenSubtitlesHasher
@@ -56,7 +58,7 @@ internal suspend fun PlayerRuntimeController.fetchAddonSubtitlesNow(
     // Confirm against the store before denying; zero cost when already enabled.
     if (!addonSubtitlesEnabled) {
         addonSubtitlesEnabled =
-            playerSettingsDataStore.playerSettings.firstOrNull()?.addonSubtitlesEnabled == true
+            effectivePlayerSettings().addonSubtitlesEnabled
         // Stream sidecar subtitles ride on the stream itself,
         // not on an addon fetch, so they are surfaced even when addon subtitles are off.
         if (!addonSubtitlesEnabled) return withStreamSidecarSubtitles(emptyList())
@@ -146,7 +148,7 @@ internal fun PlayerRuntimeController.fetchAddonSubtitles() {
         // The gate check runs inside the coroutine so it can
         // suspend to confirm against the store (see fetchAddonSubtitlesNow).
         if (!addonSubtitlesEnabled &&
-            playerSettingsDataStore.playerSettings.firstOrNull()?.addonSubtitlesEnabled != true
+            !effectivePlayerSettings().addonSubtitlesEnabled
         ) {
             publishStreamSidecarSubtitlesWithoutAddonFetch()
             return@launch
@@ -382,6 +384,8 @@ internal fun PlayerRuntimeController.observeEpisodeWatchProgress() {
 internal fun PlayerRuntimeController.observeSubtitleSettings() {
     scope.launch {
         playerSettingsDataStore.runtimePlayerSettings
+            .filter { !languageChoice.usesSessionTracks || (it.profileId == profileId && playbackProfileCurrent()) }
+            .map { it.copy(settings = languageChoice.playerSettings(it.settings)) }
             .onEach { snapshot ->
                 currentPlayerSettingsForReport = snapshot.settings
                 hasObservedPlayerSettings = true

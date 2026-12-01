@@ -1,5 +1,6 @@
 package com.nuvio.tv.ui.navigation
 
+import com.nuvio.tv.core.player.PlaybackLanguageChoice
 import android.os.SystemClock
 import com.nuvio.tv.ui.theme.NuvioMotion
 import com.nuvio.tv.ui.components.PlaybackAvailabilityProvider
@@ -231,6 +232,7 @@ private fun PlaybackNavHost(
                             .takeIf { it > 0L && !isShortPlaceholderDuration(it) }
                             ?.let { (it / 60_000L).toInt() },
                         manualSelection = manualSelection,
+                        requestLanguage = manualSelection,
                         returnToDetailOnBack = item.progress.contentType.equals("series", ignoreCase = true),
                         returnToHomeOnBack = true,
                         startFromBeginning = startFromBeginning,
@@ -252,6 +254,7 @@ private fun PlaybackNavHost(
                         contentName = item.info.name,
                         runtime = null,
                         manualSelection = manualSelection,
+                        requestLanguage = manualSelection,
                         returnToDetailOnBack = item.info.contentType.equals("series", ignoreCase = true),
                         returnToHomeOnBack = true,
                         startFromBeginning = startFromBeginning,
@@ -474,6 +477,7 @@ private fun PlaybackNavHost(
                             contentName = title,
                             runtime = runtime,
                             manualSelection = true,
+                            requestLanguage = true,
                             returnToDetailOnBack = contentType.equals("series", ignoreCase = true),
                             contentLanguage = contentLanguage
                         )
@@ -575,6 +579,8 @@ private fun PlaybackNavHost(
                     nullable = true
                     defaultValue = "false"
                 },
+                navArgument("languageChoice") { type = NavType.StringType; defaultValue = "" },
+                navArgument("requestLanguage") { type = NavType.StringType; defaultValue = "false" },
                 navArgument("pickForMe") {
                     type = NavType.StringType
                     nullable = true
@@ -623,6 +629,7 @@ private fun PlaybackNavHost(
                 ?.toBooleanStrictOrNull() == true
             StreamScreen(
                 startFromBeginning = startFromBeginning,
+                onLanguagePickerDismiss = { navController.popBackStack() },
                 restoreSourceSelection = restoreSourceSelection,
                 onSourceSelectionRestoreHandled = {
                     streamSavedState[SOURCE_SELECTION_RESTORE_STATE_KEY] = false
@@ -699,7 +706,8 @@ private fun PlaybackNavHost(
                                     ?: SystemClock.elapsedRealtime(),
                                 profileId = playbackInfo.profileId,
                                 audioDelayMs = playbackInfo.audioDelayMs,
-                                audioDelayLanguage = playbackInfo.audioDelayLanguage
+                                audioDelayLanguage = playbackInfo.audioDelayLanguage,
+                                languageChoice = playbackInfo.languageChoice
                             )
                         )
                     }
@@ -745,7 +753,8 @@ private fun PlaybackNavHost(
                                     ?: SystemClock.elapsedRealtime(),
                                 profileId = playbackInfo.profileId,
                                 audioDelayMs = playbackInfo.audioDelayMs,
-                                audioDelayLanguage = playbackInfo.audioDelayLanguage
+                                audioDelayLanguage = playbackInfo.audioDelayLanguage,
+                                languageChoice = playbackInfo.languageChoice
                             )
                         ) {
                             popUpTo(Screen.Stream.route) { inclusive = true }
@@ -913,6 +922,7 @@ private fun PlaybackNavHost(
                     nullable = true
                     defaultValue = null
                 },
+                navArgument("languageChoice") { type = NavType.StringType; defaultValue = "" },
                 navArgument("audioDelayLanguage") {
                     type = NavType.StringType
                     nullable = true
@@ -1058,7 +1068,9 @@ private fun PlaybackNavHost(
                                         manualSelection = true,
                                         returnToDetailOnBack = returnToDetailOnBack,
                                         returnToHomeOnBack = returnToHomeOnBack,
-                                        profileId = args?.getString("profileId")?.toIntOrNull()
+                                        profileId = args?.getString("profileId")?.toIntOrNull(),
+                                        languageChoice = PlaybackLanguageChoice.fromRoute(args?.getString("languageChoice"))
+                                            ?: PlaybackLanguageChoice.DEFAULT
                                     )
                                 ) {
                                     popUpTo(Screen.Stream.route) { inclusive = true }
@@ -1112,7 +1124,9 @@ private fun PlaybackNavHost(
                             runtime = null,
                             returnToDetailOnBack = returnToDetailOnBack,
                             returnToHomeOnBack = returnToHomeOnBack,
-                            profileId = args?.getString("profileId")?.toIntOrNull()
+                            profileId = args?.getString("profileId")?.toIntOrNull(),
+                            languageChoice = PlaybackLanguageChoice.fromRoute(args?.getString("languageChoice"))
+                                ?: PlaybackLanguageChoice.DEFAULT
                         )
                         navController.navigate(route) {
                             popUpTo(Screen.Player.route) { inclusive = true }
@@ -1242,7 +1256,9 @@ private fun PlaybackNavHost(
                                     ?.toBooleanStrictOrNull() == true,
                                 returnToHomeOnBack = args?.getString("returnToHomeOnBack")
                                     ?.toBooleanStrictOrNull() == true,
-                                profileId = args?.getString("profileId")?.toIntOrNull()
+                                profileId = args?.getString("profileId")?.toIntOrNull(),
+                                languageChoice = PlaybackLanguageChoice.fromRoute(args?.getString("languageChoice"))
+                                    ?: PlaybackLanguageChoice.DEFAULT
                             )
 
                             navController.navigate(route) {

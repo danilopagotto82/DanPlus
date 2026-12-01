@@ -246,12 +246,20 @@ fun AdvancedSettingsContent(
     // cards out of composition can't destroy them (lazy items are disposed;
     // the screen composable is not), and a mid-run scroll can't cancel the
     // sweep (the run launches on this screen's scope).
-    val activeProfileId by remember(context) {
+    val assessmentProfileManager = remember(context) {
         dagger.hilt.android.EntryPointAccessors.fromApplication(
             context.applicationContext, ProfileManagerEntryPoint::class.java
-        ).profileManager().activeProfileId
-    }.collectAsStateWithLifecycle()
-    val assessmentState = remember(activeProfileId) { DeviceAssessmentState() }
+        ).profileManager()
+    }
+    val activeProfileId by assessmentProfileManager.activeProfileId.collectAsStateWithLifecycle()
+    val activeProfileRevision by assessmentProfileManager.profileSelectionRevision.collectAsStateWithLifecycle()
+    val assessmentState = remember(activeProfileId, activeProfileRevision) { DeviceAssessmentState() }
+    fun assessedOwnerGuard(): () -> Boolean {
+        val owner = activeProfileId
+        val revision = activeProfileRevision
+        return { assessmentProfileManager.activeProfileId.value == owner &&
+            assessmentProfileManager.profileSelectionRevision.value == revision }
+    }
     DisposableEffect(assessmentState) { onDispose { assessmentState.cancel() } }
     LaunchedEffect(networkRevision, assessmentState, streamDiagnostic) {
         connectionType = getConnectionType(context)
@@ -721,7 +729,8 @@ fun AdvancedSettingsContent(
                     networkIdentity = { networkMonitor.token() },
                     inputIdentity = { latestAssessmentInputs },
                     deviceFactsCurrent = { assessed -> assessmentFactsCurrent(context, dvPlayerSettings, assessed) },
-                    networkLabel = routeLabel(context.getString(R.string.assessment_default_network))
+                    networkLabel = routeLabel(context.getString(R.string.assessment_default_network)),
+                    profileCurrent = assessedOwnerGuard()
                 )
             },
             onCancel = { assessmentState.cancel() },
@@ -729,7 +738,10 @@ fun AdvancedSettingsContent(
                 runApplyAssessment(scope = scope, context = context, state = assessmentState)
             },
             onRevert = {
-                runRevertAssessment(scope = scope, context = context, state = assessmentState)
+                runRevertAssessment(
+                    scope = scope, context = context, state = assessmentState,
+                    sourceStore = assessmentDebridStore(context), profileCurrent = assessedOwnerGuard()
+                )
             }
         )
 

@@ -221,3 +221,29 @@ PID 7336 exit 0; 33 JVM + 3 Node relatados PASS. Leia docs/danplus/CHECKPOINT_ML
 
 ## 3.1.0 - ML16, economia maxima
 46 JVM PASS, 42 Kotlin isolados compilados, 48 XML PASS. Codex encerrado intencionalmente. Leia docs/danplus/CHECKPOINT_ML16_RESIDUAL_3_1_0.md. Gate 1653 LAB candidato, release HOLD. Sem novos agentes pagos.
+
+## 30/11/2026 — Configurador Nativo R1 — retomada
+- HEAD de5e2ae280c981b8f562eb5b69a95d7273640744; branch feat/source-configurator-r1-20261130; branch regressão feat/nuvio-subtitle-r1-20261130 preservada.
+- Commander Hotmail DaN online. Operação antiga 99524cd8-07c9-4522-a29b-89d5191f0854 not_found duas vezes; arquivos ausentes na consulta. Nova escrita exclusiva CreateNew confirmada: PlaybackLanguageChoice.kt e PlaybackLanguageChoiceTest.kt (6 testes novos NÃO TESTADOS).
+- Regressão anterior conferida: 1209 XML, 9832 testes, 9820 PASS, 12 skipped, 0 falhas/erros e log BUILD SUCCESSFUL. Não repetida.
+- Auditoria: Regex/Binge bypass, rank nativo não usa todos requisitos Direct Debrid, metadados externos não comprovam ausência de legenda embutida; DEFAULT deve preservar comportamento. Avaliação dispõe de snapshot por perfil.
+- Gradle 8388/9168 identificado em D:/NuvioHTPC-Brasil; não interromper. Codex autenticado, workspace-write, raciocínio alto, exclusivamente patch/revisão, sem Gradle. Log source-configurator-r1-codex.jsonl em evidências. Consultar processo/log antes de outro escritor. Build/testes/smoke pendentes; sem OTA.
+## 30/11/2026 — Configurador R1 — retomada sem Codex
+- Codex 10488/18300 encerrou EXIT=1 por limite de utilização; 47 arquivos no patch incompleto. Nenhum crédito novo.
+- Snapshot verificado SHA-256 dos 47 arquivos em D:/APK/Evidencias/DanPlus_1655_1657_NuvioSubtitle/source-configurator-r1-interrupted-snapshot; MANIFEST.json.
+- Gate focado 01 PID 10648: FAIL compilação Kotlin (sintaxe Home/Detalhes e inferência buildSet HDR), nenhum teste executado. Log source-configurator-r1-focused-01.log, exit 1.
+- Patch mínimo confirmado: HomeScreen, MetaDetailsScreen, AssessmentDeviceFacts e DirectDebridStreamFilter (remoção de título sem distinção de caixa e padrões duplicados). Adicionados PlaybackLanguageSelectionIntegrationTest (6 testes) e AssessmentSourcePlanTest (5 testes). Junto dos seis originais: 17 testes novos, ainda NÃO TESTADOS.
+- git diff --check PASS; sem commit, assemble, APK, instalação ou OTA. Próxima ação: consultar gate focado 02 e corrigir apenas falhas reais. Nunca iniciar outro Gradle/escritor concorrente.
+## 30/11/2026 — R1 gate focado 02 aprovado / propostas R2
+- Gate PID 9440, Gradle EXIT=0, BUILD SUCCESSFUL in 10m4s; 21 XML, 200 testes PASS, 0 falhas/erros/skips, incluidos 17 novos (6+6+5). Evidencias XML preservadas em source-configurator-r1-focused-02-xml. Nao equivale a regressao integral nem APK/smoke.
+- git diff --check PASS; base HEAD de5e2ae; sem commit/OTA. Propostas abaixo sao planejamento, nao implementadas.
+- R2 candidato: selecionar 1+ addons confiaveis por perfil/idioma, pela identidade instalada, opt-in, ordem nativa. Metadados explicitos incompatíveis prevalecem; desconhecido pode usar confianca consentida e confirmar faixas reais. Sem deduzir idioma de bandeira isolada. Preservar regras de grupos/regex e fallback manual.
+- AIOStreams release latest v2.38.1 (14/11/2026), docs/main e parser streamExpression.ts confirmam audioTracks/subtitleTracks/mediaInfoQuality/mediaInfoSource, RemuxDB e formatter. Verificar tag fixada e contrato real Nexus antes de patch, sem ler ou registrar tokens/URLs privadas. Usar metadados separados por tipo e origem; PT-BR depois pt; legendas embutidas antes externas; REMUX sem info continua elegivel. Grupos preferencias, nao prova.
+- R2 candidato: aproveitar teste nativo imagem/som e evidencias por dispositivo/rota HDMI, passthrough por codec, sem novo motor de teste. Reavaliar diante de mudanca de rota; desconhecido preserva preferencia.
+- R2 candidato: validar binge, proximo episodio, troca manual de fonte, sessao/perfil; preservar ordem e fonte nativas quando compativeis.
+- R2 candidato: homologacao visual real Shield/Fire, captura D-pad/foco/Voltar; sem aprovar por mockup ou build.
+- Proxima decisao: manter R1 como checkpoint aprovado de testes focados, auditar contrato real Nexus e decidir escopo R2 antes do unico gate de APK. Sem nova compra de Codex. Sem implementacao R2 nesta consulta.
+## Gate APK R1 — escopo congelado
+- Propostas R2 adiadas; nao duplicar filtros, ordenacao, maratona ou metadados. Nenhum patch R2.
+- Candidato local 3.1.5/1658 escolhido para ultrapassar 1657; APKs preservados 1653 confirmados por hash; ADB sem dispositivos conectados nesta consulta, versao instalada atual nao conferida.
+- Gate reutiliza script de assinatura validado, regressao integral da nova base, Shield arm64 e Fire armv7 sequenciais. Sem OTA, sem instalacao automatica. Build e smoke pendentes.

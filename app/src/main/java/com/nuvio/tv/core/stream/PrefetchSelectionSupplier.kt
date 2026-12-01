@@ -95,7 +95,7 @@ class PrefetchSelectionSupplier @Inject constructor(
         preferredServerNames: Set<String>
     ): PrefetchedSelection? {
         val settings = playerSettingsDataStore.playerSettings.first()
-        if (settings.streamAutoPlayMode == StreamAutoPlayMode.MANUAL) return null
+        if (settings.askPlaybackLanguage || settings.streamAutoPlayMode == StreamAutoPlayMode.MANUAL) return null
 
         val installedAddonOrder = addonRepository.getInstalledAddons()
             .first()

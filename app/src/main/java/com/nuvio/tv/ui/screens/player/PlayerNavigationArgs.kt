@@ -1,5 +1,6 @@
 package com.nuvio.tv.ui.screens.player
 
+import com.nuvio.tv.core.player.PlaybackLanguageChoice
 import androidx.lifecycle.SavedStateHandle
 import org.json.JSONArray
 import java.net.URLDecoder
@@ -40,6 +41,7 @@ internal data class PlayerNavigationArgs(
     val profileId: Int?,
     val audioDelayMs: Int? = null,
     val audioDelayLanguage: String? = null,
+    val languageChoice: PlaybackLanguageChoice = PlaybackLanguageChoice.DEFAULT,
     val sourceSelectedAutomatically: Boolean = false
 ) {
     val torrentTrackers: List<String>
@@ -104,6 +106,8 @@ internal data class PlayerNavigationArgs(
                 profileId = savedStateHandle.get<String>("profileId")?.toIntOrNull(),
                 audioDelayMs = savedStateHandle.get<String>("audioDelayMs")?.toIntOrNull(),
                 audioDelayLanguage = decodedOrNull("audioDelayLanguage"),
+                languageChoice = PlaybackLanguageChoice.fromRoute(savedStateHandle.get<String>("languageChoice"))
+                    ?: PlaybackLanguageChoice.DEFAULT,
                 sourceSelectedAutomatically = savedStateHandle.get<String>("autoPlayNav")?.toBooleanStrictOrNull() == true
             )
         }

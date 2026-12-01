@@ -218,9 +218,10 @@ private suspend fun PlayerRuntimeController.enrichDescriptionFromTmdb(id: String
         val tmdbLang = normalizeLanguageCode(enrichment.language)
         if (tmdbLang != null) {
             contentLanguage = tmdbLang
-            val hasUserAudioSelection = persistedTrackPreference?.audio != null
+            val hasUserAudioSelection = persistedTrackPreference?.audio != null ||
+                (languageChoice.usesSessionTracks && rememberedTrackPreference?.audio != null)
             if (!hasUserAudioSelection) {
-                val playerSettings = playerSettingsDataStore.playerSettings.first()
+                val playerSettings = effectivePlayerSettings()
                 if (playerSettings.preferredAudioLanguage == AudioLanguageOption.ORIGINAL) {
                     val resolved = resolvePreferredAudioLanguages(
                         preferredAudioLanguage = playerSettings.preferredAudioLanguage,
@@ -512,6 +513,7 @@ internal fun PlayerRuntimeController.maybePrefetchNextEpisodeForBinge(
         source = "binge_lookahead",
         background = true,
         rank = { groups ->
+            if (languageChoice.usesSessionTracks) return@prefetch null
             // Mirror what the press SETTLES on, which is not its first
             // attempt. PlayerRuntimeControllerStreams tries
             // tryBingeGroupOnly opportunistically while the scrape is still
@@ -552,7 +554,7 @@ internal fun PlayerRuntimeController.maybePrepareNextEpisodeFromAccount(
     season: Int?,
     episode: Int?
 ) {
-    if (!NextEpisodeAccountLinks.mayTry(videoId)) return
+    if (languageChoice.usesSessionTracks || !NextEpisodeAccountLinks.mayTry(videoId)) return
     val selection = com.nuvio.tv.core.stream.StreamPrefetchCache.selectionFor(type, videoId, season, episode) ?: return
     NextEpisodeAccountLinks.markTried(videoId)
     scope.launch {
@@ -590,7 +592,7 @@ internal fun PlayerRuntimeController.maybeStartNextEpisodeThumbnails(
     season: Int?,
     episode: Int?
 ) {
-    if (_exoPlayer == null) return
+    if (languageChoice.usesSessionTracks || _exoPlayer == null) return
     if (nextEpisodeThumbsFailedFor == videoId || NextEpisodeThumbs.attempted(videoId)) return
     val now = android.os.SystemClock.elapsedRealtime()
     if (now - nextEpisodeThumbsLookAtMs < 10_000L) return

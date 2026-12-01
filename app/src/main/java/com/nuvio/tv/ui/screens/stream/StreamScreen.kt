@@ -2,6 +2,7 @@
 
 package com.nuvio.tv.ui.screens.stream
 
+import com.nuvio.tv.core.player.PlaybackLanguageChoice
 import com.nuvio.tv.core.util.TtffTrace
 import android.content.Intent
 import android.net.Uri
@@ -141,9 +142,13 @@ fun StreamScreen(
     onSourceSelectionRestoreHandled: () -> Unit = {},
     onBackPress: () -> Unit,
     onStreamSelected: (StreamPlaybackInfo) -> Unit,
-    onAutoPlayResolved: (StreamPlaybackInfo) -> Unit
+    onAutoPlayResolved: (StreamPlaybackInfo) -> Unit,
+    onLanguagePickerDismiss: () -> Unit = onBackPress
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val showLanguagePicker by viewModel.languagePicker.collectAsStateWithLifecycle()
+    val playbackScopeExpired by viewModel.playbackScopeExpired.collectAsStateWithLifecycle()
+    LaunchedEffect(playbackScopeExpired) { if (playbackScopeExpired) onLanguagePickerDismiss() }
     val mixHasNoSources by viewModel.mixHasNoSources.collectAsStateWithLifecycle()
     LaunchedEffect(mixHasNoSources) { if (mixHasNoSources) onBackPress() }
     val pluginSearchSummary by viewModel.pluginSearchSummary.collectAsStateWithLifecycle()
@@ -225,6 +230,7 @@ fun StreamScreen(
     }
 
     suspend fun routePlayback(playbackInfo: StreamPlaybackInfo) {
+        if (!viewModel.canHandOffPlayback()) return
         if (openExternalInBrowser(playbackInfo)) {
             return
         }
@@ -255,6 +261,7 @@ fun StreamScreen(
     }
 
     suspend fun routeAutoPlay(playbackInfo: StreamPlaybackInfo) {
+        if (!viewModel.canHandOffPlayback()) return
         if (openExternalInBrowser(playbackInfo)) {
             viewModel.onEvent(StreamScreenEvent.OnAutoPlayConsumed)
             return
@@ -321,7 +328,7 @@ fun StreamScreen(
             viewModel.onEvent(StreamScreenEvent.OnAutoPlayConsumed)
             return@LaunchedEffect
         }
-        val playbackInfo = viewModel.resolveStreamForPlayback(stream)
+        val playbackInfo = viewModel.resolveStreamForPlayback(stream, automatic = true)
         if (playbackInfo == null) {
             viewModel.onEvent(StreamScreenEvent.OnAutoPlayConsumed)
             return@LaunchedEffect
@@ -424,6 +431,11 @@ fun StreamScreen(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
+    }
+
+    if (showLanguagePicker) {
+        PlaybackLanguageDialog(onChoice = viewModel::choosePlaybackLanguage, onDismiss = onLanguagePickerDismiss)
+        return
     }
 
     val partyBlocked by viewModel.partyBlocked.collectAsState()
@@ -543,6 +555,7 @@ fun StreamScreen(
                     },
                     isLoading = uiState.isLoading,
                     resumeText = resumeText,
+                    dubbedManual = !uiState.isLoading && viewModel.languageChoice == PlaybackLanguageChoice.DUBBED,
                     error = uiState.error,
                     streams = uiState.filteredStreams,
                     partyFingerprint = viewModel.partyFingerprint,
@@ -853,6 +866,7 @@ private const val FOCUS_WARM_SETTLE_MS = 500L
 private fun RightStreamSection(
     isLoading: Boolean,
     resumeText: String?,
+    dubbedManual: Boolean,
     error: String?,
     streams: List<Stream>,
     partyFingerprint: com.nuvio.tv.core.party.PartyFingerprint? = null,
@@ -972,6 +986,14 @@ private fun RightStreamSection(
     ) {
         resumeText?.let { text ->
             StreamResumePill(text = text, modifier = Modifier.padding(bottom = NuvioTheme.spacing.sm))
+        }
+        if (dubbedManual) {
+            Text(
+                text = stringResource(R.string.playback_language_dubbed_fallback),
+                style = MaterialTheme.typography.bodySmall,
+                color = NuvioTheme.colors.TextSecondary,
+                modifier = Modifier.padding(bottom = NuvioTheme.spacing.sm)
+            )
         }
         val chipRowHeight = NuvioTheme.spacing.huge
 
@@ -1687,6 +1709,39 @@ internal fun StreamResultSurface(
             shape = CardDefaults.shape(shape = RoundedCornerShape(NuvioTheme.radii.md)),
             scale = CardDefaults.scale(focusedScale = 1f)
         ) { content() }
+    }
+}
+
+@Composable
+private fun PlaybackLanguageDialog(
+    onChoice: (PlaybackLanguageChoice) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val firstChoice = remember { FocusRequester() }
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier.width(400.dp)
+                .clip(RoundedCornerShape(NuvioTheme.radii.xl))
+                .background(NuvioTheme.colors.BackgroundCard)
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(stringResource(R.string.playback_language_title), style = MaterialTheme.typography.headlineSmall)
+            com.nuvio.tv.ui.components.PanelActionRow(
+                label = stringResource(R.string.playback_language_dubbed),
+                onClick = { onChoice(PlaybackLanguageChoice.DUBBED) },
+                focusRequester = firstChoice
+            )
+            com.nuvio.tv.ui.components.PanelActionRow(
+                label = stringResource(R.string.playback_language_subtitled),
+                onClick = { onChoice(PlaybackLanguageChoice.SUBTITLED) }
+            )
+            com.nuvio.tv.ui.components.PanelActionRow(
+                label = stringResource(R.string.playback_language_default),
+                onClick = { onChoice(PlaybackLanguageChoice.DEFAULT) }
+            )
+            LaunchedEffect(Unit) { firstChoice.requestFocus() }
+        }
     }
 }
 

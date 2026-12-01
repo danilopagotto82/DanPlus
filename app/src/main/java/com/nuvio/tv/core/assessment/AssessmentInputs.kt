@@ -21,6 +21,6 @@ internal class AssessmentInputs private constructor(
                 s.dv5ToDv81Enabled, s.stripHdr10PlusSei, s.forceOpticalPassthrough,
                 s.tunnelingEnabled, s.autoSpeedupEnabled),
             listOf(d.timestampMs, d.streamUrl, d.headersJson, d.filename, d.host,
-                d.videoBitrate, d.durationMs, d.dvSourceProfile, d.videoHdrType))
+                d.videoBitrate, d.durationMs, d.dvSourceProfile, d.videoHdrType, d.videoResolution))
     }
 }

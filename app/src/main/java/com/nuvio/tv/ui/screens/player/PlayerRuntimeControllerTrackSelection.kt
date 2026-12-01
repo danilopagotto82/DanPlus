@@ -346,6 +346,7 @@ internal fun PlayerRuntimeController.rememberInternalSubtitleSelection(trackInde
  * settings do not offer changes nothing.
  */
 private fun PlayerRuntimeController.rememberSubtitleLanguagePreference(language: String) {
+    if (languageChoice.usesSessionTracks) return
     val chosen = playerSettingsDataStore.selectableSubtitleLanguage(language) ?: return
     val after = subtitleLanguagesAfterPlayerChoice(_uiState.value.subtitleStyle, chosen) ?: return
     lastSubtitlePreferredLanguage = after.first
@@ -824,6 +825,10 @@ internal fun PlayerRuntimeController.persistTrackPreference() {
     // For the resume-from-CW case, rememberedTrackPreference is null for the fresh
     // session, and falling through to persistedTrackPreference preserves the user's
     // earlier audio/subtitle choices. See issue #1063.
+    if (languageChoice.usesSessionTracks) {
+        persistSubtitleDelay()
+        return
+    }
     val pref = currentTrackPreferenceForPersistence()
     val audio = pref.audio
     val subtitle = pref.subtitle
@@ -850,6 +855,11 @@ internal fun PlayerRuntimeController.persistTrackPreference() {
         audioTrackId = audio?.trackId
     )
     scope.launch { trackPreferenceDataStore.save(id, persisted) }
+    persistSubtitleDelay()
+}
+
+private fun PlayerRuntimeController.persistSubtitleDelay() {
+    if (languageChoice.usesSessionTracks && !playbackProfileCurrent()) return
     // Subtitle delay is keyed per-videoId (not per-contentId) because a delay
     // calibrated against one episode release rarely applies to the next
     // episode. Scoping it to the exact video prevents cross-episode leakage.
@@ -858,7 +868,9 @@ internal fun PlayerRuntimeController.persistTrackPreference() {
     if (vid != null) {
         val currentDelayMs = _uiState.value.subtitleDelayMs
         scope.launch {
-            trackPreferenceDataStore.saveSubtitleDelayMs(vid, currentDelayMs.takeIf { it != 0 })
+            val delay = currentDelayMs.takeIf { it != 0 }
+            if (!languageChoice.usesSessionTracks) trackPreferenceDataStore.saveSubtitleDelayMs(vid, delay)
+            else if (playbackProfileCurrent()) trackPreferenceDataStore.saveSubtitleDelayMs(vid, delay, profileId)
         }
     }
 }

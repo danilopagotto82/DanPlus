@@ -499,13 +499,15 @@ private fun PlayerRuntimeController.launchSourceDebridPreparationIfNeeded(
     markLaunched()
     // Off the main thread, like the stream screen: each prepared link rewrites the stream list.
     scope.launch(kotlinx.coroutines.Dispatchers.Default) {
-        val playerSettings = playerSettingsDataStore.playerSettings.first()
+        val playerSettings = effectivePlayerSettings()
         directDebridStreamPreparer.prepare(
             streams = streams,
             season = season,
             episode = episode,
             playerSettings = playerSettings,
-            installedAddonNames = installedAddonNames
+            installedAddonNames = installedAddonNames,
+            languageChoice = languageChoice,
+            contentName = contentName ?: title
         ) { original, prepared ->
             replacePreparedSourceStream(original, prepared)
         }
@@ -1051,7 +1053,8 @@ internal fun PlayerRuntimeController.switchToSourceStream(
     carriedPositionMs: Long? = null,
     prepared: Boolean = false
 ) {
-    if (activeProfileId.value != profileId) return
+    if (!playbackProfileCurrent()) return
+    if (automatic && !matchesSessionLanguage(stream)) return
     if (!automatic && !prepared) {
         sourceSelectedAutomatically = false
         finishSourceFailover()
@@ -1083,7 +1086,7 @@ internal fun PlayerRuntimeController.switchToSourceStream(
             }
             val preparationContext = kotlinx.coroutines.currentCoroutineContext()
             if (!preparationContext.isActive || requestKey != currentSourceRequestKey() ||
-                activeProfileId.value != profileId || originalUrl != currentStreamUrl
+                !playbackProfileCurrent() || originalUrl != currentStreamUrl
             ) {
                 resolved?.takeIf { it.serverTarget != null }?.getStreamUrl()
                     ?.takeUnless { it == currentStreamUrl }?.let { serverPlayback.stop(it) }
@@ -1429,7 +1432,7 @@ internal fun PlayerRuntimeController.loadStreamsForEpisode(
         val playerSettings = when {
             manualSelection -> null
             hasObservedPlayerSettings -> currentPlayerSettingsForReport
-            else -> playerSettingsDataStore.playerSettings.first()
+            else -> effectivePlayerSettings()
         }
         val autoPlaySettings = playerSettings?.takeIf { it.streamAutoPlayMode != StreamAutoPlayMode.MANUAL }
         val state = _uiState.value
@@ -1591,7 +1594,12 @@ private suspend fun PlayerRuntimeController.selectEpisodeAutoPlayStream(
         source = settings.streamAutoPlaySource,
         installedAddonNames = installedAddonNames,
         selectedAddons = settings.streamAutoPlaySelectedAddons,
-        selectedPlugins = settings.streamAutoPlaySelectedPlugins
+        selectedPlugins = settings.streamAutoPlaySelectedPlugins,
+        debridStreamPreferences = if (languageChoice.usesSessionTracks) {
+            debridSettingsDataStore.settingsForProfile(profileId).first().streamPreferences
+        } else null,
+        languageChoice = languageChoice,
+        contentName = contentName ?: title
     )
 }
 
@@ -1609,13 +1617,15 @@ private fun PlayerRuntimeController.launchEpisodeDebridPreparationIfNeeded(
     markLaunched()
     // Off the main thread, like the stream screen: each prepared link rewrites the stream list.
     scope.launch(kotlinx.coroutines.Dispatchers.Default) {
-        val playerSettings = playerSettingsDataStore.playerSettings.first()
+        val playerSettings = effectivePlayerSettings()
         directDebridStreamPreparer.prepare(
             streams = streams,
             season = season,
             episode = episode,
             playerSettings = playerSettings,
-            installedAddonNames = installedAddonNames
+            installedAddonNames = installedAddonNames,
+            languageChoice = languageChoice,
+            contentName = contentName ?: title
         ) { original, prepared ->
             replacePreparedEpisodeStream(original, prepared)
         }
@@ -1694,7 +1704,11 @@ internal fun PlayerRuntimeController.switchToEpisodeStream(
     forcedTargetVideo: Video? = null,
     isAutoPlay: Boolean = false
 ) {
-    if (activeProfileId.value != profileId) return
+    if (!playbackProfileCurrent()) return
+    if (isAutoPlay && !matchesSessionLanguage(stream)) {
+        forcedTargetVideo?.let { showEpisodeStreamPicker(video = it, forceRefresh = false) }
+        return
+    }
     if (openExternalStreamInBrowser(stream = stream, fromEpisodePanel = true)) {
         return
     }
@@ -1729,7 +1743,7 @@ internal fun PlayerRuntimeController.switchToEpisodeStream(
         debridResolveJob = scope.launch {
             val prepared = prepareServerStream(stream, replacing = forcedTargetVideo != null)
             val preparationContext = kotlinx.coroutines.currentCoroutineContext()
-            if (!preparationContext.isActive || activeProfileId.value != profileId) {
+            if (!preparationContext.isActive || !playbackProfileCurrent()) {
                 prepared?.getStreamUrl()?.takeUnless { it == currentStreamUrl }?.let { serverPlayback.stop(it) }
                 preparationContext.ensureActive()
                 return@launch
@@ -1754,8 +1768,10 @@ internal fun PlayerRuntimeController.switchToEpisodeStream(
             val (resolved, failureRes) = resolveDirectDebridStreamIfNeeded(stream, resolveSeason, resolveEpisode)
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             debridResolveJob = null
-            if (activeProfileId.value != profileId) return@launch
-            if (resolved != null && !resolved.getStreamUrl().isNullOrBlank()) {
+            if (!playbackProfileCurrent()) return@launch
+            if (isAutoPlay && resolved != null && !matchesSessionLanguage(resolved)) {
+                forcedTargetVideo?.let { showEpisodeStreamPicker(video = it, forceRefresh = false) }
+            } else if (resolved != null && !resolved.getStreamUrl().isNullOrBlank()) {
                 switchToEpisodeStream(resolved, forcedTargetVideo, isAutoPlay)
             } else if (resolved != null) {
                 switchToTorrentEpisodeStream(resolved, forcedTargetVideo, isAutoPlay)
@@ -1863,6 +1879,7 @@ internal fun PlayerRuntimeController.switchToEpisodeStream(
     val playbackHeaders = currentHeaders
     val targetVideoId = targetVideo?.id ?: _uiState.value.episodeStreamsForVideoId ?: currentVideoId
     persistedTrackPreference = null
+    if (languageChoice.usesSessionTracks) rememberedTrackPreference = null
     losslessAudioDefaultAppliedForStream = false
     persistedAudioPreferenceSeenForStream = false
     subtitleDisabledByPersistedPreference = false
@@ -2010,6 +2027,7 @@ private fun PlayerRuntimeController.switchToEpisodeStreamCommon(
     currentFilename = stream.behaviorHints?.filename
 
     persistedTrackPreference = null
+    if (languageChoice.usesSessionTracks) rememberedTrackPreference = null
     losslessAudioDefaultAppliedForStream = false
     persistedAudioPreferenceSeenForStream = false
     subtitleDisabledByPersistedPreference = false
@@ -2263,7 +2281,7 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
             val playerSettings = if (hasObservedPlayerSettings) {
                 currentPlayerSettingsForReport
             } else {
-                playerSettingsDataStore.playerSettings.first()
+                effectivePlayerSettings()
             }
             val shouldAutoSelectInManualMode =
                 playerSettings.streamAutoPlayMode == StreamAutoPlayMode.MANUAL &&
@@ -2339,8 +2357,10 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
             // finishes, so the waiting code below resumes without polling.
             val searchSettled = CompletableDeferred<Unit>()
 
-            val debridStreamPreferences =
-                debridSettingsDataStore.settings.first().streamPreferences
+            val debridPreferencesFlow = if (languageChoice.usesSessionTracks) {
+                debridSettingsDataStore.settingsForProfile(profileId)
+            } else debridSettingsDataStore.settings
+            val debridStreamPreferences = debridPreferencesFlow.first().streamPreferences
 
             // The current file name with the episode moved on, so the same release can be
             // followed by name across add-ons.
@@ -2379,7 +2399,9 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
                             currentStreamBingeGroup
                         } else {
                             null
-                        }
+                        },
+                        languageChoice = languageChoice,
+                        contentName = contentName ?: title
                     ),
                     debridStreamPreferences = debridStreamPreferences,
                     bingeGroupOnly = bingeGroupOnlyManualMode
@@ -2415,7 +2437,9 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
                             streams = streams,
                             nextFilename = nextFilename,
                             bingeGroup = currentStreamBingeGroup,
-                            debridStreamPreferences = debridStreamPreferences
+                            debridStreamPreferences = debridStreamPreferences,
+                            languageChoice = languageChoice,
+                            contentName = contentName ?: title
                         )
                     } ?: AutoPlaySelection.select(
                         // The guard above returns early when currentStreamBingeGroup is
@@ -2428,7 +2452,9 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
                             installedAddonNames = installedAddonOrder.toSet(),
                             selectedAddons = effectiveSelectedAddons,
                             selectedPlugins = effectiveSelectedPlugins,
-                            preferredBingeGroup = currentStreamBingeGroup
+                            preferredBingeGroup = currentStreamBingeGroup,
+                            languageChoice = languageChoice,
+                            contentName = contentName ?: title
                         ),
                         debridStreamPreferences = debridStreamPreferences,
                         bingeGroupOnly = true
@@ -2448,7 +2474,9 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
                     StreamAutoPlaySelector.selectByFilename(
                         streams = streams,
                         nextFilename = nextFilename,
-                        debridStreamPreferences = debridStreamPreferences
+                        debridStreamPreferences = debridStreamPreferences,
+                        languageChoice = languageChoice,
+                        contentName = contentName ?: title
                     )
                 }
             }
@@ -2610,7 +2638,8 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
             )
             val streamToPlay = selectedStream?.let {
                 resolveDirectDebridStreamIfNeeded(it, nextVideo.season, nextVideo.episode).stream
-            }
+            }?.takeIf(::matchesSessionLanguage)
+            if (languageChoice.usesSessionTracks && !playbackProfileCurrent()) return@launch
             if (streamToPlay != null) {
                 val sourceName = (streamToPlay.name?.takeIf { it.isNotBlank() } ?: streamToPlay.addonName).trim()
                 // The countdown exists so the decision can be cancelled.
@@ -2661,6 +2690,9 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
                         postPlayMode = null,
                         postPlayDismissedForCurrentEpisode = true,
                     )
+                }
+                if (languageChoice == com.nuvio.tv.core.player.PlaybackLanguageChoice.DUBBED) {
+                    android.widget.Toast.makeText(context, com.nuvio.tv.R.string.playback_language_dubbed_fallback, android.widget.Toast.LENGTH_LONG).show()
                 }
                 showEpisodeStreamPicker(
                     video = nextVideo,

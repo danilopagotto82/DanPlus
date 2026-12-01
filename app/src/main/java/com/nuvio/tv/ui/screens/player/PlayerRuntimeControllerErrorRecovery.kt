@@ -1085,7 +1085,7 @@ internal fun PlayerRuntimeController.advanceToNextLiveSource(
     allowAfterFirstFrame: Boolean = false,
     offerMpvOnExhaustion: Boolean = false
 ): Boolean {
-    if (!sourceSelectedAutomatically || isInBackground || activeProfileId.value != profileId) return false
+    if (!sourceSelectedAutomatically || isInBackground || !playbackProfileCurrent()) return false
     if (debridResolveJob?.isActive == true) return false
     if (!allowAfterFirstFrame && hasPresentedPlayback) return false
     if (sourceFailoverJob?.isActive == true) return true
@@ -1106,7 +1106,7 @@ internal fun PlayerRuntimeController.advanceToNextLiveSource(
     errorRetryJob?.cancel()
     errorRetryJob = null
 
-    fun stillCurrent(): Boolean = sourceFailoverWindow === window &&
+    fun stillCurrent(): Boolean = playbackProfileCurrent() && sourceFailoverWindow === window &&
         window.matches(currentSourceRequestKey(), activeProfileId.value, currentAddonName) &&
         currentStreamUrl == failedUrl && sourceSelectedAutomatically && !isInBackground
 
@@ -1157,7 +1157,7 @@ internal fun PlayerRuntimeController.advanceToNextLiveSource(
             }
             val resolvedUrl = resolved?.getStreamUrl()
             val address = SourceFailoverSelection.addressKey(resolvedUrl)
-            if (resolved != null && address != null &&
+            if (resolved != null && address != null && matchesSessionLanguage(resolved) &&
                 address != SourceFailoverSelection.addressKey(failedUrl) &&
                 deadSourceStreamUrls.none { SourceFailoverSelection.addressKey(it) == address }
             ) {
@@ -1207,6 +1207,11 @@ internal fun PlayerRuntimeController.finishSourceFailover() {
 }
 
 internal fun PlayerRuntimeController.cancelSourceSelectionForProfileChange() {
+    if (languageChoice.usesSessionTracks) {
+        nextEpisodeAutoPlayJob?.cancel()
+        episodeStreamsScope?.cancel()
+        debridResolveJob?.cancel()
+    }
     if (sourceFailoverWindow != null || sourceSwitchStartPositionMs != null) {
         playbackRecoveryGate.cancel()
         playbackPreparationJob?.cancel()
@@ -1251,7 +1256,7 @@ private fun PlayerRuntimeController.nextFailoverSource(window: SourceFailoverWin
     } else null
     val currentLabel = listOfNotNull(currentFilename, state.currentStreamName, state.currentStreamDescription).joinToString(" ")
     val wantsRemux = REMUX_SOURCE.containsMatchIn(currentLabel)
-    val wantsDub = DUBBED_SOURCE.containsMatchIn(currentLabel)
+    val wantsDub = !languageChoice.usesSessionTracks && DUBBED_SOURCE.containsMatchIn(currentLabel)
     return SourceFailoverSelection.selectNext(
         streams = streams,
         currentIndex = currentIdx,
@@ -1267,7 +1272,8 @@ private fun PlayerRuntimeController.nextFailoverSource(window: SourceFailoverWin
         },
         matchesProfile = { stream ->
             val label = listOfNotNull(stream.behaviorHints?.filename, stream.name, stream.title, stream.description).joinToString(" ")
-            (regexMatches == null || stream in regexMatches) &&
+            matchesSessionLanguage(stream) &&
+                (regexMatches == null || stream in regexMatches) &&
                 (!wantsRemux || REMUX_SOURCE.containsMatchIn(label)) &&
                 (!wantsDub || DUBBED_SOURCE.containsMatchIn(label))
         }

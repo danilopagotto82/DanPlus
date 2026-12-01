@@ -106,6 +106,13 @@ internal fun PlaybackStreamSelectionSection(
         SettingsHelpButton(R.string.dan_help_sources_title, R.string.dan_help_sources)
     }
 
+    SettingsToggleRow(
+        title = stringResource(R.string.playback_language_ask),
+        subtitle = stringResource(R.string.playback_language_ask_sub),
+        checked = settings.askPlaybackLanguage,
+        onToggle = { onUpdate { setAskPlaybackLanguage(!settings.askPlaybackLanguage) } }
+    )
+
     if (onOpenConnectedServices != null) {
         SettingsActionRow(
             title = stringResource(R.string.autoplay_quality_rules_title),

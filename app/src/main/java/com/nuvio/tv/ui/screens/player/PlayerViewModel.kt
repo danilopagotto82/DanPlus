@@ -132,6 +132,8 @@ class PlayerViewModel @Inject constructor(
         trailerPlayerPool.yield()
     }
 
+    private val playbackProfileRevision = profileManager.profileSelectionRevision.value
+
     internal val controller = PlayerRuntimeController(
         context = context,
         watchProgressRepository = watchProgressRepository,
@@ -176,7 +178,8 @@ class PlayerViewModel @Inject constructor(
             ?: profileManager.activeProfileId.value,
         activeProfileId = profileManager.activeProfileId,
         savedStateHandle = savedStateHandle,
-        scope = viewModelScope
+        scope = viewModelScope,
+        languageProfileRevisionCurrent = { profileManager.profileSelectionRevision.value == playbackProfileRevision }
     )
 
     private val postPlayRecommendationController = PostPlayRecommendationController(
@@ -207,6 +210,13 @@ class PlayerViewModel @Inject constructor(
         get() = controller.uiState
 
     init {
+        if (controller.languageChoice.usesSessionTracks) {
+            viewModelScope.launch {
+                profileManager.profileSelectionRevision.collect {
+                    if (!controller.playbackProfileCurrent()) controller.cancelSourceSelectionForProfileChange()
+                }
+            }
+        }
         viewModelScope.launch {
             profileManager.activeProfileId.collect { activeProfileId ->
                 if (activeProfileId != controller.profileId) controller.cancelSourceSelectionForProfileChange()

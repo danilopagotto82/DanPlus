@@ -1,5 +1,6 @@
 package com.nuvio.tv.ui.screens.stream
 
+import com.nuvio.tv.core.player.PlaybackLanguageChoice
 import com.nuvio.tv.core.player.StreamListOrder
 import com.nuvio.tv.data.local.StreamListSort
 import com.nuvio.tv.core.util.TtffTrace
@@ -130,7 +131,7 @@ class StreamScreenViewModel @Inject constructor(
     private val partyRuntime: com.nuvio.tv.core.party.PartyRuntime,
     private val profileManager: com.nuvio.tv.core.profile.ProfileManager,
     private val scoutMixSession: com.nuvio.tv.core.player.ScoutMixSession,
-    savedStateHandle: SavedStateHandle,
+    private val savedStateHandle: SavedStateHandle,
     private val ratingLimits: com.nuvio.tv.core.ratinglimit.RatingLimitGate,
     private val profileSync: com.nuvio.tv.core.sync.ProfileSyncService,
     private val profileLocks: com.nuvio.tv.data.local.ProfileLockStateDataStore
@@ -161,13 +162,13 @@ class StreamScreenViewModel @Inject constructor(
         viewModelScope.launch {
             val check = ratingLimits.check(playbackProfileId, ratingTitleId(), contentType)
             if (check !is com.nuvio.tv.core.ratinglimit.RatingCheck.NeedsPin) {
-                loadStreams()
+                startLanguageSelection()
                 return@launch
             }
             val profiles = profileManager.profiles.value
             val owner = profiles.firstOrNull { it.isPrimary }
             if (owner == null) {
-                loadStreams()
+                startLanguageSelection()
                 return@launch
             }
             val request = RatingPinRequest(
@@ -205,7 +206,7 @@ class StreamScreenViewModel @Inject constructor(
                     ratingLimits.unlock(playbackProfileId, ratingTitleId(), contentType)
                     _ratingPinError.value = null
                     _ratingPin.value = null
-                    loadStreams()
+                    startLanguageSelection()
                 } else {
                     _ratingPinError.value = if (verify.retryAfterSeconds > 0) {
                         context.getString(R.string.profile_pin_locked, verify.retryAfterSeconds)
@@ -296,6 +297,48 @@ class StreamScreenViewModel @Inject constructor(
     private val streamCacheKey: String = "${contentType.lowercase()}|$videoId"
     private val partyHostMedia: com.nuvio.tv.core.party.PartyMedia? =
         partyRuntime.guestMediaFor(videoId, season, episode)
+    private val profileRevision = profileManager.profileSelectionRevision.value
+    private val _languagePicker = MutableStateFlow(false)
+    val languagePicker = _languagePicker.asStateFlow()
+    private val _playbackScopeExpired = MutableStateFlow(false)
+    val playbackScopeExpired = _playbackScopeExpired.asStateFlow()
+    private var playbackEntryReady = false
+    private var chosenLanguage = PlaybackLanguageChoice.fromRoute(savedStateHandle.get<String>("languageChoice"))
+    internal val languageChoice: PlaybackLanguageChoice
+        get() = chosenLanguage ?: PlaybackLanguageChoice.DEFAULT
+
+    internal fun canHandOffPlayback(): Boolean = !languageChoice.usesSessionTracks || languageScopeCurrent()
+    private val languageContentName: String?
+        get() = (contentName ?: title).takeIf { languageChoice.usesSessionTracks }
+
+    private fun languageScopeCurrent(): Boolean =
+        playbackProfileId == profileManager.activeProfileId.value &&
+            profileRevision == profileManager.profileSelectionRevision.value
+
+    private suspend fun startLanguageSelection() {
+        if (_playbackScopeExpired.value) return
+        if (chosenLanguage == null && partyHostMedia == null && !pickForMe) {
+            val ask = savedStateHandle.get<String>("requestLanguage") == "true" ||
+                playerSettingsDataStore.playerSettingsForProfile(playbackProfileId).first().askPlaybackLanguage
+            if (ask) {
+                if (languageScopeCurrent()) _languagePicker.value = true
+                else _playbackScopeExpired.value = true
+                return
+            }
+        }
+        playbackEntryReady = true
+        loadStreams()
+    }
+
+    fun choosePlaybackLanguage(choice: PlaybackLanguageChoice) {
+        if (!_languagePicker.value || !languageScopeCurrent()) return
+        chosenLanguage = choice
+        savedStateHandle["languageChoice"] = choice.name
+        _languagePicker.value = false
+        playbackEntryReady = true
+        loadStreams()
+    }
+
     private val autoSelectionOff: Boolean = manualSelection || partyHostMedia != null
     private var partyPickDone = false
     private val copyPrePick = StreamCopyPrePick(
@@ -425,6 +468,15 @@ class StreamScreenViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
+            profileManager.profileSelectionRevision.collect {
+                if ((_languagePicker.value || languageChoice.usesSessionTracks) && !languageScopeCurrent()) {
+                    cancelStreamsLoad()
+                    _languagePicker.value = false
+                    _playbackScopeExpired.value = true
+                }
+            }
+        }
+        viewModelScope.launch {
             _uiState
                 .map { state -> state.directAutoPlayMessage to state.directAutoPlayProgress }
                 .distinctUntilChanged()
@@ -530,6 +582,11 @@ class StreamScreenViewModel @Inject constructor(
     }
 
     private fun loadStreams(forceRefresh: Boolean = false) {
+        if (!playbackEntryReady || _languagePicker.value || _playbackScopeExpired.value) return
+        if (languageChoice.usesSessionTracks && !languageScopeCurrent()) {
+            _playbackScopeExpired.value = true
+            return
+        }
         streamRepository.setLocalPluginSearchPaused(false)
         TtffTrace.begin("streams_load_start")
         ttffSourcesReadyMarked = false
@@ -555,11 +612,16 @@ class StreamScreenViewModel @Inject constructor(
             // before the scrape is even built, and applySuccess does ordering,
             // badge-merge and chip-merge work on Main afterwards. Logging only.
             val loadSplitT0 = SystemClock.elapsedRealtime()
-            val playerSettings = playerSettingsDataStore.playerSettings.first().forMixPick(pickForMe)
+            val playerSettings = (if (languageChoice.usesSessionTracks) {
+                playerSettingsDataStore.playerSettingsForProfile(playbackProfileId).first()
+            } else playerSettingsDataStore.playerSettings.first()).forMixPick(pickForMe)
             listSortBestFirst = playerSettings.streamListSort == StreamListSort.BEST_QUALITY_FIRST
             android.util.Log.i(TAG, "LOAD_SPLIT playerSettings=${SystemClock.elapsedRealtime() - loadSplitT0}ms")
             if (latestDebridStreamPreferences == null) {
-                latestDebridStreamPreferences = debridSettingsDataStore.settings.first().streamPreferences
+                val preferences = if (languageChoice.usesSessionTracks) {
+                    debridSettingsDataStore.settingsForProfile(playbackProfileId)
+                } else debridSettingsDataStore.settings
+                latestDebridStreamPreferences = preferences.first().streamPreferences
             }
             if (autoSelectionOff) {
                 directAutoPlayModeInitializedForSession = true
@@ -616,7 +678,8 @@ class StreamScreenViewModel @Inject constructor(
                 }
             }
 
-            if (!autoPlayHandledForSession && playerSettings.streamReuseLastLinkEnabled) {
+            // Last-link records do not retain the evidence needed for a language choice.
+            if (!autoPlayHandledForSession && !languageChoice.usesSessionTracks && playerSettings.streamReuseLastLinkEnabled) {
                 val cached = streamLinkCacheDataStore.getValid(
                     contentKey = streamCacheKey,
                     maxAgeMs = playerSettings.streamReuseLastLinkCacheHours * 60L * 60L * 1000L
@@ -728,7 +791,9 @@ class StreamScreenViewModel @Inject constructor(
                 installedAddonNames = installedAddonOrder.toSet(),
                 selectedAddons = playerSettings.streamAutoPlaySelectedAddons,
                 selectedPlugins = playerSettings.streamAutoPlaySelectedPlugins,
-                preferredBingeGroup = persistedBingeGroup
+                preferredBingeGroup = persistedBingeGroup,
+                languageChoice = languageChoice,
+                contentName = languageContentName
             )
 
             suspend fun applySuccess(addonStreamGroups: List<AddonStreams>, isAllLoaded: Boolean) {
@@ -995,7 +1060,9 @@ class StreamScreenViewModel @Inject constructor(
                         season = season,
                         episode = episode,
                         playerSettings = playerSettings,
-                        installedAddonNames = installedAddonOrder.toSet()
+                        installedAddonNames = installedAddonOrder.toSet(),
+                        languageChoice = languageChoice,
+                        contentName = languageContentName
                     ) { original, prepared ->
                         updateUiStateIfChanged { state ->
                             val updatedGroups = directDebridStreamPreparer.replacePreparedStream(
@@ -1676,9 +1743,11 @@ class StreamScreenViewModel @Inject constructor(
         )
     }
 
-    suspend fun resolveStreamForPlayback(stream: Stream): StreamPlaybackInfo? {
+    suspend fun resolveStreamForPlayback(stream: Stream, automatic: Boolean = false): StreamPlaybackInfo? {
+        if (languageChoice.usesSessionTracks && !languageScopeCurrent()) return null
+        if (automatic && !matchesSessionLanguage(stream)) return null
         playedFallbackSource = null
-        return resolveStreamForPlayback(stream, triedKeys = emptySet())
+        return resolveStreamForPlayback(stream, triedKeys = emptySet())?.takeIf { canHandOffPlayback() }
     }
 
     private suspend fun resolveStreamForPlayback(stream: Stream, triedKeys: Set<String>): StreamPlaybackInfo? {
@@ -1960,6 +2029,9 @@ class StreamScreenViewModel @Inject constructor(
         }
     }
 
+    private fun matchesSessionLanguage(stream: Stream): Boolean =
+        StreamAutoPlaySelector.matchesLanguage(stream, languageChoice, latestDebridStreamPreferences, languageContentName)
+
     /** The next entry in the list, after [stream], that is a ready link or a cached debrid source. */
     private fun nextCachedSourceAfter(stream: Stream, tried: Set<String>): Stream? {
         val streams = _uiState.value.filteredStreams
@@ -1970,7 +2042,8 @@ class StreamScreenViewModel @Inject constructor(
             ?: -1
         val startIndex = if (index >= 0) index + 1 else 0
         return streams.drop(startIndex).firstOrNull { candidate ->
-            SourceFailoverSelection.isAutoFailoverPlayable(candidate, season, episode) &&
+            matchesSessionLanguage(candidate) &&
+                SourceFailoverSelection.isAutoFailoverPlayable(candidate, season, episode) &&
                 SourceFailoverSelection.failoverKey(candidate)?.let { it !in tried } == true
         }
     }
@@ -2017,6 +2090,7 @@ class StreamScreenViewModel @Inject constructor(
             episodeTitle = episodeName,
             bingeGroup = null,
             profileId = playbackProfileId,
+            languageChoice = languageChoice,
             filename = host.fingerprint.filename,
             videoHash = host.fingerprint.videoHash,
             videoSize = host.fingerprint.sizeBytes,
@@ -2047,6 +2121,7 @@ class StreamScreenViewModel @Inject constructor(
             episodeTitle = episodeName,
             bingeGroup = stream.behaviorHints?.bingeGroup,
             profileId = playbackProfileId,
+            languageChoice = languageChoice,
             filename = stream.behaviorHints?.filename,
             videoHash = stream.behaviorHints?.videoHash,
             videoSize = stream.behaviorHints?.videoSize,
@@ -2136,18 +2211,19 @@ class StreamScreenViewModel @Inject constructor(
         infoHash: String?,
         debridPreferences: com.nuvio.tv.domain.model.DebridStreamPreferences?
     ): Stream? {
-        val group = streams.filter { !it.isExternal() && it.behaviorHints?.bingeGroup == bingeGroup }
+        val eligible = StreamAutoPlaySelector.languageEligible(streams, languageChoice, debridPreferences, languageContentName)
+        val group = eligible.filter { !it.isExternal() && it.behaviorHints?.bingeGroup == bingeGroup }
         if (group.isEmpty()) {
             // A local plugin's group carries per-episode words, so it is matched by its identity tokens.
             val byFilename = nextFilename?.let { name ->
                 StreamAutoPlaySelector.selectEarlyBingeGroupMatch(
-                    streams.filter { FilenameEpisodeMatcher.matches(it.behaviorHints?.filename, name) },
+                    eligible.filter { FilenameEpisodeMatcher.matches(it.behaviorHints?.filename, name) },
                     bingeGroup
                 )
             }
             return byFilename ?: infoHash?.let { hash ->
                 StreamAutoPlaySelector.selectEarlyBingeGroupMatch(
-                    streams.filter { it.infoHash?.equals(hash, ignoreCase = true) == true },
+                    eligible.filter { it.infoHash?.equals(hash, ignoreCase = true) == true },
                     bingeGroup
                 )
             }
@@ -2160,7 +2236,7 @@ class StreamScreenViewModel @Inject constructor(
         } else emptyList()
         val matches = byFilename.ifEmpty { byInfoHash }
         if (matches.isEmpty()) return null
-        return StreamQualityRank.rank(matches, debridPreferences).firstOrNull()
+        return StreamQualityRank.rank(matches, debridPreferences, languageChoice, languageContentName).firstOrNull()
     }
 
     override fun onCleared() {
@@ -2393,7 +2469,13 @@ class StreamScreenViewModel @Inject constructor(
 
         var launched = false
         try {
-            val settings = playerSettingsDataStore.playerSettings.first()
+            val baseSettings = if (languageChoice.usesSessionTracks) {
+                playerSettingsDataStore.playerSettingsForProfile(playbackProfileId).first()
+            } else playerSettingsDataStore.playerSettings.first()
+            val settings = languageChoice.playerSettings(baseSettings)
+            if (languageChoice.usesSessionTracks) {
+                android.widget.Toast.makeText(context, R.string.playback_language_external, android.widget.Toast.LENGTH_LONG).show()
+            }
             val subtitleInputs = if (settings.externalPlayerForwardSubtitles) {
                 fetchSubtitlesForExternalPlayer(metadata, playbackInfo, settings)
             } else {
@@ -2416,6 +2498,7 @@ class StreamScreenViewModel @Inject constructor(
             // protects against spurious ON_RESUME after the player intent is sent.
             externalPlayerLaunchTimeMs = System.currentTimeMillis()
 
+            if (languageChoice.usesSessionTracks && !languageScopeCurrent()) return
             launched = externalPlaybackTracker.launchPlayer(
                 metadata = metadata,
                 url = playUrl,
@@ -2429,6 +2512,7 @@ class StreamScreenViewModel @Inject constructor(
                     externalPlaybackTracker.resolveNextEpisodeSnapshot(metadata, videos)
                 },
                 ownsTorrentStream = isTorrentStreamStarted,
+                allowAutoNext = !languageChoice.usesSessionTracks,
                 context = context
             )
             if (launched) rememberPlayedPlugin(playbackInfo.bingeGroup)
@@ -2707,7 +2791,8 @@ data class StreamPlaybackInfo(
     val launchStartedAtMs: Long? = null,
     val audioDelayMs: Int? = null,
     val audioDelayLanguage: String? = null,
-    val isServerStream: Boolean = false
+    val isServerStream: Boolean = false,
+    val languageChoice: PlaybackLanguageChoice = PlaybackLanguageChoice.DEFAULT
 )
 
 private fun playbackUrlFor(playbackInfo: StreamPlaybackInfo): String? =

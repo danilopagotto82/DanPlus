@@ -517,9 +517,6 @@ fun MetaDetailsScreen(
     val heroSourceSignal = viewModel.heroSourceSignal.collectAsStateWithLifecycle()
     val heroSourceLineEnabled by viewModel.heroSourceLineEnabled.collectAsStateWithLifecycle()
     val posterCardCornerRadiusDp by viewModel.posterCardCornerRadiusDp.collectAsStateWithLifecycle()
-    val effectiveAutoplayEnabled by viewModel.effectiveAutoplayEnabled.collectAsStateWithLifecycle(
-        initialValue = false
-    )
     LaunchedEffect(viewModel, uiState.heroPresentationToken, drawnHeroToken, settledBackdropUrl, detailBackdrop.url) {
         if (uiState.heroPresentationToken > 0 && drawnHeroToken == uiState.heroPresentationToken &&
             (detailBackdrop.url == null || settledBackdropUrl == detailBackdrop.url)) {
@@ -1015,7 +1012,7 @@ fun MetaDetailsScreen(
                             meta.resolveContentLanguage()
                         )
                     },
-                    showManualPlayOption = effectiveAutoplayEnabled,
+                    showManualPlayOption = true,
                     onPlayButtonFocused = { viewModel.onEvent(MetaDetailsEvent.OnPlayButtonFocused) },
                     onToggleLibrary = { viewModel.onEvent(MetaDetailsEvent.OnToggleLibrary) },
                     onLibraryLongPress = { viewModel.onEvent(MetaDetailsEvent.OnLibraryLongPress) },

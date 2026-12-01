@@ -411,6 +411,7 @@ data class PlayerSettings(
     /** Extra wait after a refresh rate change, in seconds; 0 = Auto (two seconds, then until HDMI audio is back). */
     val afrSettleDelaySeconds: Int = 0,
     // Stream selection settings
+    val askPlaybackLanguage: Boolean = false,
     val streamAutoPlayMode: StreamAutoPlayMode = StreamAutoPlayMode.MANUAL,
     val streamAutoPlaySource: StreamAutoPlaySource = StreamAutoPlaySource.ALL_SOURCES,
     val streamAutoPlaySelectedAddons: Set<String> = emptySet(),
@@ -909,6 +910,7 @@ class PlayerSettingsDataStore @Inject constructor(
     private val frameRateMatchingModeKey = stringPreferencesKey("frame_rate_matching_mode")
     private val resolutionMatchingEnabledKey = booleanPreferencesKey("resolution_matching_enabled")
     private val afrSettleDelaySecondsKey = intPreferencesKey("afr_settle_delay_seconds")
+    private val askPlaybackLanguageKey = booleanPreferencesKey("ask_playback_language")
     private val streamAutoPlayModeKey = stringPreferencesKey("stream_auto_play_mode")
     private val streamAutoPlaySourceKey = stringPreferencesKey("stream_auto_play_source")
     private val streamAutoPlaySelectedAddonsKey = stringSetPreferencesKey("stream_auto_play_selected_addons")
@@ -1433,6 +1435,7 @@ class PlayerSettingsDataStore @Inject constructor(
                 } ?: if (prefs[frameRateMatchingKey] == true) FrameRateMatchingMode.START_STOP else FrameRateMatchingMode.OFF,
                 resolutionMatchingEnabled = prefs[resolutionMatchingEnabledKey] ?: false,
                 afrSettleDelaySeconds = (prefs[afrSettleDelaySecondsKey] ?: 0).coerceIn(0, AFR_SETTLE_DELAY_MAX_SECONDS),
+                askPlaybackLanguage = prefs[askPlaybackLanguageKey] ?: false,
                 streamAutoPlayMode = prefs[streamAutoPlayModeKey]?.let {
                     runCatching { StreamAutoPlayMode.valueOf(it) }.getOrDefault(StreamAutoPlayMode.MANUAL)
                 } ?: StreamAutoPlayMode.MANUAL,
@@ -2067,6 +2070,11 @@ class PlayerSettingsDataStore @Inject constructor(
         setFrameRateMatchingMode(
             if (enabled) FrameRateMatchingMode.START_STOP else FrameRateMatchingMode.OFF
         )
+    }
+
+    suspend fun setAskPlaybackLanguage(enabled: Boolean) {
+        val profileId = activeProfileId
+        store(profileId).edit { prefs -> prefs[askPlaybackLanguageKey] = enabled }
     }
 
     suspend fun setStreamAutoPlayMode(mode: StreamAutoPlayMode) {

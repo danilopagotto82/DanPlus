@@ -85,6 +85,16 @@ fun EssentialPlaybackSettingsContent(
                         }
                     )
                     SettingsToggleRow(
+                        title = stringResource(R.string.playback_language_ask),
+                        subtitle = stringResource(R.string.playback_language_ask_sub),
+                        checked = settings?.askPlaybackLanguage == true,
+                        enabled = settings != null,
+                        onToggle = {
+                            val current = settings ?: return@SettingsToggleRow
+                            coroutineScope.launch { viewModel.setAskPlaybackLanguage(!current.askPlaybackLanguage) }
+                        }
+                    )
+                    SettingsToggleRow(
                         title = stringResource(R.string.essential_autoplay_next_episode),
                         subtitle = stringResource(R.string.essential_autoplay_next_episode_subtitle),
                         checked = settings?.streamAutoPlayNextEpisodeEnabled == true,

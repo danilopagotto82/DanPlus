@@ -265,6 +265,63 @@ object DirectDebridStreamFilter {
         }
     }
 
+    private val portugueseAudio = Regex(
+        """(?<![\p{L}\d])(?:pt[-_. ]?br|pt|por|portugu[eê]s|portuguese)(?![\p{L}\d])""",
+        RegexOption.IGNORE_CASE
+    )
+    private val brazilianAudio = Regex(
+        """(?<![\p{L}\d])pt[-_. ]?br(?![\p{L}\d])""", RegexOption.IGNORE_CASE
+    )
+    private val languageUrl = Regex("""[a-z][a-z0-9+.-]*://\S+|(?:www\.|magnet:)\S+""", RegexOption.IGNORE_CASE)
+    private val subtitleLabel = Regex("""(?i)(?:^|[^\p{L}])(?:subs?(?:titles?)?|legendas?|legendad[oa]s?|vostfr)\b""")
+
+    /** Lower is better. Only advertised audio can satisfy a session's PT requirement. */
+    internal fun portugueseAudioRank(stream: Stream, contentName: String? = null): Int {
+        val resolve = stream.clientResolve
+        val raw = resolve?.stream?.raw
+        val parsedLanguages = raw?.parsed?.languages.orEmpty()
+        val structured = parsedLanguages.filter { portugueseAudio.matches(it.trim()) }
+        if (structured.any { brazilianAudio.matches(it.trim()) }) return 0
+        val titles = listOfNotNull(contentName, raw?.parsed?.parsedTitle, resolve?.title)
+            .mapNotNull(::titlePattern)
+            .distinctBy { it.pattern }
+            .sortedByDescending { it.pattern.length }
+        val displayTexts = listOfNotNull(stream.name, stream.title, stream.description)
+            .asSequence().flatMap { it.lineSequence() }
+            .map { line ->
+                val name = line.trim()
+                val suffix = name.drop(stream.addonName.length)
+                if (stream.addonName.isNotBlank() && name.startsWith(stream.addonName, ignoreCase = true) &&
+                    (suffix.isEmpty() || !suffix.first().isLetterOrDigit())
+                ) suffix else name
+            }
+        val releaseTexts = listOfNotNull(
+            stream.behaviorHints?.filename,
+            resolve?.filename, resolve?.torrentName, raw?.filename, raw?.torrentName,
+            stream.debridCacheStatus?.cachedName
+        )
+        var rank = if (structured.isEmpty()) Int.MAX_VALUE else 1
+        for (line in displayTexts + releaseTexts.asSequence().flatMap { it.lineSequence() }) {
+            val withoutTitle = titles.fold(languageUrl.replace(line.lowercase(), "")) { text, title ->
+                title.replaceFirst(text, " ")
+            }
+            // Text that labels subtitles is too ambiguous to establish audio.
+            if (subtitleLabel.containsMatchIn(withoutTitle)) continue
+            if (brazilianAudio.containsMatchIn(withoutTitle)) return 0
+            if (portugueseAudio.containsMatchIn(withoutTitle)) rank = 1
+        }
+        return rank
+    }
+
+    internal fun passesRequiredAudioFilters(
+        stream: Stream, preferences: DebridStreamPreferences, contentName: String?
+    ): Boolean {
+        return preferences.requiredLanguages.isEmpty() || preferences.requiredLanguages.any {
+            if (it == DebridStreamLanguage.PT) portugueseAudioRank(stream, contentName) != Int.MAX_VALUE
+            else it in baseFacts(stream).languages
+        }
+    }
+
     /** Exposed for StreamQualityRank so auto-pick shares list fact extraction. */
     fun factsFor(stream: Stream, preferences: DebridStreamPreferences): StreamFacts =
         streamFacts(stream, preferences)

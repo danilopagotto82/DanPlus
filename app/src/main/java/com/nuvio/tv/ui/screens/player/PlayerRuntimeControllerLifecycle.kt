@@ -36,11 +36,12 @@ internal fun PlayerRuntimeController.releasePlayer(
     // selected a track, persistedTrackPreference was nulled and the choice lives only
     // in the UI state. Capture it so applyPersistedTrackPreference restores it.
     if (persistedTrackPreference == null) {
+        if (languageChoice.usesSessionTracks) persistedTrackPreference = rememberedTrackPreference
         val currentSubIdx = _uiState.value.selectedSubtitleTrackIndex
         val currentAddon = _uiState.value.selectedAddonSubtitle
         val currentTracks = _uiState.value.subtitleTracks
         val currentSubTrack = currentTracks.getOrNull(currentSubIdx)
-        if (currentSubTrack != null) {
+        if (!languageChoice.usesSessionTracks && currentSubTrack != null) {
             persistedTrackPreference = PlayerRuntimeController.TrackPreference(
                 subtitle = PlayerRuntimeController.RememberedSubtitleSelection.Internal(
                     track = PlayerRuntimeController.RememberedTrackSelection(
@@ -51,7 +52,7 @@ internal fun PlayerRuntimeController.releasePlayer(
                     )
                 )
             )
-        } else if (currentAddon != null) {
+        } else if (!languageChoice.usesSessionTracks && currentAddon != null) {
             persistedTrackPreference = PlayerRuntimeController.TrackPreference(
                 subtitle = PlayerRuntimeController.RememberedSubtitleSelection.Addon(
                     id = currentAddon.id,

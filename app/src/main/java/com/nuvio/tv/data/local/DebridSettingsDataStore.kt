@@ -1,5 +1,7 @@
 package com.nuvio.tv.data.local
 
+import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -63,21 +65,20 @@ class DebridSettingsDataStore @Inject constructor(
 
     val settings: Flow<DebridSettings> = profileManager.activeProfileId.flatMapLatest(::settingsForProfile)
 
+    private fun readStreamPreferences(prefs: Preferences): DebridStreamPreferences =
+        parseStreamPreferences(prefs[streamPreferencesKey])
+            ?: legacyStreamPreferences(
+                maxResults = prefs[streamMaxResultsKey] ?: 0,
+                sortMode = enumValueOrDefault(prefs[streamSortModeKey], DebridStreamSortMode.DEFAULT),
+                minimumQuality = enumValueOrDefault(prefs[streamMinimumQualityKey], DebridStreamMinimumQuality.ANY),
+                dolbyVisionFilter = enumValueOrDefault(prefs[streamDolbyVisionFilterKey], DebridStreamFeatureFilter.ANY),
+                hdrFilter = enumValueOrDefault(prefs[streamHdrFilterKey], DebridStreamFeatureFilter.ANY),
+                codecFilter = enumValueOrDefault(prefs[streamCodecFilterKey], DebridStreamCodecFilter.ANY)
+            )
+
     internal fun settingsForProfile(profileId: Int): Flow<DebridSettings> =
         store(profileId).data.map { prefs ->
-            val storedStreamSortMode = enumValueOrDefault(
-                prefs[streamSortModeKey],
-                DebridStreamSortMode.DEFAULT
-            )
-            val streamPreferences = parseStreamPreferences(prefs[streamPreferencesKey])
-                ?: legacyStreamPreferences(
-                    maxResults = prefs[streamMaxResultsKey] ?: 0,
-                    sortMode = storedStreamSortMode,
-                    minimumQuality = enumValueOrDefault(prefs[streamMinimumQualityKey], DebridStreamMinimumQuality.ANY),
-                    dolbyVisionFilter = enumValueOrDefault(prefs[streamDolbyVisionFilterKey], DebridStreamFeatureFilter.ANY),
-                    hdrFilter = enumValueOrDefault(prefs[streamHdrFilterKey], DebridStreamFeatureFilter.ANY),
-                    codecFilter = enumValueOrDefault(prefs[streamCodecFilterKey], DebridStreamCodecFilter.ANY)
-                )
+            val streamPreferences = readStreamPreferences(prefs)
             val streamSortMode = legacyModeForSortCriteria(streamPreferences.sortCriteria)
             DebridSettings(
                 enabled = prefs[enabledKey] ?: false,
@@ -261,13 +262,33 @@ class DebridSettingsDataStore @Inject constructor(
     }
 
     suspend fun setStreamPreferences(preferences: DebridStreamPreferences) {
-        store().edit {
-            val normalized = preferences.normalized()
-                .copy(trashDefaultsVersion = TrashReleaseGroups.DEFAULTS_VERSION)
-            it[streamPreferencesKey] = gson.toJson(normalized)
-            it[streamMaxResultsKey] = normalizeDebridStreamMaxResults(normalized.maxResults)
-            it[streamSortModeKey] = legacyModeForSortCriteria(normalized.sortCriteria).name
+        store().edit { writeStreamPreferences(it, preferences) }
+    }
+
+    internal suspend fun updateAssessmentStreamPreferences(
+        profileId: Int,
+        expected: DebridStreamPreferences?,
+        isCurrent: () -> Boolean,
+        update: (DebridStreamPreferences) -> DebridStreamPreferences
+    ): Boolean {
+        var accepted = false
+        store(profileId).edit { prefs ->
+            val current = readStreamPreferences(prefs)
+            if (!isCurrent() || profileId != profileManager.activeProfileId.value ||
+                (expected != null && expected != current)
+            ) return@edit
+            val next = update(current)
+            if (next != current) writeStreamPreferences(prefs, next)
+            accepted = true
         }
+        return accepted
+    }
+
+    private fun writeStreamPreferences(prefs: MutablePreferences, preferences: DebridStreamPreferences) {
+        val normalized = preferences.normalized().copy(trashDefaultsVersion = TrashReleaseGroups.DEFAULTS_VERSION)
+        prefs[streamPreferencesKey] = gson.toJson(normalized)
+        prefs[streamMaxResultsKey] = normalizeDebridStreamMaxResults(normalized.maxResults)
+        prefs[streamSortModeKey] = legacyModeForSortCriteria(normalized.sortCriteria).name
     }
 
     suspend fun setStreamTemplates(nameTemplate: String, descriptionTemplate: String) {

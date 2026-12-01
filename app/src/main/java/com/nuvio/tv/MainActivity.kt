@@ -1038,7 +1038,8 @@ open class MainActivity : ComponentActivity() {
                                     contentId = next.contentId,
                                     contentName = next.contentName,
                                     returnToDetailOnBack = next.contentType.equals("series", ignoreCase = true),
-                                    profileId = next.profileId
+                                    profileId = next.profileId,
+                                    languageChoice = com.nuvio.tv.core.player.PlaybackLanguageChoice.DEFAULT
                                 )
                             ) {
                                 // Replace any lingering Stream screen (e.g. the previous

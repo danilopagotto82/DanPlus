@@ -68,7 +68,7 @@ internal fun PlayerRuntimeController.preparePlaybackBeforeStart(
         refreshScrobbleItem()
         if (persistedTrackPreference == null) {
             contentId?.let { id ->
-                val loaded = trackPreferenceDataStore.load(id)?.toTrackPreference()
+                val loaded = if (languageChoice.usesSessionTracks) null else trackPreferenceDataStore.load(id)?.toTrackPreference()
                 logSwitchTrace(
                     stage = "track-pref-load",
                     message = "contentId=$id loadedAudio=${loaded?.audio?.language}/${loaded?.audio?.name} " +
@@ -87,7 +87,9 @@ internal fun PlayerRuntimeController.preparePlaybackBeforeStart(
             // initializePlayer() because the renderers factory snapshots
             // subtitleDelayUs from _uiState.value.subtitleDelayMs on build.
             currentVideoId?.takeIf { it.isNotBlank() }?.let { vid ->
-                val savedDelayMs = trackPreferenceDataStore.loadSubtitleDelayMs(vid)
+                val savedDelayMs = if (languageChoice.usesSessionTracks) {
+                    trackPreferenceDataStore.loadSubtitleDelayMs(vid, profileId)
+                } else trackPreferenceDataStore.loadSubtitleDelayMs(vid)
                 if (savedDelayMs != null && savedDelayMs != 0) {
                     subtitleDelayUs.set(savedDelayMs.toLong() * 1000L)
                     _uiState.update { it.copy(subtitleDelayMs = savedDelayMs) }

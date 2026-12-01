@@ -4734,4 +4734,21 @@
     <string name="backup_portable_pin_create">Use 12 to 16 digits. Keep this PIN to unlock the exported file on another device.</string>
     <string name="backup_portable_pin_open">Enter the 12- to 16-digit PIN for this encrypted file.</string>
     <string name="backup_portable_destination">Choose a document provider or transfer the encrypted file to your phone.</string>
+    <string name="playback_language_ask">Ask for language when playing</string>
+    <string name="playback_language_ask_sub">Choose dubbed, subtitled or default before selecting a source.</string>
+    <string name="playback_language_title">Playback language</string>
+    <string name="playback_language_dubbed">Dubbed in Portuguese</string>
+    <string name="playback_language_subtitled">Subtitled in Portuguese</string>
+    <string name="playback_language_default">Default</string>
+    <string name="playback_language_dubbed_fallback">Automatic playback requires advertised Portuguese audio. You can choose any source here.</string>
+    <string name="playback_language_external">The external player controls its tracks. Automatic next episode is off for this language choice.</string>
+    <string name="assessment_include_sources">Also configure source selection</string>
+    <string name="assessment_include_sources_sub">Review suggested ranking preferences using the results of this assessment.</string>
+    <string name="assessment_sources_review">Review source preferences</string>
+    <string name="assessment_sources_keep">Keep the current source preferences.</string>
+    <string name="assessment_sources_resolution">Resolution order</string>
+    <string name="assessment_sources_video_format">Video format order</string>
+    <string name="assessment_sources_video_codec">Video codec order</string>
+    <string name="assessment_sources_audio_format">Audio format order</string>
+    <string name="assessment_sources_order">Current: %1$s\nSuggested: %2$s</string>
 </resources>

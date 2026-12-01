@@ -85,7 +85,8 @@ data class AssessmentResult(
     val applyPlan: AssessmentApplyPlan,
     val errorText: String?,
     val deviceFacts: AssessmentDeviceFacts? = null,
-    val measuredBaselineMbps: Double? = null
+    val measuredBaselineMbps: Double? = null,
+    val sourcePlan: AssessmentSourcePlan? = null
 )
 
 /**

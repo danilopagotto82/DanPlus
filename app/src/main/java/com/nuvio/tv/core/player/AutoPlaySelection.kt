@@ -35,7 +35,9 @@ object AutoPlaySelection {
         val installedAddonNames: Set<String>,
         val selectedAddons: Set<String>,
         val selectedPlugins: Set<String>,
-        val preferredBingeGroup: String?
+        val preferredBingeGroup: String?,
+        val languageChoice: PlaybackLanguageChoice = PlaybackLanguageChoice.DEFAULT,
+        val contentName: String? = null
     )
 
     /**
@@ -60,6 +62,8 @@ object AutoPlaySelection {
         preferredBingeGroup = inputs.preferredBingeGroup,
         preferBingeGroupInSelection = inputs.preferredBingeGroup != null,
         bingeGroupOnly = bingeGroupOnly,
-        debridStreamPreferences = debridStreamPreferences
+        debridStreamPreferences = debridStreamPreferences,
+        languageChoice = inputs.languageChoice,
+        contentName = inputs.contentName
     )
 }

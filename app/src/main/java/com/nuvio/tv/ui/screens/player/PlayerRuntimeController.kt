@@ -1,5 +1,8 @@
 package com.nuvio.tv.ui.screens.player
 
+import kotlinx.coroutines.flow.first
+import com.nuvio.tv.core.player.PlaybackLanguageChoice
+import com.nuvio.tv.core.player.StreamAutoPlaySelector
 import com.nuvio.tv.core.tracking.TrackingProviderId
 import android.app.Activity
 import androidx.compose.runtime.mutableStateOf
@@ -116,7 +119,8 @@ class PlayerRuntimeController(
     internal val profileId: Int,
     internal val activeProfileId: kotlinx.coroutines.flow.StateFlow<Int>,
     savedStateHandle: SavedStateHandle,
-    internal val scope: CoroutineScope
+    internal val scope: CoroutineScope,
+    private val languageProfileRevisionCurrent: () -> Boolean = { true }
 ) {
 
     /** Resolved once so every `context.getString(...)` here follows the app language. */
@@ -206,6 +210,19 @@ class PlayerRuntimeController(
     )
 
     internal val navigationArgs = PlayerNavigationArgs.from(savedStateHandle)
+    internal val languageChoice: PlaybackLanguageChoice = navigationArgs.languageChoice
+    internal fun playbackProfileCurrent(): Boolean = activeProfileId.value == profileId &&
+        (!languageChoice.usesSessionTracks || languageProfileRevisionCurrent())
+
+    internal fun matchesSessionLanguage(stream: com.nuvio.tv.domain.model.Stream): Boolean =
+        StreamAutoPlaySelector.matchesLanguage(stream, languageChoice, contentName = contentName ?: title)
+
+    internal suspend fun effectivePlayerSettings(): PlayerSettings {
+        val settings = if (languageChoice.usesSessionTracks) playerSettingsDataStore.playerSettingsForProfile(profileId)
+        else playerSettingsDataStore.playerSettings
+        return languageChoice.playerSettings(settings.first())
+    }
+
     internal val initialStreamUrl: String = navigationArgs.streamUrl
     internal val title: String = navigationArgs.title
     internal val streamName: String? = navigationArgs.streamName
@@ -222,8 +239,8 @@ class PlayerRuntimeController(
     internal val initialEpisode: Int? = navigationArgs.initialEpisode
     internal val initialEpisodeTitle: String? = navigationArgs.initialEpisodeTitle
     internal val launchStartedAtElapsedMs: Long? = navigationArgs.launchStartedAtMs
-    internal val rememberedAudioLanguage: String? = navigationArgs.rememberedAudioLanguage
-    internal val rememberedAudioName: String? = navigationArgs.rememberedAudioName
+    internal val rememberedAudioLanguage: String? = navigationArgs.rememberedAudioLanguage.takeUnless { languageChoice.usesSessionTracks }
+    internal val rememberedAudioName: String? = navigationArgs.rememberedAudioName.takeUnless { languageChoice.usesSessionTracks }
     internal val cloudSessionToken: String? = navigationArgs.cloudSessionToken
     internal val mediaSourceFactory = PlayerMediaSourceFactory(context.applicationContext, serverPlayback::isServerSource).apply {
         onStreamRedirected = { requestedUrl, resolvedUrl -> handleStreamRedirect(requestedUrl, resolvedUrl) }

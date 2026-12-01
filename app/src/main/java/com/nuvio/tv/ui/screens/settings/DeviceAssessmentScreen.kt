@@ -1,5 +1,8 @@
 package com.nuvio.tv.ui.screens.settings
 
+import com.nuvio.tv.core.assessment.AssessmentSourceField
+import com.nuvio.tv.data.local.DebridSettingsDataStore
+import kotlinx.coroutines.flow.first
 import android.app.Activity
 import com.nuvio.tv.core.network.DiagnosticRunCoordinator
 import com.nuvio.tv.core.network.displayMessage
@@ -74,6 +77,7 @@ import kotlinx.coroutines.launch
 @dagger.hilt.InstallIn(dagger.hilt.components.SingletonComponent::class)
 internal interface AssessmentDataStoreEntryPoint {
     fun playerSettingsDataStore(): com.nuvio.tv.data.local.PlayerSettingsDataStore
+    fun debridSettingsDataStore(): DebridSettingsDataStore
 }
 
 internal fun assessmentDataStore(context: Context): com.nuvio.tv.data.local.PlayerSettingsDataStore =
@@ -81,6 +85,12 @@ internal fun assessmentDataStore(context: Context): com.nuvio.tv.data.local.Play
         context.applicationContext,
         AssessmentDataStoreEntryPoint::class.java
     ).playerSettingsDataStore()
+
+internal fun assessmentDebridStore(context: Context): DebridSettingsDataStore =
+    dagger.hilt.android.EntryPointAccessors.fromApplication(
+        context.applicationContext,
+        AssessmentDataStoreEntryPoint::class.java
+    ).debridSettingsDataStore()
 
 // Assessment inner cards use a gently rounded rectangle instead of the
 // settings pill: with multi-line content the pill's corner curvature
@@ -97,7 +107,11 @@ internal class DeviceAssessmentState {
         result = null; selectedProfile = null; runError = null; applyArmed = false; assessedProfileId = null
         networkIdentity = null; assessedNetwork = null; appliedCount = null
         assessedInputs = null; inputIdentity = null; deviceFactsCurrent = null; networkLabel = null
+        sourceFields = emptySet(); profileCurrent = null
     }
+    var includeSources by mutableStateOf(false)
+    var sourceFields by mutableStateOf<Set<AssessmentSourceField>>(emptySet())
+    var profileCurrent: (() -> Boolean)? = null
     var sweepState by mutableStateOf("")
     var runError by mutableStateOf<String?>(null)
     var passRows by mutableStateOf(listOf<Pair<String, Double?>>())
@@ -159,7 +173,8 @@ internal fun runDeviceAssessment(
     inputIdentity: (() -> AssessmentInputs)? = null,
     deviceFactsCurrent: ((AssessmentDeviceFacts) -> Boolean)? = null,
     networkLabel: String? = null,
-    extraHeaders: Map<String, String> = emptyMap()
+    extraHeaders: Map<String, String> = emptyMap(),
+    profileCurrent: (() -> Boolean)? = null
 ) {
     if (state.running || state.applying) return
     state.networkIdentity = networkIdentity
@@ -173,6 +188,9 @@ internal fun runDeviceAssessment(
     state.networkLabel = networkLabel
     if (!state.inputsValid()) { state.invalidateInputs(context); return }
     state.assessedProfileId = profileId
+    state.profileCurrent = profileCurrent
+    state.sourceFields = emptySet()
+    val includeSources = state.includeSources
     state.passRows = emptyList()
     state.passNotes = emptyMap()
     state.sweepState = ""
@@ -184,6 +202,17 @@ internal fun runDeviceAssessment(
     state.run.start(scope) execute@{ current ->
         try {
             if (!state.inputsValid()) { state.invalidateInputs(context); return@execute }
+            if (profileCurrent?.invoke() == false) {
+                state.cancel(); state.runError = context.getString(R.string.assessment_profile_changed)
+                return@execute
+            }
+            val sourcePreferences = if (includeSources && profileId != null) {
+                assessmentDebridStore(context).settingsForProfile(profileId).first().streamPreferences
+            } else null
+            if (profileCurrent?.invoke() == false) {
+                state.cancel(); state.runError = context.getString(R.string.assessment_profile_changed)
+                return@execute
+            }
             val outcome = DeviceAssessmentEngine.run(
                 context = context,
                 activity = context.findActivity(),
@@ -196,14 +225,18 @@ internal fun runDeviceAssessment(
                 onSweepPassResult = { label, mbps, note -> if (current()) {
                     state.passRows = state.passRows.map { if (it.first == label) label to mbps else it }
                     if (note != null) state.passNotes = state.passNotes + (label to note)
-                } }
+                } },
+                sourcePreferences = sourcePreferences
             )
-            if (current() && !state.networkValid()) { state.invalidateNetwork(context) }
+            if (current() && profileCurrent?.invoke() == false) {
+                state.cancel(); state.runError = context.getString(R.string.assessment_profile_changed)
+            } else if (current() && !state.networkValid()) { state.invalidateNetwork(context) }
             else if (current() && (!state.inputsValid() || !state.factsValid(outcome))) {
                 state.cancel(); state.runError = context.getString(R.string.assessment_inputs_changed)
             } else if (current()) {
                 state.result = outcome
                 state.selectedProfile = outcome.suggestedProfile
+                if (includeSources) state.sourceFields = outcome.sourcePlan?.fields.orEmpty()
             }
         } catch (e: DiagnosticRunCoordinator.Unavailable) {
             if (current()) state.runError = e.displayMessage(context)
@@ -224,7 +257,8 @@ internal fun runApplyAssessment(
         state.cancel(); state.runError = context.getString(R.string.assessment_inputs_changed); return
     }
     val profileId = state.assessedProfileId
-    if (profileId == null || profileId != dataStore.activeProfileId) {
+    val scopeCurrent = state.profileCurrent
+    if (profileId == null || profileId != dataStore.activeProfileId || scopeCurrent?.invoke() == false) {
         state.appliedCount = null
         state.applyArmed = false
         state.runError = context.getString(R.string.assessment_profile_changed)
@@ -240,7 +274,11 @@ internal fun runApplyAssessment(
     val observedFacts = if (factsCheck != null) res.deviceFacts else null
     fun inputsCurrent() = inputIdentity == null || (observedInputs != null && observedInputs.sameAs(inputIdentity()))
     fun factsCurrent() = factsCheck == null || (observedFacts != null && runCatching { factsCheck(observedFacts) }.getOrDefault(false))
-    fun stillCurrent() = networkCurrent() && inputsCurrent() && factsCurrent() && profileId == dataStore.activeProfileId
+    fun ownerCurrent() = profileId == dataStore.activeProfileId && scopeCurrent?.invoke() != false
+    fun stillCurrent() = ownerCurrent() && networkCurrent() && inputsCurrent() && factsCurrent()
+    val sourcePlan = if (state.includeSources) {
+        res.sourcePlan?.select(state.sourceFields)?.takeIf { it.fields.isNotEmpty() }
+    } else null
     val selectedProfile = res.profiles.firstOrNull { it.kind == state.selectedProfile }
     state.runError = null
     state.appliedCount = null
@@ -251,18 +289,22 @@ internal fun runApplyAssessment(
             if (!networkCurrent()) {
                 state.invalidateNetwork(context)
                 state.runError = context.getString(R.string.network_test_network_changed)
-            } else if (profileId != dataStore.activeProfileId) {
+            } else if (!ownerCurrent()) {
                 state.runError = context.getString(R.string.assessment_profile_changed)
             } else if (!inputsCurrent() || !factsCurrent()) {
                 state.cancel(); state.runError = context.getString(R.string.assessment_inputs_changed)
             } else {
-                val outcome = if (observedInputs != null) DeviceAssessmentApplier.applyValidated(
+                val outcome = if (sourcePlan != null) DeviceAssessmentApplier.applyWithSources(
+                    dataStore, assessmentDebridStore(context), res.applyPlan, sourcePlan, selectedProfile,
+                    res.header.safeLimitMb, profileId, observedInputs, ::stillCurrent
+                )
+                else if (observedInputs != null) DeviceAssessmentApplier.applyValidated(
                     dataStore, res.applyPlan, selectedProfile, res.header.safeLimitMb, profileId, observedInputs, ::stillCurrent)
                 else if (networkIdentity != null) DeviceAssessmentApplier.applyIfCurrent(
-                    dataStore, res.applyPlan, selectedProfile, res.header.safeLimitMb, profileId, ::networkCurrent)
+                    dataStore, res.applyPlan, selectedProfile, res.header.safeLimitMb, profileId, ::stillCurrent)
                 else DeviceAssessmentApplier.apply(dataStore, res.applyPlan,
                     selectedProfile, res.header.safeLimitMb, profileId)
-                if (current() && networkCurrent() && profileId == dataStore.activeProfileId) {
+                if (current() && networkCurrent() && ownerCurrent()) {
                     state.appliedCount = outcome.writtenCount
                     if (observedInputs != null) {
                         state.result = null; state.selectedProfile = null; state.assessedInputs = null
@@ -275,7 +317,11 @@ internal fun runApplyAssessment(
             throw cancelled
         } catch (_: DeviceAssessmentApplier.StaleAssessment) {
             if (current()) {
-                val message = if (!networkCurrent()) R.string.network_test_network_changed else R.string.assessment_inputs_changed
+                val message = when {
+                    !ownerCurrent() -> R.string.assessment_profile_changed
+                    !networkCurrent() -> R.string.network_test_network_changed
+                    else -> R.string.assessment_inputs_changed
+                }
                 state.cancel(); state.runError = context.getString(message)
             }
         } catch (_: Exception) {
@@ -290,19 +336,23 @@ internal fun runRevertAssessment(
     scope: CoroutineScope,
     context: Context,
     state: DeviceAssessmentState,
-    dataStore: com.nuvio.tv.data.local.PlayerSettingsDataStore = assessmentDataStore(context)
+    dataStore: com.nuvio.tv.data.local.PlayerSettingsDataStore = assessmentDataStore(context),
+    sourceStore: DebridSettingsDataStore? = null,
+    profileCurrent: (() -> Boolean)? = null
 ) {
     if (state.applying || state.running) return
     val profileId = dataStore.activeProfileId
+    fun ownerCurrent() = profileId == dataStore.activeProfileId && profileCurrent?.invoke() != false
     state.runError = null
     state.appliedCount = null
     state.applyArmed = false
     state.mutation.start(scope) { current ->
         try {
-            if (profileId != dataStore.activeProfileId) {
+            if (!ownerCurrent()) {
                 state.runError = context.getString(R.string.assessment_profile_changed)
             } else {
-                DeviceAssessmentApplier.revert(dataStore, profileId)
+                if (sourceStore == null) DeviceAssessmentApplier.revert(dataStore, profileId)
+                else DeviceAssessmentApplier.revertWithSources(dataStore, sourceStore, profileId, ::ownerCurrent)
                 if (current()) state.appliedCount = null
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
@@ -325,6 +375,20 @@ internal fun LazyListScope.deviceAssessmentItems(
     onRevert: () -> Unit
 ) {
     item(key = "format_check") { FormatCheckAssessmentRow() }
+    item(key = "assessment_include_sources") {
+        SettingsGroupCard(modifier = Modifier.fillMaxWidth()) {
+            SettingsToggleRow(
+                title = stringResource(R.string.assessment_include_sources),
+                subtitle = stringResource(R.string.assessment_include_sources_sub),
+                checked = state.includeSources,
+                enabled = !state.running && !state.applying,
+                onToggle = {
+                    state.cancel()
+                    state.includeSources = !state.includeSources
+                }
+            )
+        }
+    }
     item(key = "assessment_run") {
         val hasStream = !diagnostics.streamUrl.isNullOrBlank()
         SettingsGroupCard(modifier = Modifier.fillMaxWidth()) {
@@ -615,6 +679,43 @@ internal fun LazyListScope.deviceAssessmentItems(
         }
     }
 
+    res.sourcePlan?.let { plan ->
+        item(key = "assessment_sources_review") {
+            SettingsGroupCard(modifier = Modifier.fillMaxWidth(), title = stringResource(R.string.assessment_sources_review)) {
+                if (plan.fields.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.assessment_sources_keep),
+                        modifier = Modifier.padding(NuvioTheme.spacing.sm)
+                    )
+                }
+                plan.fields.forEach { field ->
+                    val title = when (field) {
+                        AssessmentSourceField.RESOLUTION -> R.string.assessment_sources_resolution
+                        AssessmentSourceField.VIDEO_FORMAT -> R.string.assessment_sources_video_format
+                        AssessmentSourceField.VIDEO_CODEC -> R.string.assessment_sources_video_codec
+                        AssessmentSourceField.AUDIO_FORMAT -> R.string.assessment_sources_audio_format
+                    }
+                    SettingsToggleRow(
+                        title = stringResource(title),
+                        subtitle = stringResource(
+                            R.string.assessment_sources_order,
+                            plan.currentLabels(field).joinToString(", "),
+                            plan.recommendedLabels(field).joinToString(", ")
+                        ),
+                        expandSubtitleOnFocus = true,
+                        checked = field in state.sourceFields,
+                        enabled = !state.applying,
+                        onToggle = {
+                            state.applyArmed = false
+                            state.sourceFields = if (field in state.sourceFields) state.sourceFields - field
+                                else state.sourceFields + field
+                        }
+                    )
+                }
+            }
+        }
+    }
+
     item(key = "assessment_sec_verify") {
         AssessmentSectionLabel(stringResource(R.string.assessment_section_verify))
     }
@@ -654,7 +755,7 @@ private fun LazyListScope.assessmentMutationItems(
                     Text(text = stringResource(R.string.assessment_apply_done_sub, it), style = MaterialTheme.typography.bodySmall)
                 }
                 if (res != null) {
-                    val previewCount = res.applyPlan.touchedCount +
+                    val previewCount = res.applyPlan.touchedCount + state.sourceFields.size +
                         (if (state.selectedProfile != null) 3 else 0)
                     SettingsActionRow(
                         title = stringResource(
@@ -927,7 +1028,11 @@ private fun AssessmentPassRow(
 }
 
 internal fun assessmentFactsCurrent(context: Context, settings: PlayerSettings, assessed: AssessmentDeviceFacts): Boolean =
-    runCatching { assessed.sameAs(AssessmentDeviceFacts.capture(context, context.findActivity(), settings)) }.getOrDefault(false)
+    runCatching {
+        assessed.sameAs(AssessmentDeviceFacts.capture(
+            context, context.findActivity(), settings, includeSourceCapabilities = assessed.sourceCapabilities != null
+        ))
+    }.getOrDefault(false)
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
