@@ -493,7 +493,7 @@ internal fun PlayerRuntimeController.maybePrefetchNextEpisodeForBinge(
     positionMs: Long,
     durationMs: Long
 ) {
-    if (!hasRenderedFirstFrame || !ownsCinemaIntent()) return
+    if (!hasRenderedFirstFrame) return
     val type = contentType ?: return
     val nextVideo = nextEpisodeVideo ?: return
     if (_uiState.value.nextEpisode?.hasAired != true) return
@@ -511,7 +511,7 @@ internal fun PlayerRuntimeController.maybePrefetchNextEpisodeForBinge(
         episode = nextVideo.episode,
         source = "binge_lookahead",
         background = true,
-        rank = if (cinemaIntent != null) null else { groups ->
+        rank = { groups ->
             // Mirror what the press SETTLES on, which is not its first
             // attempt. PlayerRuntimeControllerStreams tries
             // tryBingeGroupOnly opportunistically while the scrape is still
@@ -552,7 +552,7 @@ internal fun PlayerRuntimeController.maybePrepareNextEpisodeFromAccount(
     season: Int?,
     episode: Int?
 ) {
-    if (cinemaIntent != null || !NextEpisodeAccountLinks.mayTry(videoId)) return
+    if (!NextEpisodeAccountLinks.mayTry(videoId)) return
     val selection = com.nuvio.tv.core.stream.StreamPrefetchCache.selectionFor(type, videoId, season, episode) ?: return
     NextEpisodeAccountLinks.markTried(videoId)
     scope.launch {
@@ -590,7 +590,7 @@ internal fun PlayerRuntimeController.maybeStartNextEpisodeThumbnails(
     season: Int?,
     episode: Int?
 ) {
-    if (_exoPlayer == null || cinemaIntent != null) return
+    if (_exoPlayer == null) return
     if (nextEpisodeThumbsFailedFor == videoId || NextEpisodeThumbs.attempted(videoId)) return
     val now = android.os.SystemClock.elapsedRealtime()
     if (now - nextEpisodeThumbsLookAtMs < 10_000L) return

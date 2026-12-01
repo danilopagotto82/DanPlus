@@ -65,7 +65,7 @@ class TrackPreferenceDataStore @Inject constructor(
         }
     }
 
-    suspend fun load(contentId: String, playbackPreference: PersistedTrackPreference? = null): PersistedTrackPreference? {
+    suspend fun load(contentId: String): PersistedTrackPreference? {
         val prefs = store().data.first()
         val subType = prefs[key(SUB_TYPE, contentId)]
         val audioLang = prefs[key(AUDIO_LANG, contentId)]
@@ -75,10 +75,9 @@ class TrackPreferenceDataStore @Inject constructor(
             subType == null &&
             audioLang == null &&
             audioName == null &&
-            audioTrackId == null &&
-            playbackPreference == null
+            audioTrackId == null
         ) return null
-        val saved = PersistedTrackPreference(
+        return PersistedTrackPreference(
             subtitleType = subType,
             subtitleLanguage = prefs[key(SUB_LANG, contentId)],
             subtitleName = prefs[key(SUB_NAME, contentId)],
@@ -90,12 +89,6 @@ class TrackPreferenceDataStore @Inject constructor(
             audioLanguage = audioLang,
             audioName = audioName,
             audioTrackId = audioTrackId
-        )
-        if (playbackPreference == null) return saved
-        return if (playbackPreference.subtitleType != null) playbackPreference else saved.copy(
-            audioLanguage = playbackPreference.audioLanguage,
-            audioName = playbackPreference.audioName,
-            audioTrackId = playbackPreference.audioTrackId
         )
     }
 

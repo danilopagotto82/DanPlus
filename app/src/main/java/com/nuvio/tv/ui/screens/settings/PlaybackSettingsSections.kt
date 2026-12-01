@@ -66,8 +66,7 @@ internal fun PlaybackSettingsSections(
     initialFocusRequester: FocusRequester? = null,
     onOpenConnectedServices: (() -> Unit)? = null,
     onShowControlLayoutEditor: (() -> Unit)? = null,
-    returnToQualityRules: Boolean = false,
-    cinemaSettings: (@Composable (Modifier) -> Unit)? = null
+    returnToQualityRules: Boolean = false
 ) {
     val sections = visiblePlaybackSections(playerSettings)
     var expandedSections by rememberSaveable {
@@ -82,8 +81,7 @@ internal fun PlaybackSettingsSections(
     LaunchedEffect(jumpTarget) {
         if (jumpTarget != null && jumpTarget.name !in expandedSections) expandedSections = expandedSections + jumpTarget.name
     }
-    val cinemaItemCount = if (cinemaSettings == null) 0 else 1
-    SettingsJumpScroll(listState, SettingsCategory.PLAYBACK, sections.indexOf(jumpTarget) + cinemaItemCount)
+    SettingsJumpScroll(listState, SettingsCategory.PLAYBACK, sections.indexOf(jumpTarget))
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -92,11 +90,6 @@ internal fun PlaybackSettingsSections(
             contentPadding = PaddingValues(top = NuvioTheme.spacing.xs, bottom = NuvioTheme.spacing.xxl),
             verticalArrangement = Arrangement.spacedBy(if (isV2Settings()) 6.dp else NuvioTheme.spacing.md)
         ) {
-            if (cinemaSettings != null) {
-                item(key = "cinema_inteligente") {
-                    cinemaSettings(headerFocusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
-                }
-            }
             items(items = sections, key = { it.name }) { section ->
                 val expanded = section.name in expandedSections
                 SettingsCollapsibleSection(
@@ -111,7 +104,7 @@ internal fun PlaybackSettingsSections(
                             expandedSections + section.name
                         }
                     },
-                    focusRequester = headerFocusRequester.takeIf { cinemaSettings == null && section == sections.first() },
+                    focusRequester = if (section == sections.first()) headerFocusRequester else null,
                     modifier = Modifier.testTag(PlaybackSettingsTestTags.section(section))
                 ) {
                     PlaybackSectionContent(

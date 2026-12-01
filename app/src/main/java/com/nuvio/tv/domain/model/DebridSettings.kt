@@ -132,6 +132,8 @@ data class DebridStreamPreferences(
     val preferredLanguages: List<DebridStreamLanguage> = emptyList(),
     val requiredLanguages: List<DebridStreamLanguage> = emptyList(),
     val excludedLanguages: List<DebridStreamLanguage> = emptyList(),
+    val preferredSubtitleLanguages: List<String> = emptyList(),
+    val requiredSubtitleLanguages: List<String> = emptyList(),
     val preferredReleaseGroups: List<String> = TrashReleaseGroups.PREFERRED_LADDER,
     val requiredReleaseGroups: List<String> = emptyList(),
     val excludedReleaseGroups: List<String> = TrashReleaseGroups.EXCLUDED_GROUPS,

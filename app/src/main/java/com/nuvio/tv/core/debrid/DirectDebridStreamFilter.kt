@@ -257,8 +257,13 @@ object DirectDebridStreamFilter {
     fun passesExclusionFilters(facts: StreamFacts, preferences: DebridStreamPreferences): Boolean =
         facts.passesExclusions(preferences)
 
-    internal fun passesRequirements(facts: StreamFacts, preferences: DebridStreamPreferences): Boolean =
-        facts.passesRequirements(preferences)
+    /** A required subtitle language narrows the pool only when a candidate explicitly advertises a match. */
+    fun passesRequiredSubtitleFilters(facts: StreamFacts, preferences: DebridStreamPreferences): Boolean {
+        if (preferences.requiredSubtitleLanguages.isEmpty()) return true
+        return facts.subtitleLanguages.any { actual ->
+            preferences.requiredSubtitleLanguages.any { requested -> subtitleLanguageMatches(actual, requested) }
+        }
+    }
 
     /** Exposed for StreamQualityRank so auto-pick shares list fact extraction. */
     fun factsFor(stream: Stream, preferences: DebridStreamPreferences): StreamFacts =
@@ -273,7 +278,7 @@ object DirectDebridStreamFilter {
             val comparison = compareKey(left, right, criterion)
             if (comparison != 0) return comparison
         }
-        return 0
+        return left.subtitleRank.compareTo(right.subtitleRank)
     }
 
     private fun compareKey(
@@ -307,6 +312,7 @@ object DirectDebridStreamFilter {
         val audioChannels: List<DebridStreamAudioChannel>,
         val encode: DebridStreamEncode,
         val languages: List<DebridStreamLanguage>,
+        val subtitleLanguages: List<String>,
         val releaseGroup: String,
         val size: Long?
     )
@@ -321,6 +327,7 @@ object DirectDebridStreamFilter {
             audioChannels = base.audioChannels,
             encode = base.encode,
             languages = base.languages,
+            subtitleLanguages = base.subtitleLanguages,
             releaseGroup = base.releaseGroup,
             size = base.size,
             resolutionRank = rank(base.resolution, preferences.preferredResolutions),
@@ -330,6 +337,7 @@ object DirectDebridStreamFilter {
             channelRank = rankAny(base.audioChannels, preferences.preferredAudioChannels),
             encodeRank = rank(base.encode, preferences.preferredEncodes),
             languageRank = if (base.languages.isEmpty()) Int.MAX_VALUE else base.languages.minOf { rank(it, preferences.preferredLanguages) },
+            subtitleRank = rankSubtitleLanguages(base.subtitleLanguages, preferences.preferredSubtitleLanguages),
             groupRank = releaseGroupRank(base.releaseGroup, preferences.preferredReleaseGroups)
         )
     }
@@ -356,6 +364,7 @@ object DirectDebridStreamFilter {
             audioChannels = streamAudioChannels(parsed?.channels.orEmpty(), searchText),
             encode = streamEncode(parsed?.codec, searchText),
             languages = languages,
+            subtitleLanguages = stream.subtitles.mapNotNull { normalizeSubtitleLanguageCode(it.lang).takeIf(String::isNotBlank) }.distinct(),
             releaseGroup = releaseGroupOf(stream),
             size = streamSize(stream)
         )
@@ -450,6 +459,53 @@ object DirectDebridStreamFilter {
             text.hasToken("divx") -> DebridStreamEncode.DIVX
             else -> DebridStreamEncode.UNKNOWN
         }
+    }
+
+    private fun rankSubtitleLanguages(actualLanguages: List<String>, preferredLanguages: List<String>): Int {
+        if (actualLanguages.isEmpty() || preferredLanguages.isEmpty()) return Int.MAX_VALUE
+        val actual = actualLanguages.map(::normalizeSubtitleLanguageCode).filter { it.isNotBlank() }.distinct()
+        val preferred = preferredLanguages.map(::normalizeSubtitleLanguageCode).filter { it.isNotBlank() }.distinct()
+        preferred.forEachIndexed { index, requested ->
+            if (actual.any { it == requested }) return index * 2
+        }
+        preferred.forEachIndexed { index, requested ->
+            if (actual.any { subtitleLanguageMatches(it, requested) }) return index * 2 + 1
+        }
+        return Int.MAX_VALUE
+    }
+
+    private fun subtitleLanguageMatches(actualValue: String, requestedValue: String): Boolean {
+        val actual = normalizeSubtitleLanguageCode(actualValue)
+        val requested = normalizeSubtitleLanguageCode(requestedValue)
+        if (actual.isBlank() || requested.isBlank()) return false
+        if (actual == requested) return true
+        val actualIsGeneric = '-' !in actual
+        val requestedIsGeneric = '-' !in requested
+        return when {
+            actualIsGeneric && !requestedIsGeneric -> actual == requested.substringBefore('-')
+            !actualIsGeneric && requestedIsGeneric -> actual.substringBefore('-') == requested
+            else -> false
+        }
+    }
+
+    private fun normalizeSubtitleLanguageCode(value: String): String {
+        val normalized = value.trim().lowercase().replace('_', '-')
+        if (normalized.isBlank()) return ""
+        val separator = normalized.indexOf('-')
+        val rawLanguage = if (separator < 0) normalized else normalized.substring(0, separator)
+        val language = when (rawLanguage) {
+            "por" -> "pt"
+            "eng" -> "en"
+            "spa" -> "es"
+            "fra", "fre" -> "fr"
+            "deu", "ger" -> "de"
+            "ita" -> "it"
+            "jpn" -> "ja"
+            "kor" -> "ko"
+            "zho", "chi" -> "zh"
+            else -> rawLanguage
+        }
+        return if (separator < 0) language else language + normalized.substring(separator)
     }
 
     private fun languageFor(value: String): DebridStreamLanguage? {
@@ -648,6 +704,7 @@ object DirectDebridStreamFilter {
         val audioChannels: List<DebridStreamAudioChannel>,
         val encode: DebridStreamEncode,
         val languages: List<DebridStreamLanguage>,
+        val subtitleLanguages: List<String>,
         val releaseGroup: String,
         val size: Long?,
         val resolutionRank: Int,
@@ -657,6 +714,7 @@ object DirectDebridStreamFilter {
         val channelRank: Int,
         val encodeRank: Int,
         val languageRank: Int,
+        val subtitleRank: Int,
         val groupRank: Int
     )
 }

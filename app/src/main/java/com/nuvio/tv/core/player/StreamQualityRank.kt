@@ -11,12 +11,12 @@ import com.nuvio.tv.domain.model.Stream
  * one preferences object drives the list and the auto-pick across all sources.
  *
  * Order: resolution -> quality -> preferred release group -> visual tags ->
- * audio tags -> channels -> encode -> size (desc) -> container. Ties keep
- * incoming order (stable sort).
+ * audio tags -> channels -> preferred subtitle language -> encode -> size (desc) -> container.
+ * Ties keep incoming order (stable sort).
  *
- * Streams matching an excluded preference are dropped first; if that empties
- * the pool, ranking falls back to the unfiltered candidates. Required/floor
- * filters and the user's list sort profile are not applied here.
+ * Exclusions are applied first. Required subtitle languages narrow the pool only
+ * when at least one eligible source explicitly advertises a matching subtitle;
+ * otherwise the original candidate pool remains available.
  */
 object StreamQualityRank {
 
@@ -35,9 +35,16 @@ object StreamQualityRank {
         val rankT0 = SystemClock.elapsedRealtime()
         val facts = streams.map { DirectDebridStreamFilter.factsFor(it, effective) }
         val rankFactsMs = SystemClock.elapsedRealtime() - rankT0
-        val pool = streams.indices.filter {
+        val basePool = streams.indices.filter {
             DirectDebridStreamFilter.passesExclusionFilters(facts[it], effective)
-        }.ifEmpty { streams.indices.toList() }
+        }
+        val requiredSubtitlePool = if (effective.requiredSubtitleLanguages.isEmpty()) {
+            emptyList()
+        } else {
+            basePool.filter { DirectDebridStreamFilter.passesRequiredSubtitleFilters(facts[it], effective) }
+        }
+        val pool = requiredSubtitlePool.takeIf { it.isNotEmpty() }
+            ?: basePool.ifEmpty { streams.indices.toList() }
         val rankFilterMs = SystemClock.elapsedRealtime() - rankT0 - rankFactsMs
         val containers = IntArray(streams.size)
         pool.forEach { containers[it] = containerScore(streams[it]) }
@@ -63,8 +70,20 @@ object StreamQualityRank {
         val effective = preferences ?: DEFAULT_PREFERENCES
         val facts = streams.map { DirectDebridStreamFilter.factsFor(it, effective) }
         val containers = streams.map(::containerScore)
-        val excluded = streams.indices.filterTo(HashSet()) {
-            !DirectDebridStreamFilter.passesExclusionFilters(facts[it], effective)
+        val baseEligible = streams.indices.filter {
+            DirectDebridStreamFilter.passesExclusionFilters(facts[it], effective)
+        }
+        val requiredSubtitleEligible = if (effective.requiredSubtitleLanguages.isEmpty()) {
+            emptyList()
+        } else {
+            baseEligible.filter { DirectDebridStreamFilter.passesRequiredSubtitleFilters(facts[it], effective) }
+        }
+        val excluded = if (requiredSubtitleEligible.isNotEmpty()) {
+            streams.indices.filterTo(HashSet()) { it !in requiredSubtitleEligible }
+        } else {
+            streams.indices.filterTo(HashSet()) {
+                !DirectDebridStreamFilter.passesExclusionFilters(facts[it], effective)
+            }
         }
         return StreamOrder(streams.indices.sortedWith(bestFirst({ facts[it] }, { containers[it] })), excluded)
     }
@@ -81,6 +100,7 @@ object StreamQualityRank {
             .thenBy { facts(it).visualRank }
             .thenBy { facts(it).audioRank }
             .thenBy { facts(it).channelRank }
+            .thenBy { facts(it).subtitleRank }
             .thenBy { facts(it).encodeRank }
             .thenByDescending { facts(it).size ?: -1L }
             .thenByDescending { container(it) }

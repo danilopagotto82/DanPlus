@@ -425,6 +425,8 @@ class DebridSettingsDataStore @Inject constructor(
         val preferredLanguagesValue: List<com.nuvio.tv.domain.model.DebridStreamLanguage>? = preferredLanguages
         val requiredLanguagesValue: List<com.nuvio.tv.domain.model.DebridStreamLanguage>? = requiredLanguages
         val excludedLanguagesValue: List<com.nuvio.tv.domain.model.DebridStreamLanguage>? = excludedLanguages
+        val preferredSubtitleLanguagesValue: List<String>? = preferredSubtitleLanguages
+        val requiredSubtitleLanguagesValue: List<String>? = requiredSubtitleLanguages
         val requiredReleaseGroupsValue: List<String>? = requiredReleaseGroups
         val excludedReleaseGroupsValue: List<String>? = excludedReleaseGroups
         val preferredReleaseGroupsValue: List<String>? = preferredReleaseGroups
@@ -456,6 +458,12 @@ class DebridSettingsDataStore @Inject constructor(
             preferredLanguages = preferredLanguagesValue.orEmpty(),
             requiredLanguages = requiredLanguagesValue.orEmpty(),
             excludedLanguages = excludedLanguagesValue.orEmpty(),
+            preferredSubtitleLanguages = preferredSubtitleLanguagesValue.orEmpty()
+                .map { it.trim().lowercase().replace('_', '-') }
+                .filter { it.isNotBlank() }.distinct(),
+            requiredSubtitleLanguages = requiredSubtitleLanguagesValue.orEmpty()
+                .map { it.trim().lowercase().replace('_', '-') }
+                .filter { it.isNotBlank() }.distinct(),
             preferredReleaseGroups = (preferredReleaseGroupsValue ?: TrashReleaseGroups.PREFERRED_LADDER)
                 .map { it.trim() }.filter { it.isNotBlank() }.distinctBy { it.lowercase() },
             requiredReleaseGroups = requiredReleaseGroupsValue.orEmpty().map { it.trim() }.filter { it.isNotBlank() }.distinct(),

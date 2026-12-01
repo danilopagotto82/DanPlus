@@ -56,9 +56,6 @@ fun EssentialPlaybackSettingsContent(
                     subtitle = stringResource(R.string.essential_playback_header_subtitle)
                 )
             }
-            item(key = "cinema_inteligente") {
-                CinemaSettingsRow(modifier = initialFocusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
-            }
             item(key = "playback_basics") {
                 SettingsGroupCard(modifier = Modifier.fillMaxWidth(), title = stringResource(R.string.essential_playback_basics)) {
                     SettingsActionRow(
@@ -80,7 +77,12 @@ fun EssentialPlaybackSettingsContent(
                             }
                             coroutineScope.launch { viewModel.setStreamAutoPlayMode(next) }
                         },
-                        enabled = settings != null
+                        enabled = settings != null,
+                        modifier = if (initialFocusRequester != null) {
+                            Modifier.focusRequester(initialFocusRequester)
+                        } else {
+                            Modifier
+                        }
                     )
                     SettingsToggleRow(
                         title = stringResource(R.string.essential_autoplay_next_episode),

@@ -21,10 +21,25 @@ class SourcePrefetchSignalTest {
 
     @Test fun `line switch keeps the phase sign and the group switch drops only the chip`() {
         val facts = DirectDebridStreamFilter.StreamFacts(
-            DebridStreamResolution.P2160, DebridStreamQuality.BLURAY_REMUX,
-            listOf(DebridStreamVisualTag.DV), listOf(DebridStreamAudioTag.TRUEHD, DebridStreamAudioTag.ATMOS),
-            listOf(DebridStreamAudioChannel.CH_7_1), DebridStreamEncode.HEVC, emptyList(), "FraMeSToR", 1024,
-            0, 0, 0, 0, 0, 0, 0, 0
+            resolution = DebridStreamResolution.P2160,
+            quality = DebridStreamQuality.BLURAY_REMUX,
+            visualTags = listOf(DebridStreamVisualTag.DV),
+            audioTags = listOf(DebridStreamAudioTag.TRUEHD, DebridStreamAudioTag.ATMOS),
+            audioChannels = listOf(DebridStreamAudioChannel.CH_7_1),
+            encode = DebridStreamEncode.HEVC,
+            languages = emptyList(),
+            subtitleLanguages = emptyList(),
+            releaseGroup = "FraMeSToR",
+            size = 1024,
+            resolutionRank = 0,
+            qualityRank = 0,
+            visualRank = 0,
+            audioRank = 0,
+            channelRank = 0,
+            encodeRank = 0,
+            languageRank = 0,
+            subtitleRank = 0,
+            groupRank = 0
         )
         val fusion = listOf(StreamBadge(name = "4K"))
         val signal = SourcePrefetchSignal("a", SourcePrefetchPhase.READY, facts, fusion, fileSizeBytes = 1024)

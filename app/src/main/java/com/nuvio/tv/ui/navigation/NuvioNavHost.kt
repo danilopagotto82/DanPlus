@@ -699,10 +699,7 @@ private fun PlaybackNavHost(
                                     ?: SystemClock.elapsedRealtime(),
                                 profileId = playbackInfo.profileId,
                                 audioDelayMs = playbackInfo.audioDelayMs,
-                                audioDelayLanguage = playbackInfo.audioDelayLanguage,
-                                cinemaAudioLanguage = playbackInfo.cinemaAudioLanguage,
-                                cinemaSubtitleType = playbackInfo.cinemaSubtitleType,
-                                cinemaIntent = playbackInfo.cinemaIntent
+                                audioDelayLanguage = playbackInfo.audioDelayLanguage
                             )
                         )
                     }
@@ -917,21 +914,6 @@ private fun PlaybackNavHost(
                     defaultValue = null
                 },
                 navArgument("audioDelayLanguage") {
-                    type = NavType.StringType
-                    nullable = true
-                    defaultValue = null
-                },
-                navArgument("cinemaAudioLanguage") {
-                    type = NavType.StringType
-                    nullable = true
-                    defaultValue = null
-                },
-                navArgument("cinemaSubtitleType") {
-                    type = NavType.StringType
-                    nullable = true
-                    defaultValue = null
-                },
-                navArgument("cinemaIntent") {
                     type = NavType.StringType
                     nullable = true
                     defaultValue = null

@@ -164,17 +164,7 @@ class SettingsSearchTest {
     )
 
     @Test
-    fun cinemaDialogControlsRouteToReachableParentAndBackupRespectsFlag() {
-        val cinema = SETTINGS_SEARCH_ENTRIES.single { it.title == R.string.cinema_title }
-        assertEquals(SettingsCategory.PLAYBACK, cinema.category)
-        assertEquals(null, cinema.playback)
-        assertEquals(SettingsSearchModes.BOTH, cinema.modes)
-        assertEquals(setOf(
-            R.string.cinema_activate, R.string.cinema_quality, R.string.cinema_language,
-            R.string.cinema_fallback, R.string.cinema_limit_fhd, R.string.cinema_allow_remux,
-            R.string.cinema_save
-        ), cinema.aliasTitles.toSet())
-        assertTrue(SETTINGS_SEARCH_ENTRIES.none { it.title in cinema.aliasTitles })
+    fun onlineBackupEntriesRespectBuildFlag() {
         val online = SETTINGS_SEARCH_ENTRIES.filter {
             it.title == R.string.backup_online_save || it.title == R.string.backup_online_restore
         }

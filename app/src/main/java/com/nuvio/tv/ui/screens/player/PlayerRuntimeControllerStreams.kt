@@ -8,8 +8,6 @@ import androidx.media3.common.util.UnstableApi
 import com.nuvio.tv.core.debrid.DirectDebridPlayableResult
 import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.core.player.AutoPlaySelection
-import com.nuvio.tv.core.player.CinemaCandidate
-import com.nuvio.tv.core.player.CinemaSelection
 import com.nuvio.tv.core.player.PlayerSessionTracker
 import com.nuvio.tv.core.player.StreamAutoPlaySelector
 import com.nuvio.tv.core.stream.StreamListHandOver
@@ -298,13 +296,12 @@ internal fun PlayerRuntimeController.loadSourceStreams(forceRefresh: Boolean, ba
     val targetChanged = requestKey != sourceStreamsCacheRequestKey
     val isResume = !forceRefresh && !targetChanged && requestKey == sourceStreamsCacheRequestKey && hasCachedPayload && !sourceStreamsFetchCompleted
     // The stream screen's list of a moment ago is taken over instead of searching every source again.
-    val handedOver = if (forceRefresh || cinemaIntent != null) null else StreamListHandOver.shared.take(
+    val handedOver = if (forceRefresh) null else StreamListHandOver.shared.take(
         StreamPrefetchCache.keyOf(type, vid, seasonArg, episodeArg), SystemClock.elapsedRealtime()
     )
     val partial = handedOver?.takeIf { it.partial }
     val reused = handedOver?.takeIf { !it.partial }?.streams
-        ?: if (forceRefresh || partial != null || cinemaIntent != null) null
-        else StreamPrefetchCache.completedForPlayer(type, vid, seasonArg, episodeArg)
+        ?: if (forceRefresh || partial != null) null else StreamPrefetchCache.completedForPlayer(type, vid, seasonArg, episodeArg)
     sourceStreamsFromMemory = reused != null
     sourceCopyListEarly = false
     sourceStreamsScope?.cancel()
@@ -1052,16 +1049,11 @@ internal fun PlayerRuntimeController.switchToSourceStream(
     /** Dead-source failover rather than the user's pick; keeps an autoplayed episode marked as autoplayed. */
     automatic: Boolean = false,
     carriedPositionMs: Long? = null,
-    prepared: Boolean = false,
-    cinemaCandidate: CinemaCandidate? = null
+    prepared: Boolean = false
 ) {
-    if (activeProfileId.value != profileId || (cinemaCandidate != null && !ownsCinemaIntent())) return
+    if (activeProfileId.value != profileId) return
     if (!automatic && !prepared) {
         sourceSelectedAutomatically = false
-        if (cinemaIntent != null) {
-            nextEpisodeAutoPlayJob?.cancel()
-            nextEpisodeAutoPlayJob = null
-        }
         finishSourceFailover()
         errorRetryJob?.cancel()
         errorRetryJob = null
@@ -1135,8 +1127,6 @@ internal fun PlayerRuntimeController.switchToSourceStream(
         _uiState.update { it.copy(sourceStreamsError = context.getString(com.nuvio.tv.R.string.player_stream_error_invalid_url)) }
         return
     }
-
-    useCinemaTracks(cinemaCandidate)
 
     // Stop any active torrent before switching to HTTP stream
     stopTorrentStream()
@@ -1276,7 +1266,6 @@ private fun PlayerRuntimeController.switchToTorrentSourceStream(
     startPositionMs: Long?
 ) {
     val infoHash = stream.getEffectiveInfoHash() ?: return
-    useCinemaTracks(null)
     sourceStreamsScope?.cancel()
     sourceStreamsScope = null
     sourceStreamsJob = null
@@ -1423,11 +1412,6 @@ internal fun PlayerRuntimeController.loadStreamsForEpisode(
     forceRefresh: Boolean,
     manualSelection: Boolean
 ) {
-    if (cinemaIntent != null) {
-        nextEpisodeAutoPlayJob?.cancel()
-        nextEpisodeAutoPlayJob = null
-        _uiState.update { it.copy(postPlayMode = null) }
-    }
     streamRepository.setLocalPluginSearchPaused(false)
     val type = contentType
     if (type.isNullOrBlank()) {
@@ -1450,20 +1434,18 @@ internal fun PlayerRuntimeController.loadStreamsForEpisode(
         val autoPlaySettings = playerSettings?.takeIf { it.streamAutoPlayMode != StreamAutoPlayMode.MANUAL }
         val state = _uiState.value
         val hasCachedPayload = state.episodeAllStreams.isNotEmpty() || state.episodeStreamsError != null
-        if (!forceRefresh && requestKey == episodeStreamsCacheRequestKey && hasCachedPayload &&
-            (autoPlaySettings == null || cinemaIntent == null)) {
+        if (!forceRefresh && requestKey == episodeStreamsCacheRequestKey && hasCachedPayload) {
             if (autoPlaySettings != null) {
-                val selection = selectEpisodeAutoPlayStream(
+                val selectedStream = selectEpisodeAutoPlayStream(
                     video = video,
                     settings = autoPlaySettings,
                     streams = state.episodeAllStreams
                 )
-                if (selection != null) {
+                if (selectedStream != null) {
                     switchToEpisodeStream(
-                        stream = selection.first,
+                        stream = selectedStream,
                         forcedTargetVideo = video,
-                        isAutoPlay = true,
-                        cinemaCandidate = selection.second
+                        isAutoPlay = true
                     )
                     return@launch
                 }
@@ -1573,17 +1555,16 @@ internal fun PlayerRuntimeController.loadStreamsForEpisode(
         }
         markRemainingEpisodeSourceChipsAsError()
         if (autoPlaySettings != null) {
-            val selection = selectEpisodeAutoPlayStream(
+            val selectedStream = selectEpisodeAutoPlayStream(
                 video = video,
                 settings = autoPlaySettings,
                 streams = _uiState.value.episodeAllStreams
             )
-            if (selection != null) {
+            if (selectedStream != null) {
                 switchToEpisodeStream(
-                    stream = selection.first,
+                    stream = selectedStream,
                     forcedTargetVideo = video,
-                    isAutoPlay = true,
-                    cinemaCandidate = selection.second
+                    isAutoPlay = true
                 )
             } else {
                 _uiState.update {
@@ -1601,24 +1582,8 @@ private suspend fun PlayerRuntimeController.selectEpisodeAutoPlayStream(
     video: Video,
     settings: PlayerSettings,
     streams: List<Stream>
-): Pair<Stream, CinemaCandidate?>? {
-    if (!ownsCinemaIntent()) return null
+): Stream? {
     val installedAddonNames = streamAddonsFor(video.id).map { it.displayName }.toSet()
-    val cinema = try {
-        cinemaContinuation(
-            cinemaTarget(video.id, video.season, video.episode), settings, installedAddonNames,
-            currentStreamBingeGroup.takeIf { settings.streamAutoPlayPreferBingeGroupForNextEpisode }
-        )
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (_: Exception) {
-        return null
-    }
-    if (cinema != null) {
-        val candidate = withContext(Dispatchers.Default) { cinema.rank(streams).firstOrNull() }
-        return candidate?.takeIf { ownsCinemaIntent() }?.let { it.stream to it }
-    }
-    if (!ownsCinemaIntent()) return null
     return StreamAutoPlaySelector.selectAutoPlayStream(
         streams = streams,
         mode = settings.streamAutoPlayMode,
@@ -1627,7 +1592,7 @@ private suspend fun PlayerRuntimeController.selectEpisodeAutoPlayStream(
         installedAddonNames = installedAddonNames,
         selectedAddons = settings.streamAutoPlaySelectedAddons,
         selectedPlugins = settings.streamAutoPlaySelectedPlugins
-    )?.let { it to null }
+    )
 }
 
 private fun PlayerRuntimeController.launchEpisodeDebridPreparationIfNeeded(
@@ -1727,20 +1692,9 @@ internal fun PlayerRuntimeController.reloadEpisodeStreams() {
 internal fun PlayerRuntimeController.switchToEpisodeStream(
     stream: Stream,
     forcedTargetVideo: Video? = null,
-    isAutoPlay: Boolean = false,
-    cinemaCandidate: CinemaCandidate? = null
+    isAutoPlay: Boolean = false
 ) {
     if (activeProfileId.value != profileId) return
-    if (cinemaCandidate != null) {
-        if (!ownsCinemaIntent()) return
-        val video = checkNotNull(forcedTargetVideo)
-        if (!CinemaSelection.matchesResolved(cinemaCandidate, cinemaTarget(video.id, video.season, video.episode), stream)) {
-            stream.takeIf { it.serverTarget != null }?.getStreamUrl()
-                ?.takeUnless { it == currentStreamUrl }?.let { serverPlayback.stop(it) }
-            showCinemaEpisodePicker(video, forceRefresh = false)
-            return
-        }
-    }
     if (openExternalStreamInBrowser(stream = stream, fromEpisodePanel = true)) {
         return
     }
@@ -1756,7 +1710,7 @@ internal fun PlayerRuntimeController.switchToEpisodeStream(
             val resolved = resolveYouTubeStream(stream)
             debridResolveJob = null
             if (resolved != null) {
-                switchToEpisodeStream(resolved, forcedTargetVideo, isAutoPlay, cinemaCandidate)
+                switchToEpisodeStream(resolved, forcedTargetVideo, isAutoPlay)
             } else {
                 _uiState.update {
                     it.copy(
@@ -1775,15 +1729,14 @@ internal fun PlayerRuntimeController.switchToEpisodeStream(
         debridResolveJob = scope.launch {
             val prepared = prepareServerStream(stream, replacing = forcedTargetVideo != null)
             val preparationContext = kotlinx.coroutines.currentCoroutineContext()
-            if (!preparationContext.isActive || activeProfileId.value != profileId ||
-                (cinemaCandidate != null && !ownsCinemaIntent())) {
+            if (!preparationContext.isActive || activeProfileId.value != profileId) {
                 prepared?.getStreamUrl()?.takeUnless { it == currentStreamUrl }?.let { serverPlayback.stop(it) }
                 preparationContext.ensureActive()
                 return@launch
             }
             debridResolveJob = null
             if (prepared != null) {
-                switchToEpisodeStream(prepared, forcedTargetVideo, isAutoPlay, cinemaCandidate)
+                switchToEpisodeStream(prepared, forcedTargetVideo, isAutoPlay)
             } else {
                 _uiState.update { it.copy(isLoadingEpisodeStreams = false) }
                 forcedTargetVideo?.let { showEpisodeStreamPicker(video = it, forceRefresh = false) }
@@ -1801,18 +1754,10 @@ internal fun PlayerRuntimeController.switchToEpisodeStream(
             val (resolved, failureRes) = resolveDirectDebridStreamIfNeeded(stream, resolveSeason, resolveEpisode)
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             debridResolveJob = null
-            if (activeProfileId.value != profileId || (cinemaCandidate != null && !ownsCinemaIntent())) return@launch
+            if (activeProfileId.value != profileId) return@launch
             if (resolved != null && !resolved.getStreamUrl().isNullOrBlank()) {
-                switchToEpisodeStream(resolved, forcedTargetVideo, isAutoPlay, cinemaCandidate)
+                switchToEpisodeStream(resolved, forcedTargetVideo, isAutoPlay)
             } else if (resolved != null) {
-                if (cinemaCandidate != null) {
-                    val video = checkNotNull(forcedTargetVideo)
-                    if (!CinemaSelection.matchesResolved(cinemaCandidate, cinemaTarget(video.id, video.season, video.episode), resolved)) {
-                        showCinemaEpisodePicker(video, forceRefresh = false)
-                        return@launch
-                    }
-                }
-                useCinemaTracks(cinemaCandidate)
                 switchToTorrentEpisodeStream(resolved, forcedTargetVideo, isAutoPlay)
             } else {
                 _uiState.update {
@@ -1837,7 +1782,7 @@ internal fun PlayerRuntimeController.switchToEpisodeStream(
                 val (resolved, failureRes) = resolveDirectDebridStreamIfNeeded(stream, resolveSeason, resolveEpisode)
                 if (resolved != null && !resolved.getStreamUrl().isNullOrBlank()) {
                     debridResolveJob = null
-                    switchToEpisodeStream(resolved, forcedTargetVideo, isAutoPlay, cinemaCandidate)
+                    switchToEpisodeStream(resolved, forcedTargetVideo, isAutoPlay)
                 } else {
                     debridResolveJob = null
                     _uiState.update {
@@ -1854,8 +1799,7 @@ internal fun PlayerRuntimeController.switchToEpisodeStream(
         return
     }
 
-    useCinemaTracks(cinemaCandidate)
-    sourceSelectedAutomatically = isAutoPlay || cinemaCandidate != null
+    sourceSelectedAutomatically = isAutoPlay
     consecutiveAutoPlayCount = nextConsecutiveAutoPlayCount(
         currentCount = consecutiveAutoPlayCount,
         isAutoPlay = isAutoPlay,
@@ -2225,7 +2169,7 @@ private suspend fun PlayerRuntimeController.resolveDirectDebridStreamIfNeeded(
  * [playNextEpisode] call hits the cache and plays instantly.
  */
 internal fun PlayerRuntimeController.preloadNextEpisodeSources() {
-    if (nextEpisodePreloadTriggered || !ownsCinemaIntent()) return
+    if (nextEpisodePreloadTriggered) return
     val nextVideo = nextEpisodeVideo ?: return
     val type = contentType ?: return
     val nextInfo = _uiState.value.nextEpisode ?: return
@@ -2237,7 +2181,7 @@ internal fun PlayerRuntimeController.preloadNextEpisodeSources() {
         Log.d(PlayerRuntimeController.TAG, "Preloading sources for next episode: S${nextVideo.season}E${nextVideo.episode}")
         // The plugin-only modes continue a plugin series. After an addon stream they would
         // narrow the search and keep it from being reused by the episode picker.
-        val continuingPlugin = cinemaIntent == null && scraperIdFromPluginBingeGroup(currentStreamBingeGroup) != null
+        val continuingPlugin = scraperIdFromPluginBingeGroup(currentStreamBingeGroup) != null
         streamRepository.getStreamsFromAllAddons(
             type = type,
             videoId = nextVideo.id,
@@ -2258,12 +2202,6 @@ internal fun PlayerRuntimeController.cancelNextEpisodePreload() {
 
 internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = false) {
     if (isPlayingDiscExtra) return
-    if (!ownsCinemaIntent()) {
-        if (userInitiated && activeProfileId.value == profileId && _uiState.value.nextEpisode?.hasAired == true) {
-            nextEpisodeVideo?.let { showEpisodeStreamPicker(it) }
-        }
-        return
-    }
     if (_uiState.value.nextEpisode?.mixName != null) {
         playMixNext(pressed = userInitiated)
         return
@@ -2357,10 +2295,6 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
 
             val installedAddons = streamAddonsFor(nextVideo.id)
             val installedAddonOrder = installedAddons.map { it.displayName }
-            val cinema = cinemaContinuation(
-                cinemaTarget(nextVideo.id, nextVideo.season, nextVideo.episode), playerSettings, installedAddonOrder.toSet(),
-                currentStreamBingeGroup.takeIf { playerSettings.streamAutoPlayPreferBingeGroupForNextEpisode }
-            )
             val preferredServerNames = serverStreams.preferredSourceNames(type, nextVideo.id)
             val serverFirstNames = if (playerSettings.streamAutoPlayMode != StreamAutoPlayMode.MANUAL) {
                 serverStreams.autoPlayFirstNames(type, nextVideo.id)
@@ -2419,13 +2353,7 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
                     nextEpisode = nextVideo.episode ?: 0
                 ) ?: currentFilename?.takeIf { it.isNotBlank() }
 
-            fun cinemaStreams(data: List<AddonStreams>): List<Stream> = data.flatMap { it.streams }
-                .filter { !sameSourceOnly || currentSource.matches(it) }
-
             fun trySelectStreamInner(data: List<AddonStreams>): Stream? {
-                if (cinema != null) return cinema.rank(
-                    cinemaStreams(data), nextEpisodeFilename(), bingeOnly = bingeGroupOnlyManualMode
-                ).firstOrNull()?.stream
                 val orderedStreams = StreamAutoPlaySelector.orderAddonStreams(
                     data.withoutAddonsWhenContinuingPlugin(currentStreamBingeGroup),
                     installedAddonOrder,
@@ -2466,9 +2394,6 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
             }
 
             fun tryBingeGroupOnlyInner(data: List<AddonStreams>): Stream? {
-                if (cinema != null) return cinema.rank(
-                    cinemaStreams(data), nextEpisodeFilename(), bingeOnly = true, allowAlternative = false
-                ).firstOrNull()?.stream
                 if (data.any { group -> group.addonName in serverFirstNames && group.streams.isNotEmpty() }) {
                     return trySelectStreamInner(data)
                 }
@@ -2514,10 +2439,6 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
             // The same release in any group, once the group search has had its chance.
             fun tryFilenameOnlyInner(data: List<AddonStreams>): Stream? {
                 val nextFilename = nextEpisodeFilename() ?: return null
-                if (cinema != null) return cinema.rank(
-                    cinemaStreams(data), nextFilename, bingeOnly = bingeGroupOnlyManualMode,
-                    filenameOnly = true, allowAlternative = false
-                ).firstOrNull()?.stream
                 val orderedStreams = StreamAutoPlaySelector.orderAddonStreams(
                     data.withoutAddonsWhenContinuingPlugin(currentStreamBingeGroup),
                     installedAddonOrder,
@@ -2561,7 +2482,7 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
             }
 
             fun recordSelection(candidate: Stream) {
-                if (autoSelectTriggered || !ownsCinemaIntent()) return
+                if (autoSelectTriggered) return
                 autoSelectTriggered = true
                 selectedStream = candidate
                 searchSettled.complete(Unit)
@@ -2569,7 +2490,7 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
 
             val timeoutSeconds = playerSettings.streamAutoPlayTimeoutSeconds
 
-            val continuingPlugin = cinema == null && scraperIdFromPluginBingeGroup(currentStreamBingeGroup) != null
+            val continuingPlugin = scraperIdFromPluginBingeGroup(currentStreamBingeGroup) != null
             val innerJob = launch {
                 // Binge lookahead: read THROUGH the prefetch cache that the
                 // lookahead fills. streamsFor() substitutes the flow rather than
@@ -2582,12 +2503,7 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
                 // The win is not only the scrape: with a hit, searchSettled
                 // completes almost immediately and the bounded
                 // streamAutoPlayTimeoutSeconds wait is skipped rather than served.
-                val results = if (cinema != null) {
-                    // The repository cache includes the current source configuration as well as the episode.
-                    streamRepository.getStreamsFromAllAddons(
-                        type, nextVideo.id, nextVideo.season, nextVideo.episode, priorityBingeGroup = currentStreamBingeGroup
-                    )
-                } else StreamPrefetchCache.streamsFor(
+                com.nuvio.tv.core.stream.StreamPrefetchCache.streamsFor(
                     repository = streamRepository,
                     type = type,
                     videoId = nextVideo.id,
@@ -2596,8 +2512,7 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
                     priorityBingeGroup = currentStreamBingeGroup,
                     preferredPluginOnly = continuingPlugin,
                     continuePluginOnly = continuingPlugin
-                )
-                results.collect { result ->
+                ).collect { result ->
                     when (result) {
                         is NetworkResult.Success -> {
                             lastSuccessData = result.data
@@ -2693,15 +2608,9 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
                     "selected=${selectedStream != null} timeoutElapsed=$timeoutElapsed " +
                     "selectMs=$selectionRankMs selectCalls=$selectionRankCalls"
             )
-            if (!ownsCinemaIntent()) return@launch
-            val cinemaCandidate = selectedStream?.let { selected ->
-                withContext(Dispatchers.Default) { cinema?.rank(listOf(selected))?.firstOrNull() }
-            }
-            val streamToPlay = selectedStream?.takeIf { cinema == null || cinemaCandidate != null }?.let {
+            val streamToPlay = selectedStream?.let {
                 resolveDirectDebridStreamIfNeeded(it, nextVideo.season, nextVideo.episode).stream
             }
-            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            if (!ownsCinemaIntent()) return@launch
             if (streamToPlay != null) {
                 val sourceName = (streamToPlay.name?.takeIf { it.isNotBlank() } ?: streamToPlay.addonName).trim()
                 // The countdown exists so the decision can be cancelled.
@@ -2734,8 +2643,6 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
                         delay(1000)
                     }
                 }
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                if (!ownsCinemaIntent()) return@launch
                 _uiState.update {
                     it.copy(
                         postPlayMode = null,
@@ -2746,8 +2653,7 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
                 switchToEpisodeStream(
                     stream = streamToPlay,
                     forcedTargetVideo = nextVideo,
-                    isAutoPlay = !userInitiated,
-                    cinemaCandidate = cinemaCandidate
+                    isAutoPlay = !userInitiated
                 )
             } else {
                 _uiState.update {
@@ -2756,9 +2662,10 @@ internal fun PlayerRuntimeController.playNextEpisode(userInitiated: Boolean = fa
                         postPlayDismissedForCurrentEpisode = true,
                     )
                 }
-                val refresh = lastError != null || selectedStream != null
-                if (cinema != null) showCinemaEpisodePicker(nextVideo, refresh)
-                else showEpisodeStreamPicker(nextVideo, refresh)
+                showEpisodeStreamPicker(
+                    video = nextVideo,
+                    forceRefresh = lastError != null || selectedStream != null
+                )
             }
         } catch (e: CancellationException) {
             throw e

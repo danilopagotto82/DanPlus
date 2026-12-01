@@ -83,6 +83,8 @@ import com.nuvio.tv.domain.model.DebridStreamSortCriterion
 import com.nuvio.tv.domain.model.DebridStreamSortDirection
 import com.nuvio.tv.domain.model.DebridStreamSortKey
 import com.nuvio.tv.domain.model.DebridStreamVisualTag
+import com.nuvio.tv.data.local.AVAILABLE_SUBTITLE_LANGUAGES
+import com.nuvio.tv.data.local.displayName
 import com.nuvio.tv.ui.components.NuvioDialog
 import com.nuvio.tv.ui.screens.addon.QrCodeOverlay
 import kotlinx.coroutines.CancellationException
@@ -106,6 +108,8 @@ private val QUALITY_RANK_PICKERS = listOf(
     DebridStreamPicker.PREFERRED_ENCODES,
     DebridStreamPicker.EXCLUDED_ENCODES,
     DebridStreamPicker.EXCLUDED_LANGUAGES,
+    DebridStreamPicker.PREFERRED_SUBTITLE_LANGUAGES,
+    DebridStreamPicker.REQUIRED_SUBTITLE_LANGUAGES,
     DebridStreamPicker.PREFERRED_RELEASE_GROUPS,
     DebridStreamPicker.EXCLUDED_RELEASE_GROUPS,
 )
@@ -792,6 +796,28 @@ fun DebridSettingsContent(
             },
             onDismiss = { activeStreamPicker = null }
         )
+        DebridStreamPicker.PREFERRED_SUBTITLE_LANGUAGES -> DebridMultiChoiceDialog(
+            title = stringResource(R.string.debrid_picker_preferred_subtitle_languages_title),
+            selectedValues = uiState.streamPreferences.preferredSubtitleLanguages,
+            values = AVAILABLE_SUBTITLE_LANGUAGES.map { it.code.lowercase().replace('_', '-') },
+            label = { code -> AVAILABLE_SUBTITLE_LANGUAGES.firstOrNull { it.code.equals(code, ignoreCase = true) }?.displayName ?: code },
+            onSelected = { value ->
+                viewModel.setStreamPreferences(uiState.streamPreferences.copy(preferredSubtitleLanguages = value))
+                activeStreamPicker = null
+            },
+            onDismiss = { activeStreamPicker = null }
+        )
+        DebridStreamPicker.REQUIRED_SUBTITLE_LANGUAGES -> DebridMultiChoiceDialog(
+            title = stringResource(R.string.debrid_picker_required_subtitle_languages_title),
+            selectedValues = uiState.streamPreferences.requiredSubtitleLanguages,
+            values = AVAILABLE_SUBTITLE_LANGUAGES.map { it.code.lowercase().replace('_', '-') },
+            label = { code -> AVAILABLE_SUBTITLE_LANGUAGES.firstOrNull { it.code.equals(code, ignoreCase = true) }?.displayName ?: code },
+            onSelected = { value ->
+                viewModel.setStreamPreferences(uiState.streamPreferences.copy(requiredSubtitleLanguages = value))
+                activeStreamPicker = null
+            },
+            onDismiss = { activeStreamPicker = null }
+        )
         DebridStreamPicker.PREFERRED_RELEASE_GROUPS -> DebridTextListDialog(
             title = stringResource(R.string.debrid_stream_release_groups_preferred),
             selectedValues = uiState.streamPreferences.preferredReleaseGroups,
@@ -1230,6 +1256,18 @@ private fun LazyListScope.debridRuleRows(
         context.getString(R.string.debrid_picker_excluded_languages_title),
         context.getString(R.string.debrid_picker_excluded_languages_subtitle),
         selectionCountLabel(preferences.excludedLanguages, context)
+    )
+    row(
+        DebridStreamPicker.PREFERRED_SUBTITLE_LANGUAGES,
+        context.getString(R.string.debrid_picker_preferred_subtitle_languages_title),
+        context.getString(R.string.debrid_picker_preferred_subtitle_languages_subtitle),
+        selectionCountLabel(preferences.preferredSubtitleLanguages, context)
+    )
+    row(
+        DebridStreamPicker.REQUIRED_SUBTITLE_LANGUAGES,
+        context.getString(R.string.debrid_picker_required_subtitle_languages_title),
+        context.getString(R.string.debrid_picker_required_subtitle_languages_subtitle),
+        selectionCountLabel(preferences.requiredSubtitleLanguages, context)
     )
     row(
         DebridStreamPicker.PREFERRED_RELEASE_GROUPS,
@@ -1752,6 +1790,8 @@ private enum class DebridStreamPicker {
     PREFERRED_LANGUAGES,
     REQUIRED_LANGUAGES,
     EXCLUDED_LANGUAGES,
+    PREFERRED_SUBTITLE_LANGUAGES,
+    REQUIRED_SUBTITLE_LANGUAGES,
     PREFERRED_RELEASE_GROUPS,
     REQUIRED_RELEASE_GROUPS,
     EXCLUDED_RELEASE_GROUPS
