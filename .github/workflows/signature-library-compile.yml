@@ -1,0 +1,39 @@
+name: Signature Android library compile only
+on:
+  push:
+    branches: [lab/danplus-signature-compose-20261206]
+    paths: [.github/workflows/signature-library-compile.yml]
+permissions:
+  contents: read
+concurrency:
+  group: signature-library-compile-only
+  cancel-in-progress: false
+jobs:
+  compile:
+    if: github.repository == 'danilopagotto82/DanPlus' && contains(github.event.head_commit.message, '[signature-compile-only]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Verify exact source and strict scope
+        run: |
+          set -euo pipefail
+          base=dc891a3f5d7373baa2ab6a2ecad2b2a67a4ea4a9
+          git merge-base --is-ancestor "$base" HEAD
+          git diff --exit-code "$base" HEAD -- . ':(exclude).signature-lab/**' ':(exclude).github/workflows/signature-library-compile.yml'
+          test "$(git hash-object .signature-lab/src/main/java/com/nuvio/tv/ui/screens/scout/ScoutSignatureFrame.kt)" = f813d234471563a78812dcc5bb975bd768e8b4c9
+          test "$(find .github/workflows -maxdepth 1 -type f | wc -l)" -eq 1
+      - name: Compile only presentation library (no APK)
+        run: |
+          set -euo pipefail
+          test -d "$ANDROID_HOME/platforms/android-36" || sdkmanager "platforms;android-36"
+          bash gradlew -p .signature-lab compileDebugKotlin --no-daemon --max-workers=2 --console=plain
+          test -z "$(find .signature-lab -type f -name '*.apk' -print -quit)"
+          echo SIGNATURE_LIBRARY_COMPILE_PASS_NO_APK
