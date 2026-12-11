@@ -1,15 +1,30 @@
 <div align="center">
-  <img src="app/src/main/res/drawable-nodpi/danplus_brand_mark.png" width="120" alt="DanPlus" />
 
-  <h1>DanPlus</h1>
-  <p><strong>Seu cinema, do seu jeito.</strong></p>
-  <p>Um projeto familiar de código aberto para Android TV, inspirado no Nuvio e no Nuvio Arc.</p>
+  <img src="app/src/main/res/drawable-nodpi/danplus_startup_logo.png" alt="DanPlus — logotipo oficial" width="440" />
 
-  <a href="https://github.com/danilopagotto82/DanPlus/releases"><img alt="Versões disponíveis" src="https://img.shields.io/github/v/release/danilopagotto82/DanPlus?include_prereleases&label=vers%C3%A3o&color=D4AF37"></a>
-  <a href="https://github.com/danilopagotto82/DanPlus/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/danilopagotto82/DanPlus/total?label=downloads"></a>
-  <a href="LICENSE"><img alt="GPL-3.0" src="https://img.shields.io/badge/licen%C3%A7a-GPL--3.0-blue"></a>
-  <p><a href="#instalar-ou-atualizar"><b>Instalar</b></a> · <a href="#o-projeto"><b>Conhecer o projeto</b></a> · <a href="https://github.com/danilopagotto82/DanPlus/releases"><b>Novidades</b></a> · <a href="#créditos-e-licença"><b>Créditos</b></a></p>
+  <h3>Seu cinema, sua família, suas escolhas.</h3>
+
+  <p>Uma experiência de cinema em casa, pensada para quem ama filmes e séries.<br />Projeto familiar independente para Android TV, em português do Brasil.</p>
+
+  <a href="https://github.com/danilopagotto82/DanPlus/releases"><img alt="Versão publicada" src="https://img.shields.io/github/v/release/danilopagotto82/DanPlus?include_prereleases&amp;label=vers%C3%A3o&amp;style=flat-square&amp;color=D4AF37"></a>
+  <a href="https://github.com/danilopagotto82/DanPlus/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/danilopagotto82/DanPlus/total?label=downloads&amp;style=flat-square&amp;color=121B33"></a>
+  <a href="LICENSE"><img alt="Licença GPL-3.0" src="https://img.shields.io/badge/licen%C3%A7a-GPL--3.0-D4AF37?style=flat-square"></a>
+  <img alt="Português do Brasil" src="https://img.shields.io/badge/idioma-PT--BR-121B33?style=flat-square">
+  <img alt="Android TV" src="https://img.shields.io/badge/plataforma-Android%20TV-121B33?style=flat-square">
+
+  <p>
+    <a href="#instalar-ou-atualizar"><strong>Instalar</strong></a> ·
+    <a href="#o-projeto"><strong>Sobre</strong></a> ·
+    <a href="#uma-amostra-da-curadoria"><strong>Galeria</strong></a> ·
+    <a href="https://github.com/danilopagotto82/DanPlus/releases"><strong>Novidades</strong></a> ·
+    <a href="#créditos-e-licença"><strong>Créditos</strong></a>
+  </p>
+
+  <a href="https://github.com/danilopagotto82/DanPlus/releases"><img src="https://img.shields.io/badge/VER%20VERS%C3%95ES%20E%20APKs-D4AF37?style=for-the-badge&amp;logo=github&amp;logoColor=070B19" alt="Ver versões e APKs"></a>
+
 </div>
+
+---
 
 ## O projeto
 
@@ -17,23 +32,75 @@ O **DanPlus** nasceu para tornar as sessões de cinema em casa mais simples e pe
 
 Não é um substituto oficial do Nuvio, nem um serviço de streaming. O aplicativo organiza e reproduz fontes que o usuário configura e tem autorização para utilizar. Não fornece filmes, séries, assinaturas ou acesso a catálogos pagos.
 
-### O que orienta o DanPlus
+## A experiência DanPlus
 
-| Área | Proposta |
-|---|---|
-| 🎬 Cinema Inteligente | Escolher a fonte de acordo com idioma, qualidade, preferências e capacidade do aparelho, sem perder a escolha manual. |
-| 🔎 Descubra-me Signature | Organizar descobertas e recomendações em temas, com curadoria explicável e identidade visual própria. |
-| 👥 Biblioteca familiar | Respeitar os gostos, as listas, a privacidade e as preferências de cada perfil. |
-| 🎨 Experiência visual | Oferecer uma interface cinematográfica, textos legíveis e controle remoto como foco principal. |
-| 🧭 Ordem Certa | Ajudar a acompanhar histórias, universos e franquias em sequência editorial. |
-| 🌙 Cinema Ambiente | Transformar os momentos de descanso da TV em uma experiência visual configurável. |
-| 🔐 Continuidade e backup | Preservar configurações e dados do usuário, com recuperação e atualização cuidadosas. |
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>🎬 Cinema Inteligente</strong><br>
+      Escolha de fontes por idioma, qualidade e capacidade do aparelho, com seleção manual sempre preservada.
+    </td>
+    <td width="50%" valign="top">
+      <strong>🔎 Descubra-me Signature</strong><br>
+      Curadoria por temas, humor e preferências, com justificativas para ajudar a escolher o que assistir.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <strong>👥 Biblioteca Familiar</strong><br>
+      Listas e gostos individuais, com experiências compartilhadas que respeitam perfis e consentimento.
+    </td>
+    <td valign="top">
+      <strong>🎨 Experiência visual</strong><br>
+      Interface cinematográfica em PT-BR, controle remoto, personalização de artes e leitura confortável.
+    </td>
+  </tr>
+  <tr>
+    <td valign="top">
+      <strong>🧭 Ordem Certa</strong><br>
+      Um caminho editorial para acompanhar universos, franquias e histórias na sequência adequada.
+    </td>
+    <td valign="top">
+      <strong>🌙 Cinema Ambiente</strong><br>
+      Uma TV que também pode ser um espaço de descanso, com imagens e experiências configuráveis.
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" valign="top">
+      <strong>🔐 Continuidade e backup</strong><br>
+      Preservar perfis, preferências e configurações em atualizações e recuperações, respeitando cada aparelho.
+    </td>
+  </tr>
+</table>
 
-Esses são os objetivos do projeto, não uma promessa de disponibilidade integral em cada versão. Consulte as notas de lançamento para saber o que está disponível, em desenvolvimento ou aguardando homologação.
+> Essas são as áreas que orientam o projeto. A disponibilidade de cada função depende da versão e de sua homologação. Acompanhe as [notas de lançamento](https://github.com/danilopagotto82/DanPlus/releases).
+
+## Uma amostra da curadoria
+
+A coleção visual de Descubra-me Signature foi pensada para tornar a escolha de um filme mais agradável, com artes que representam temas e estados de espírito.
+
+<table>
+  <tr>
+    <td width="33%" align="center"><img src="docs/readme/danplus/epico.webp" alt="Arte Épico" width="100%"><br><strong>Épico</strong><br><sub>Grandes histórias e jornadas</sub></td>
+    <td width="33%" align="center"><img src="docs/readme/danplus/espaco.webp" alt="Arte Espaço" width="100%"><br><strong>Espaço</strong><br><sub>Exploração e ficção científica</sub></td>
+    <td width="33%" align="center"><img src="docs/readme/danplus/alto-astral.webp" alt="Arte Alto-astral" width="100%"><br><strong>Alto-astral</strong><br><sub>Histórias para bons momentos</sub></td>
+  </tr>
+</table>
+
+<sub>Artes reais selecionadas da coleção em desenvolvimento do DanPlus 4.0. São prévias da identidade editorial, não capturas de tela nem demonstração de funcionalidades homologadas.</sub>
+
+---
 
 ## Instalar ou atualizar
 
-**[Todas as versões e APKs do DanPlus](https://github.com/danilopagotto82/DanPlus/releases)**
+<div align="center">
+
+<a href="https://github.com/danilopagotto82/DanPlus/releases"><img src="https://img.shields.io/badge/Android%20TV%20%C2%B7%20Shield-ARM64-121B33?style=for-the-badge&amp;logo=android&amp;logoColor=F3E5AB" alt="Shield ARM64"></a>
+<a href="https://github.com/danilopagotto82/DanPlus/releases"><img src="https://img.shields.io/badge/Fire%20TV-ARMv7-D4AF37?style=for-the-badge&amp;logo=amazon&amp;logoColor=070B19" alt="Fire TV ARMv7"></a>
+
+<strong><a href="https://github.com/danilopagotto82/DanPlus/releases">Todas as versões e APKs oficiais</a></strong>
+
+</div>
 
 | Variante | APK |
 |---|---|
@@ -50,6 +117,8 @@ A versão mais recente publicada na consulta de 11/12/2026 é a [3.2.1 (1660)](h
 ## Conheça o projeto e acompanhe as novidades
 
 As notas de cada versão explicam as adições, melhorias, correções, limitações, referências upstream e instruções de atualização. A seção **[Releases](https://github.com/danilopagotto82/DanPlus/releases)** é o canal oficial. O DanPlus 4.0 está em desenvolvimento; seus recursos e compatibilidade serão descritos conforme as evidências da versão final.
+
+---
 
 ## Desenvolvimento e histórico
 
@@ -71,6 +140,8 @@ Os alertas históricos de Secret Scanning do legado permanecem sujeitos à revis
 
 Sugestões e problemas específicos do DanPlus devem ser registrados nas [Issues deste repositório](https://github.com/danilopagotto82/DanPlus/issues), indicando versão, aparelho e descrição, sem expor dados privados. O projeto familiar é mantido de forma independente e sem compromisso de suporte oficial do Nuvio.
 
+---
+
 ## Créditos e licença
 
 - [Nuvio Original — NuvioMedia/NuvioTV](https://github.com/NuvioMedia/NuvioTV): projeto upstream e seus colaboradores.
@@ -79,4 +150,12 @@ Sugestões e problemas específicos do DanPlus devem ser registrados nas [Issues
 
 O DanPlus é licenciado sob [GNU GPL-3.0](LICENSE), preservando os avisos e as licenças aplicáveis dos componentes herdados. A licença principal não substitui as obrigações específicas das dependências nativas. O DanPlus não é afiliado nem endossado pelo Nuvio ou Nuvio Arc. Se gosta do trabalho original, conheça e [apoie o Nuvio](https://nuvio.tv/support).
 
-<div align="center"><strong>DanPlus · Seu cinema, sua família, suas escolhas.</strong></div>
+<div align="center">
+
+  <img src="app/src/main/res/drawable-nodpi/danplus_brand_mark.png" width="52" alt="Marca DanPlus" />
+
+  <strong>DanPlus · Seu cinema, sua família, suas escolhas.</strong>
+
+  <sub>Feito com carinho para nossa casa. Inspirado pelo trabalho da comunidade Nuvio.</sub>
+
+</div>
