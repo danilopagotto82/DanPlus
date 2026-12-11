@@ -1,39 +1,82 @@
-# DanPlus
+<div align="center">
+  <img src="app/src/main/res/drawable-nodpi/danplus_brand_mark.png" width="120" alt="DanPlus" />
 
-**Android TV para NVIDIA Shield Pro e Fire TV Stick 4K Max.**
+  <h1>DanPlus</h1>
+  <p><strong>Seu cinema, do seu jeito.</strong></p>
+  <p>Um projeto familiar de código aberto para Android TV, inspirado no Nuvio e no Nuvio Arc.</p>
 
-Este é o repositório oficial de código do projeto DanPlus. A versão atual é a **2.0.2 (1644)**.
+  <a href="https://github.com/danilopagotto82/DanPlus/releases"><img alt="Versões disponíveis" src="https://img.shields.io/github/v/release/danilopagotto82/DanPlus?include_prereleases&label=vers%C3%A3o&color=D4AF37"></a>
+  <a href="https://github.com/danilopagotto82/DanPlus/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/danilopagotto82/DanPlus/total?label=downloads"></a>
+  <a href="LICENSE"><img alt="GPL-3.0" src="https://img.shields.io/badge/licen%C3%A7a-GPL--3.0-blue"></a>
+  <p><a href="#instalar-ou-atualizar"><b>Instalar</b></a> · <a href="#o-projeto"><b>Conhecer o projeto</b></a> · <a href="https://github.com/danilopagotto82/DanPlus/releases"><b>Novidades</b></a> · <a href="#créditos-e-licença"><b>Créditos</b></a></p>
+</div>
+
+## O projeto
+
+O **DanPlus** nasceu para tornar as sessões de cinema em casa mais simples e pessoais. É um fork independente da família [NuvioTV](https://github.com/NuvioMedia/NuvioTV), com base e referências do [Nuvio Arc](https://github.com/ysosrs123/NuvioTV-Fork). A proposta é reunir a experiência de reprodução do Nuvio, a personalização do Arc e uma identidade própria em português do Brasil, pensada para diferentes pessoas da mesma família.
+
+Não é um substituto oficial do Nuvio, nem um serviço de streaming. O aplicativo organiza e reproduz fontes que o usuário configura e tem autorização para utilizar. Não fornece filmes, séries, assinaturas ou acesso a catálogos pagos.
+
+### O que orienta o DanPlus
+
+| Área | Proposta |
+|---|---|
+| 🎬 Cinema Inteligente | Escolher a fonte de acordo com idioma, qualidade, preferências e capacidade do aparelho, sem perder a escolha manual. |
+| 🔎 Descubra-me Signature | Organizar descobertas e recomendações em temas, com curadoria explicável e identidade visual própria. |
+| 👥 Biblioteca familiar | Respeitar os gostos, as listas, a privacidade e as preferências de cada perfil. |
+| 🎨 Experiência visual | Oferecer uma interface cinematográfica, textos legíveis e controle remoto como foco principal. |
+| 🧭 Ordem Certa | Ajudar a acompanhar histórias, universos e franquias em sequência editorial. |
+| 🌙 Cinema Ambiente | Transformar os momentos de descanso da TV em uma experiência visual configurável. |
+| 🔐 Continuidade e backup | Preservar configurações e dados do usuário, com recuperação e atualização cuidadosas. |
+
+Esses são os objetivos do projeto, não uma promessa de disponibilidade integral em cada versão. Consulte as notas de lançamento para saber o que está disponível, em desenvolvimento ou aguardando homologação.
 
 ## Instalar ou atualizar
 
-[Baixar DanPlus 2.0.2 para Shield e Fire TV](https://github.com/danilopagotto82/DANPLUS-Shield-Arc31-Private/releases/tag/2.0.2)
+**[Todas as versões e APKs do DanPlus](https://github.com/danilopagotto82/DanPlus/releases)**
 
-Utilize o APK específico para seu dispositivo. **Não desinstale o aplicativo para atualizar**: a atualização normal preserva os perfis e as configurações. Preserve as assinaturas e os IDs dos pacotes Android.
+| Variante | APK |
+|---|---|
+| NVIDIA Shield e aparelhos Android TV compatíveis com ARM64 | `app-full-arm64-v8a-release.apk` |
+| Fire TV e aparelhos compatíveis com ARMv7 | APK identificado como `DanPlus-FireTV` e `armeabi-v7a` |
 
-## Código-fonte
+A versão mais recente publicada na consulta de 11/12/2026 é a [3.2.1 (1660)](https://github.com/danilopagotto82/DanPlus/releases/tag/3.2.1), marcada como pré-release. A disponibilidade de uma versão não equivale a homologação em todos os aparelhos.
 
-O código de desenvolvimento foi importado para este repositório a partir do commit c92187031a204a4a01530f0b8662205c598b1e81, referência exata da versão-ponte 2.0.2.
+- Escolha a variante correspondente ao seu aparelho e ao pacote instalado.
+- Para atualizar pelo aplicativo, utilize **Ajustes → Sobre → Verificar atualizações**, quando disponível.
+- Não desinstale o aplicativo nem apague seus dados para forçar uma atualização. Se houver incompatibilidade de assinatura, pacote ou versão, interrompa a instalação.
+- Confira os hashes SHA-256 publicados junto dos APKs.
 
-**Importante:** este é um snapshot de código com ajustes de segurança para publicação, **não um rebuild do APK homologado**. O valor fixo de fallback do YouTube foi retirado da fonte pública e substituído por uma configuração local opcional. Na ausência dessa configuração, o fallback específico pode não funcionar quando o YouTube bloquear a página de configuração, embora a leitura dinâmica da chave continue disponível.
+## Conheça o projeto e acompanhe as novidades
 
-Os sete workflows herdados estão guardados como documentos, desativados até revisão. Nenhuma compilação do snapshot sanitizado foi homologada nesta migração.
+As notas de cada versão explicam as adições, melhorias, correções, limitações, referências upstream e instruções de atualização. A seção **[Releases](https://github.com/danilopagotto82/DanPlus/releases)** é o canal oficial. O DanPlus 4.0 está em desenvolvimento; seus recursos e compatibilidade serão descritos conforme as evidências da versão final.
 
-[Referência exata do código usado nos APKs 2.0.2](https://github.com/danilopagotto82/DANPLUS-Shield-Arc31-Private/tree/danplus/mlc1-202-release-only-20261119)
+## Desenvolvimento e histórico
 
-[Relatório técnico desta migração](docs/danplus/MIGRACAO_GITHUB_FONTE_SEGURA_20261119.md)
+O DanPlus utiliza Kotlin e a arquitetura Android TV herdada de suas bases. A compilação exige Android SDK, JDK e Gradle, além das configurações locais necessárias. O código público e o binário distribuído devem ser relacionados por versão, commit e evidências de build; não presuma que a branch principal reproduz qualquer APK anterior.
 
-## Compatibilidade OTA
+- [Planejamento histórico DanPlus 2.1.0](docs/danplus/PLANO_DANPLUS_2_1_0.md)
+- [Migração para o repositório oficial](docs/danplus/MIGRACAO_GITHUB_FONTE_SEGURA_20261119.md)
+- [Referência da versão-ponte 2.0.2](https://github.com/danilopagotto82/DANPLUS-Shield-Arc31-Private/tree/danplus/mlc1-202-release-only-20261119)
 
-O [repositório legado](https://github.com/danilopagotto82/DANPLUS-Shield-Arc31-Private) permanece público e ativo como origem de releases para instalações antigas. Não renomear, arquivar ou excluir esse canal sem testar atualização nos clientes anteriores.
+O snapshot inicial foi importado a partir de `c92187031a204a4a01530f0b8662205c598b1e81`, com sanitização para publicação; não corresponde, por si só, a uma recompilação homologada. O fallback fixo do YouTube foi retirado da fonte pública e depende de configuração local opcional quando a descoberta dinâmica não funciona. Os sete workflows herdados permanecem documentados e desativados até revisão.
 
-## Segurança e contribuições
+### Compatibilidade OTA e segurança
 
-Os alertas históricos de Secret Scanning do legado continuam pendentes de classificação de titularidade, uso e restrições; não foram resolvidos nem importados como histórico no novo repositório.
+O [canal legado](https://github.com/danilopagotto82/DANPLUS-Shield-Arc31-Private/releases) continua necessário para instalações antigas até validação da migração OTA. Não deve ser desativado precipitadamente.
 
-Nunca inclua credenciais, arquivos de assinatura ou local.properties em commits. Para builds futuros, configure as variáveis locais necessárias e realize testes de regressão antes de publicar APKs.
+Os alertas históricos de Secret Scanning do legado permanecem sujeitos à revisão de titularidade e restrições; não foram importados como histórico nem declarados resolvidos. Nunca publique credenciais, chaves privadas de assinatura, arquivos de configuração local, dados pessoais ou backups. Consulte [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Suporte e contribuições
+
+Sugestões e problemas específicos do DanPlus devem ser registrados nas [Issues deste repositório](https://github.com/danilopagotto82/DanPlus/issues), indicando versão, aparelho e descrição, sem expor dados privados. O projeto familiar é mantido de forma independente e sem compromisso de suporte oficial do Nuvio.
 
 ## Créditos e licença
 
-Este fork respeita as licenças e atribuições das bases Nuvio Original e Nuvio ARC, além das dependências de terceiros. Consulte [LICENSE](LICENSE), os arquivos de atribuição e as licenças incluídas no código.
-## Planejamento de melhorias
-O **[Plano Único DanPlus 2.1.0](docs/danplus/PLANO_DANPLUS_2_1_0.md)** é a fonte oficial de planejamento para todas as ferramentas e IAs. Reúne megalotes, decisões, requisitos de UI (incluindo **Signature Glass**) e gates de segurança. Os 17 arquivos em `docs/danplus/gemini-planejamento/` são **anexos técnicos históricos**, preservados para consulta, não outro planejamento. Nada disso é funcionalidade implementada na 2.0.2.
+- [Nuvio Original — NuvioMedia/NuvioTV](https://github.com/NuvioMedia/NuvioTV): projeto upstream e seus colaboradores.
+- [Nuvio Arc — ysosrs123/NuvioTV-Fork](https://github.com/ysosrs123/NuvioTV-Fork): base e referências de personalização, descoberta e reprodução.
+- Demais projetos, bibliotecas e colaboradores: atribuições nas notas de versão e avisos de licença correspondentes.
+
+O DanPlus é licenciado sob [GNU GPL-3.0](LICENSE), preservando os avisos e as licenças aplicáveis dos componentes herdados. A licença principal não substitui as obrigações específicas das dependências nativas. O DanPlus não é afiliado nem endossado pelo Nuvio ou Nuvio Arc. Se gosta do trabalho original, conheça e [apoie o Nuvio](https://nuvio.tv/support).
+
+<div align="center"><strong>DanPlus · Seu cinema, sua família, suas escolhas.</strong></div>
