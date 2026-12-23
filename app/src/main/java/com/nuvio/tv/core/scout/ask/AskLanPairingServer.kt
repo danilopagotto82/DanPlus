@@ -61,6 +61,11 @@ internal class AskLanPairingServer private constructor(
 
     fun qr(offer: AskPhonePairingOffer): String? = offer.asCredentialOffer()?.let { qr(it) }
 
+    @Synchronized fun promptQr(offer: AskPhonePairingOffer): String? {
+        if (!active() || offer.sessionId != sessionId || listeningPort <= 0) return null
+        return "http://$address:$listeningPort/#dp2prompt.$sessionId.${write.hex()}"
+    }
+
     @Synchronized fun qr(offer: CredentialPairingOffer): String? {
         if (!active() || offer.sessionId != sessionId || offer.target != target || offer.keyMaterial.size != 32 || listeningPort <= 0) return null
         return "http://$address:$listeningPort/#dp2.$sessionId.${offer.target.id}.${offer.keyMaterial.hex()}.${write.hex()}"

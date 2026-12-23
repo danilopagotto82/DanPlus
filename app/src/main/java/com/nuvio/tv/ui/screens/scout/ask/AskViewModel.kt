@@ -145,11 +145,14 @@ class AskViewModel @Inject constructor(
 
     private fun autoAccountCurrent(account: String): Boolean =
         ownerCurrent() && keyOwner?.profileId == 1 && ratingLimit.limitFor(1) == null &&
-            authManager.currentUserId == account && authManager.hasLiveSession()
+            (account == "local" || (authManager.currentUserId == account && authManager.hasLiveSession()))
 
     private fun autoSessionCurrent(session: AskPhonePairingSession, account: String): Boolean =
         pairing === session && pairingAccount == account && autoAccountCurrent(account) &&
             _state.value.stage == AskStage.CHOOSE_AI && !_state.value.testing
+
+    private fun promptSessionCurrent(session: AskPhonePairingSession): Boolean =
+        pairing === session && ownerCurrent() && _state.value.stage == AskStage.ASK && !_state.value.testing
 
     private var pairing: AskPhonePairingSession? = null
     private var pairingExpiry: Job? = null
@@ -272,8 +275,8 @@ class AskViewModel @Inject constructor(
         val current = _state.value
         val owner = keyOwner?.takeIf(vault::ownerCurrent) ?: run { invalidateOwner(); return }
         if (current.testing || current.selected == AskProvider.OTHER) return
-        val account = authManager.currentUserId
-        if (!phonePairingAvailable || account == null || !autoAccountCurrent(account)) {
+        val account = authManager.currentUserId ?: "local"
+        if (!phonePairingAvailable || !autoAccountCurrent(account)) {
             _state.update { it.copy(phoneError = text(R.string.scout_ai_pairing_auto_unavailable)) }
             return
         }
@@ -341,6 +344,67 @@ class AskViewModel @Inject constructor(
     fun approveAutomaticPhoneReply() {
         val reply = pendingPhoneReply ?: return
         if (_state.value.phoneAutomatic && _state.value.phoneReplyReady) approvePhoneReply(reply)
+    }
+
+    fun startPromptPhonePage() {
+        stopPhonePage()
+        val current = _state.value
+        val owner = keyOwner?.takeIf(vault::ownerCurrent) ?: run { invalidateOwner(); return }
+        if (current.testing || current.stage != AskStage.ASK) return
+        if (!phonePairingAvailable) {
+            _state.update { it.copy(phoneError = text(R.string.scout_ai_pairing_auto_unavailable)) }
+            return
+        }
+        val provider = current.keys.active ?: current.selected.takeIf { it != AskProvider.OTHER } ?: AskProvider.GEMINI
+        val now = SystemClock.elapsedRealtime()
+        val session = AskPhonePairingSession.issue(owner, provider, now) ?: return
+        pairing = session
+        pairingAccount = "prompt"
+        _state.update { it.copy(phoneAutomatic = true, phoneRegistering = true, phoneError = null) }
+        pairingExpiry = viewModelScope.launch {
+            delay(AskPhonePairingSession.TTL_MS)
+            if (pairing === session) {
+                stopPhonePage()
+                _state.update { it.copy(phoneError = text(R.string.scout_ai_pairing_expired)) }
+            }
+        }
+        pairingWork = viewModelScope.launch {
+            val offer = session.offer(owner, SystemClock.elapsedRealtime())
+            var server: AskLanPairingServer? = null
+            fun fail() {
+                if (pairing === session) {
+                    stopPhonePage()
+                    _state.update { it.copy(phoneError = text(R.string.scout_ai_pairing_auto_unavailable)) }
+                }
+            }
+            try {
+                if (offer == null) { fail(); return@launch }
+                withContext(Dispatchers.IO) {
+                    server = AskLanPairingServer.startLocal(context, offer, now + AskPhonePairingSession.TTL_MS)
+                }
+                val local = server ?: run { fail(); return@launch }
+                if (!promptSessionCurrent(session)) { fail(); return@launch }
+                val qr = try { local.promptQr(offer)?.let { QrCodeGenerator.generate(it) } }
+                    catch (_: Exception) { null }
+                    finally { offer.keyMaterial.fill(0) }
+                if (qr == null) { fail(); return@launch }
+                _state.update { it.copy(phoneQr = qr, phoneRegistering = false, phoneError = null) }
+                while (promptSessionCurrent(session)) {
+                    val prompt = local.takePrompt()
+                    if (!promptSessionCurrent(session)) { fail(); return@launch }
+                    if (prompt != null) {
+                        _state.update { it.copy(phonePrompt = prompt) }
+                        return@launch
+                    }
+                    if (!local.isAlive) { fail(); return@launch }
+                    delay(250)
+                }
+                fail()
+            } finally {
+                offer?.keyMaterial?.fill(0)
+                withContext(NonCancellable + Dispatchers.IO) { server?.closeLocal() }
+            }
+        }
     }
 
     fun stopPhonePage() {

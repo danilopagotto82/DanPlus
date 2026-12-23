@@ -1212,6 +1212,7 @@ class StreamScreenViewModel @Inject constructor(
                         // Compose observes it.
                         autoPlayStream = selectedAutoPlayStream ?: it.autoPlayStream,
                         error = null,
+                        playbackErrorMessage = if (isAllLoaded && it.playbackErrorMessage == context.getString(R.string.debrid_stale_stream)) null else it.playbackErrorMessage,
                         showDirectAutoPlayOverlay = if (directAutoPlayFlowEnabledForSession || it.autoPlayPlaybackInfo != null) {
                             true
                         } else {
@@ -2201,8 +2202,27 @@ class StreamScreenViewModel @Inject constructor(
                 }
             }
             DirectDebridResolveResult.Stale -> {
-                showDirectDebridPlaybackError(context.getString(R.string.debrid_stale_stream), refreshStreams = true)
-                null
+                val tried = triedKeys + listOfNotNull(SourceFailoverSelection.failoverKey(stream))
+                val next = if (strictCinema) nextStrictCinemaSource(stream, tried) else nextCachedSourceAfter(stream, tried)
+                if (strictCinema && !cinemaScopeCurrent()) return null
+                if (next != null && tried.size <= MAX_NOT_CACHED_FALLBACKS) {
+                    Log.i(TAG, "resolveStreamForPlayback: stale source, trying the next cached source")
+                    updateUiStateIfChanged {
+                        it.copy(directAutoPlayMessage = context.getString(R.string.debrid_not_cached_trying_next), selectedSourceLine = null)
+                    }
+                    resolveStreamForPlayback(next, tried, strictCinema = strictCinema)?.takeIf {
+                        !strictCinema || cinemaScopeCurrent()
+                    }?.also {
+                        if (playedFallbackSource == null) playedFallbackSource = next
+                        updateUiStateIfChanged { state ->
+                            if (state.isDirectAutoPlayFlow) state.copy(directAutoPlayMessage = null)
+                            else state.copy(showDirectAutoPlayOverlay = false, directAutoPlayMessage = null)
+                        }
+                    }
+                } else {
+                    showDirectDebridPlaybackError(context.getString(R.string.debrid_stale_stream), refreshStreams = true)
+                    null
+                }
             }
             is DirectDebridResolveResult.Busy -> {
                 showDirectDebridPlaybackError(context.getString(R.string.debrid_busy, result.httpStatus), refreshStreams = false)

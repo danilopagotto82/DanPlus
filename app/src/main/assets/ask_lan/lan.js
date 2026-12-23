@@ -4,6 +4,10 @@ function parse(fragment) {
   const m=/^#dp2[.]([0-9a-f]{32})[.](gemini|groq|chatgpt|claude|seekr)[.]([0-9a-f]{64})[.]([0-9a-f]{64})$/.exec(fragment);
   return m ? {id:m[1],provider:m[2],material:m[3],write:m[4]} : null;
 }
+function parsePrompt(fragment) {
+  const m=/^#dp2prompt[.]([0-9a-f]{32})[.]([0-9a-f]{64})$/.exec(fragment);
+  return m ? {id:m[1],write:m[2]} : null;
+}
 function validKey(provider, raw) {
   return typeof raw==="string" && /^[!-~]{1,1024}$/.test(raw) && (provider!=="seekr" || /^sk_live_[0-9a-fA-F]{64}$/.test(raw));
 }
@@ -23,9 +27,37 @@ function encrypt(offer, raw, crypto, library) {
 }
 function mount(win,doc) {
   const form=doc.querySelector("form"), input=doc.querySelector("input"), button=doc.querySelector("button"), status=doc.querySelector("[role=status]");
-  let offer=win.top===win.self && win.location.protocol==="http:" && win.location.pathname==="/" && !win.location.search ? parse(win.location.hash) : null;
-  function clear(){if(offer){offer.material="";offer.write="";}offer=null;input.value="";button.disabled=true;}
+  const okOrigin = win.top===win.self && win.location.protocol==="http:" && win.location.pathname==="/" && !win.location.search;
+  const rawHash = okOrigin ? win.location.hash : "";
+  let offer = parse(rawHash);
+  let promptOffer = offer ? null : parsePrompt(rawHash);
+  function clear(){if(offer){offer.material="";offer.write="";}if(promptOffer){promptOffer.write="";}offer=null;promptOffer=null;input.value="";button.disabled=true;}
   try{win.history.replaceState(null,"","/");}catch{clear();}
+  if(promptOffer){
+    const h2=doc.querySelector("h2"), label=doc.querySelector("label");
+    if(h2) h2.textContent="Digite no celular";
+    if(label) label.textContent="Pergunte ao DanPlus";
+    input.type="text";
+    input.maxLength=280;
+    input.placeholder="Ex: filmes de fic\u00e7\u00e3o cient\u00edfica com reviravolta";
+    button.textContent="Enviar pergunta para a TV";
+    button.disabled=false;
+    status.textContent="Digite sua pergunta e envie para a TV.";
+    const expiry=win.setTimeout(()=>{clear();status.textContent="QR expirado. Gere outro na TV.";},120000);
+    win.addEventListener("pagehide",clear,{once:true});
+    form.addEventListener("submit",async event=>{
+      event.preventDefault();if(!promptOffer||button.disabled)return;
+      const text=input.value.trim();if(!text){status.textContent="Digite uma pergunta.";return;}
+      button.disabled=true;
+      try {
+        const response=await win.fetch("/api/prompt",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:promptOffer.id,write:promptOffer.write,prompt:text}),credentials:"omit",cache:"no-store",redirect:"error",referrerPolicy:"no-referrer"});
+        if(response.ok){input.value="";status.textContent="Pergunta enviada para a TV!";}
+        else{status.textContent="Falha no envio. Escaneie o QR na TV novamente.";}
+      } catch {status.textContent="Falha no envio. Verifique o Wi-Fi.";}
+      finally {if(promptOffer) button.disabled=false;}
+    });
+    return;
+  }
   if(!offer || !win.crypto || !win.sjcl){clear();status.textContent="Escaneie um novo QR na TV.";return;}
   const label=doc.querySelector("label");
   if (offer.provider==="seekr" && label) label.textContent="Chave de API do Seekr.tv";
