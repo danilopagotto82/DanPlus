@@ -82,6 +82,7 @@ fun GridContentCard(
     depthSurface: CardDepthSurface = CardDepthSurface.POSTERS,
     showReleaseInfo: Boolean = false,
     onLongPress: (() -> Unit)? = null,
+    isInLibrary: Boolean? = null,
     onFocused: () -> Unit = {}
 ) {
     val isV2 = LocalV2Appearance.current != null
@@ -89,6 +90,8 @@ fun GridContentCard(
     val cardDepthStyle = LocalCardDepthStyle.current
     val density = LocalDensity.current
     val globalLandscape = LocalLandscapePosterMode.current
+    val personalArt = rememberPersonalArtwork(item.id, item.type, item.imdbId)
+    val artworkLogo = personalArt.preview(com.nuvio.tv.core.tmdb.ArtworkKind.LOGO, item.logo)
     val effectivePosterShape = if (globalLandscape) PosterShape.LANDSCAPE else item.posterShape
 
     // Derive card height from item's posterShape aspect ratio while keeping width from posterCardStyle.
@@ -214,15 +217,20 @@ fun GridContentCard(
                 val bgPainter = remember(bgCardColor) { androidx.compose.ui.graphics.painter.ColorPainter(bgCardColor) }
                 val alwaysBackdropWithLogo = LocalAlwaysBackdropWithLogo.current
                 val effectiveLandscapePoster = if (globalLandscape && alwaysBackdropWithLogo) null else item.landscapePoster
-                val effectiveImageUrl = if (globalLandscape) {
+                val originalImageUrl = if (globalLandscape) {
                     effectiveLandscapePoster ?: item.background ?: item.poster
                 } else {
                     item.poster
                 }
+                val effectiveImageUrl = personalArt.preview(
+                    if (globalLandscape || effectivePosterShape == PosterShape.LANDSCAPE) com.nuvio.tv.core.tmdb.ArtworkKind.BACKDROP
+                    else com.nuvio.tv.core.tmdb.ArtworkKind.POSTER, originalImageUrl
+                )
+                val personalFallback = originalImageUrl?.takeIf { it != effectiveImageUrl && it.isNotBlank() }
                 var landscapePosterFailed by remember(effectiveImageUrl) { mutableStateOf(false) }
                 var failedWithoutFallback by remember(effectiveImageUrl) { mutableStateOf(false) }
                 val lateFallbackUrl = if (failedWithoutFallback) {
-                    item.posterFallbackUrl(effectiveImageUrl, landscapeCard = globalLandscape)
+                    personalFallback ?: item.posterFallbackUrl(effectiveImageUrl, landscapeCard = globalLandscape)
                 } else {
                     null
                 }
@@ -231,7 +239,7 @@ fun GridContentCard(
                 val fitPortraitArtwork = canFitPortraitArtwork && portraitArtwork.isPortrait
                 val revalidationKey = com.nuvio.tv.core.image.rememberImageRevalidationKey(effectiveImageUrl)
                 val imageModel = remember(
-                    effectiveImageUrl, requestWidthPx, requestHeightPx, revalidationKey, globalLandscape, lateFallbackUrl
+                    effectiveImageUrl, requestWidthPx, requestHeightPx, revalidationKey, globalLandscape, lateFallbackUrl, personalFallback
                 ) {
                     val builder = ImageRequest.Builder(context)
                         .data(effectiveImageUrl)
@@ -241,7 +249,7 @@ fun GridContentCard(
                     if (revalidationKey > 0) {
                         builder.placeholderMemoryCacheKey("${effectiveImageUrl}_${requestWidthPx}x${requestHeightPx}_v${revalidationKey - 1}")
                     }
-                    val fallbackUrl = item.posterFallbackUrl(effectiveImageUrl, landscapeCard = globalLandscape)
+                    val fallbackUrl = personalFallback ?: item.posterFallbackUrl(effectiveImageUrl, landscapeCard = globalLandscape)
                     if (fallbackUrl != null) {
                         builder.memoryCacheKeyExtras(
                             mapOf(com.nuvio.tv.core.image.CustomPosterFallbackInterceptor.FALLBACK_URL_KEY to fallbackUrl)
@@ -286,9 +294,9 @@ fun GridContentCard(
                 val isLandscapeBackdropCard = globalLandscape && !fitPortraitArtwork &&
                     (effectiveLandscapePoster.isNullOrBlank() || landscapePosterFailed)
                 val showLandscapeClearlogo = isLandscapeBackdropCard &&
-                    !item.logo.isNullOrBlank()
+                    !artworkLogo.isNullOrBlank()
                 if (showLandscapeClearlogo) {
-                    var landscapeLogoFailed by remember(item.logo) { mutableStateOf(false) }
+                    var landscapeLogoFailed by remember(artworkLogo, item.logo) { mutableStateOf(false) }
                     if (!landscapeLogoFailed) {
                         Box(
                             modifier = Modifier
@@ -304,9 +312,12 @@ fun GridContentCard(
                                     onDrawBehind { drawRect(gradient) }
                                 }
                         )
-                        val logoRequest = remember(item.logo) {
+                        val logoRequest = remember(artworkLogo, item.logo) {
                             ImageRequest.Builder(context)
-                                .data(item.logo)
+                                .data(artworkLogo)
+                                .apply { item.logo?.takeIf { it != artworkLogo && it.isNotBlank() }?.let {
+                                    memoryCacheKeyExtras(mapOf(com.nuvio.tv.core.image.CustomPosterFallbackInterceptor.FALLBACK_URL_KEY to it))
+                                } }
                                 .crossfade(true)
                                 .build()
                         }
@@ -349,7 +360,7 @@ fun GridContentCard(
                             .fillMaxWidth(0.62f)
                             .padding(start = 10.dp, end = 10.dp, bottom = NuvioTheme.spacing.md)
                     )
-                } else if (showLogo && !fitPortraitArtwork && !item.logo.isNullOrBlank()) {
+                } else if (showLogo && !fitPortraitArtwork && !artworkLogo.isNullOrBlank()) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -365,9 +376,12 @@ fun GridContentCard(
                                 onDrawBehind { drawRect(gradient) }
                             }
                     )
-                    val logoRequest = remember(item.logo) {
+                    val logoRequest = remember(artworkLogo, item.logo) {
                         ImageRequest.Builder(context)
-                            .data(item.logo)
+                            .data(artworkLogo)
+                                .apply { item.logo?.takeIf { it != artworkLogo && it.isNotBlank() }?.let {
+                                    memoryCacheKeyExtras(mapOf(com.nuvio.tv.core.image.CustomPosterFallbackInterceptor.FALLBACK_URL_KEY to it))
+                                } }
                             .crossfade(true)
                             .build()
                     }
@@ -398,11 +412,18 @@ fun GridContentCard(
                             .padding(end = NuvioTheme.spacing.sm, top = NuvioTheme.spacing.sm)
                             .zIndex(2f)
                     )
+                } else if (isInLibrary ?: LocalLibraryMembershipLookup.current.value.contains(item.id, item.apiType)) {
+                    LibraryMarker(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(end = NuvioTheme.spacing.sm, top = NuvioTheme.spacing.sm)
+                            .zIndex(2f)
+                    )
                 }
             }
         }
 
-        if (showLabel && (!showLogo || item.logo.isNullOrBlank())) {
+        if (showLabel && (!showLogo || artworkLogo.isNullOrBlank())) {
             FocusMarqueeText(
                 text = item.name,
                 focused = isFocused,

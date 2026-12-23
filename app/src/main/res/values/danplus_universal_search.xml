@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="danplus_search_movies">Movies</string>
+    <string name="danplus_search_series">Series</string>
+    <string name="danplus_search_people">People (actors and directors)</string>
+    <string name="danplus_search_collections">Collections</string>
+    <string name="danplus_search_cancel_addons">Cancel add-on search</string>
+    <string name="danplus_search_enable_addons">Search add-ons too</string>
+    <string name="danplus_search_both">DanPlus + add-ons</string>
+    <string name="danplus_search_native_only">DanPlus only</string>
+    <string name="danplus_search_back_to_collections">Back to collections</string>
+    <string name="danplus_search_blocked">Unavailable for this profile</string>
+    <string name="danplus_search_loading">Searching DanPlus…</string>
+    <string name="danplus_search_retry">Retry DanPlus search</string>
+    <string name="danplus_search_empty">No DanPlus results</string>
+    <string name="danplus_search_more">More results</string>
+</resources>

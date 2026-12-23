@@ -155,6 +155,16 @@ class PrefetchedSelectionGateTest {
     }
 
     @Test
+    fun `explicit cut cannot inherit a shared prefetched winner even under equal inputs`() {
+        val winner = stream("4K TB Instant")
+        val scoped = snapshot().copy(inputs = inputs().copy(selectedFilmCut = "EXTENDED", contentName = "Example Film"))
+        val outcome = PrefetchedSelectionGate.resolve(
+            PrefetchedSelection(scoped, winner, listOf(winner)), scoped, listOf(winner), identity
+        )
+        assertEquals(PrefetchedSelectionGate.REASON_EXPLICIT_CUT, (outcome as SelectionOutcome.Live).reason)
+    }
+
+    @Test
     fun `a reordered addon list falls back even though the name set is equal`() {
         // installedAddonNames is a Set, so a reorder compares equal there.
         // orderAddonStreams consumes the ordered list and rank() is a stable

@@ -30,6 +30,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.foundation.border
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -38,6 +41,14 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,8 +78,20 @@ fun CatalogOrderScreen(
     val uiState by viewModel.uiState.collectAsState()
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    val draft by viewModel.orderDraft.collectAsState()
+    val saving by viewModel.savingOrder.collectAsState()
+    val failed by viewModel.orderFailed.collectAsState()
+    val items = draft?.display(uiState.items, CatalogOrderItem::key) ?: uiState.items
 
-    BackHandler { onBackPress() }
+    var grabbed by remember(uiState.owner, uiState.followAddonsOrder, uiState.items) { mutableStateOf<String?>(null) }
+    BackHandler {
+        if (!saving) {
+            if (grabbed != null || draft != null) {
+                grabbed = null
+                viewModel.cancelOrder()
+            } else onBackPress()
+        }
+    }
 
     SettingsPageAtmosphere()
     SettingsStandaloneScaffold(
@@ -98,8 +121,19 @@ fun CatalogOrderScreen(
                     title = stringResource(R.string.catalog_order_follow_addons),
                     subtitle = stringResource(R.string.catalog_order_follow_addons_desc),
                     checked = uiState.followAddonsOrder,
-                    onToggle = { viewModel.toggleFollowAddonsOrder(!uiState.followAddonsOrder) }
+                    onToggle = {
+                        if (!saving) {
+                            grabbed = null
+                            viewModel.cancelOrder()
+                            viewModel.toggleFollowAddonsOrder(!uiState.followAddonsOrder)
+                        }
+                    }
                 )
+                if (draft != null && grabbed == null) {
+                    com.nuvio.tv.ui.screens.settings.OrderDraftActions(
+                        { grabbed = null; viewModel.saveOrder() }, { grabbed = null; viewModel.cancelOrder() }, !saving)
+                }
+                if (failed) Text(stringResource(R.string.e05_order_failed), color = NuvioTheme.colors.Error)
             }
 
             when {
@@ -128,26 +162,43 @@ fun CatalogOrderScreen(
 
                 else -> {
                     itemsIndexed(
-                        items = uiState.items,
+                        items = items,
                         key = { _, item -> item.key }
                     ) { index, item ->
                         CatalogOrderCard(
-                            item = item,
+                            item = item.copy(
+                                canMoveUp = !saving && (grabbed == null || grabbed == item.key) && index > 0 && (!uiState.followAddonsOrder || item.key.startsWith("collection_")),
+                                canMoveDown = !saving && (grabbed == null || grabbed == item.key) && index < items.lastIndex && (!uiState.followAddonsOrder || item.key.startsWith("collection_"))
+                            ),
                             onMoveUp = {
-                                viewModel.moveUp(item.key)
-                                scope.launch {
-                                    listState.animateScrollToItem((index - 1).coerceAtLeast(0))
+                                if (!saving && (grabbed == null || grabbed == item.key)) {
+                                    viewModel.moveUp(item.key)
+                                    scope.launch {
+                                        listState.animateScrollToItem((index - 1).coerceAtLeast(0))
+                                    }
                                 }
                             },
                             onMoveDown = {
-                                viewModel.moveDown(item.key)
-                                scope.launch {
-                                    listState.animateScrollToItem(
-                                        (index + 1).coerceAtMost(uiState.items.lastIndex)
-                                    )
+                                if (!saving && (grabbed == null || grabbed == item.key)) {
+                                    viewModel.moveDown(item.key)
+                                    scope.launch {
+                                        listState.animateScrollToItem(
+                                            (index + 1).coerceAtMost(items.lastIndex)
+                                        )
+                                    }
                                 }
                             },
-                            onToggleEnabled = { viewModel.toggleCatalogEnabled(item.disableKey) }
+                            grabbed = grabbed == item.key,
+                            canGrab = !saving && uiState.owner != null && (grabbed == null || grabbed == item.key) &&
+                                (!uiState.followAddonsOrder || item.key.startsWith("collection_")),
+                            onGrab = {
+                                if (grabbed == item.key) {
+                                    grabbed = null
+                                    viewModel.saveOrder()
+                                } else if (grabbed == null) grabbed = item.key
+                            },
+                            onToggleEnabled = { if (!saving && grabbed == null && draft == null) viewModel.toggleCatalogEnabled(item.disableKey) },
+                            canToggle = !saving && grabbed == null && draft == null
                         )
                     }
                 }
@@ -161,10 +212,15 @@ private fun CatalogOrderCard(
     item: CatalogOrderItem,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
-    onToggleEnabled: () -> Unit
+    grabbed: Boolean,
+    canGrab: Boolean,
+    onGrab: () -> Unit,
+    onToggleEnabled: () -> Unit,
+    canToggle: Boolean
 ) {
     Card(
-        modifier = Modifier.fillMaxWidth().settingsSubmenuSurface(),
+        modifier = Modifier.fillMaxWidth().settingsSubmenuSurface().then(if (grabbed)
+            Modifier.border(2.dp, Color(0xFFD4AF37), RoundedCornerShape(NuvioTheme.radii.md)) else Modifier),
         colors = CardDefaults.cardColors(containerColor = if (isV2Settings()) Color.Transparent else NuvioTheme.colors.BackgroundCard),
         shape = RoundedCornerShape(NuvioTheme.radii.md)
     ) {
@@ -175,6 +231,13 @@ private fun CatalogOrderCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            CatalogOrderButton(onClick = onToggleEnabled, enabled = canToggle) {
+                Icon(if (item.isDisabled) Icons.Default.VisibilityOff else Icons.Default.CheckCircle,
+                    contentDescription = stringResource(if (item.isDisabled) R.string.catalog_order_enable else R.string.catalog_order_disable),
+                    tint = if (item.isDisabled) NuvioTheme.colors.TextSecondary else Color(0xFF75C99A))
+                Text(if (item.isDisabled) stringResource(R.string.catalog_order_enable) else stringResource(R.string.catalog_order_disable))
+            }
+            Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = if (ServerCatalog.isServerKey(item.key)) {
@@ -207,7 +270,7 @@ private fun CatalogOrderCard(
             ) {
                 CatalogOrderButton(
                     onClick = onMoveUp,
-                    enabled = item.canMoveUp,
+                    enabled = item.canMoveUp && !grabbed,
 
                 ) {
                     Icon(
@@ -218,7 +281,7 @@ private fun CatalogOrderCard(
 
                 CatalogOrderButton(
                     onClick = onMoveDown,
-                    enabled = item.canMoveDown,
+                    enabled = item.canMoveDown && !grabbed,
 
                 ) {
                     Icon(
@@ -227,11 +290,22 @@ private fun CatalogOrderCard(
                     )
                 }
 
-                CatalogOrderButton(
-                    onClick = onToggleEnabled,
-
+                Button(
+                    onClick = onGrab,
+                    enabled = canGrab,
+                    modifier = Modifier.onPreviewKeyEvent { event ->
+                        if (!grabbed || event.key !in listOf(Key.DirectionUp, Key.DirectionDown)) false
+                        else {
+                            if (event.type == KeyEventType.KeyDown) {
+                                if (event.key == Key.DirectionUp && item.canMoveUp) onMoveUp()
+                                if (event.key == Key.DirectionDown && item.canMoveDown) onMoveDown()
+                            }
+                            true
+                        }
+                    }
                 ) {
-                    Text(text = if (item.isDisabled) stringResource(R.string.catalog_order_enable) else stringResource(R.string.catalog_order_disable))
+                    Text(if (grabbed) "OK: soltar" else "OK: mover",
+                        color = if (grabbed) Color(0xFFD4AF37) else NuvioTheme.colors.TextPrimary)
                 }
             }
         }
@@ -239,9 +313,7 @@ private fun CatalogOrderCard(
 }
 
 private fun String.toDisplayTypeLabel(): String {
-    return replaceFirstChar { ch ->
-        if (ch.isLowerCase()) ch.titlecase() else ch.toString()
-    }
+    return com.nuvio.tv.ui.util.formatAddonTypeLabel(this)
 }
 
 @Composable

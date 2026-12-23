@@ -9,6 +9,11 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -69,7 +74,6 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.nuvio.tv.domain.model.CatalogRow
 import com.nuvio.tv.domain.model.stableKey
-import com.nuvio.tv.domain.model.stableItemKeys
 import com.nuvio.tv.domain.model.CardDepthSurface
 import com.nuvio.tv.domain.model.MetaPreview
 import com.nuvio.tv.domain.model.stableItemKey
@@ -125,7 +129,8 @@ fun CatalogRowSection(
      *  Wide elements above (CW, collections) can point their D-pad down here. */
     entryFocusRequester: FocusRequester? = null,
     upFocusRequester: FocusRequester? = null,
-    listState: LazyListState = rememberLazyListState(initialFirstVisibleItemIndex = initialScrollIndex)
+    listState: LazyListState = rememberLazyListState(initialFirstVisibleItemIndex = initialScrollIndex),
+    searchPosterGridState: LazyGridState? = null
 ) {
     val catalogRowKey = remember(catalogRow) { catalogRow.stableKey() }
     val rowItemIdentities = remember(catalogRow.items) { catalogRow.stableItemKeys() }
@@ -247,7 +252,9 @@ fun CatalogRowSection(
             val targetItemKey = rowItemFocusKey(focusedItemIndex, targetItem)
             if (lastRequestedFocusItemKey == targetItemKey) return@LaunchedEffect
             val requester = itemFocusRequestersByKey.getOrPut(targetItemKey) { FocusRequester() }
-            if (!listState.isScrollInProgress) {
+            if (searchPosterGridState != null) {
+                if (!searchPosterGridState.isScrollInProgress) runCatching { searchPosterGridState.scrollToItem(focusedItemIndex) }
+            } else if (!listState.isScrollInProgress) {
                 runCatching { listState.scrollToItem(focusedItemIndex) }
             }
             var focused = false
@@ -332,7 +339,9 @@ fun CatalogRowSection(
                     }
                 }
                 if (showAddonName) {
-                    val addonText = if (catalogTitle.isBlank()) " " else stringResource(R.string.catalog_from_addon, catalogRow.addonName)
+                    val addonLabel = if (catalogRow.addonId == com.nuvio.tv.core.scout.ScoutCatalogProvider.ADDON_ID)
+                        stringResource(R.string.scout_title) else catalogRow.addonName
+                    val addonText = if (catalogTitle.isBlank()) " " else stringResource(R.string.catalog_from_addon, addonLabel)
                     Text(
                         modifier = if (updatingLabel != null) Modifier.alpha(UPDATING_ROW_ALPHA) else Modifier,
                         text = addonText,
@@ -385,18 +394,15 @@ fun CatalogRowSection(
             null
         }
 
-        CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
-        LazyRow(
-            state = listState,
-            modifier = Modifier
+        val rowModifier = Modifier
                 .fillMaxWidth()
                 .then(if (updatingLabel != null) Modifier.alpha(UPDATING_ROW_ALPHA) else Modifier)
                 .onFocusChanged { rowHasFocusRef.value = it.hasFocus }
                 .focusRequester(resolvedRowFocusRequester)
                 .focusRestorer {
                     if (enableRowFocusRestorer) {
-                        val visibleIndices = listState.layoutInfo.visibleItemsInfo
-                            .map { it.index }
+                        val visibleIndices = (searchPosterGridState?.layoutInfo?.visibleItemsInfo?.map { it.index }
+                            ?: listState.layoutInfo.visibleItemsInfo.map { it.index })
                             .filter { it in catalogRow.items.indices }
                         val preferredIndex = if (lastFocusedItemIndex.intValue >= 0) {
                             lastFocusedItemIndex.intValue
@@ -415,17 +421,8 @@ fun CatalogRowSection(
                         FocusRequester.Default
                     }
                 }
-                .focusGroup(),
-            contentPadding = PaddingValues(start = NuvioTheme.spacing.xxxl, end = 200.dp),
-            horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.lg)
-        ) {
-            itemsIndexed(
-                items = catalogRow.items,
-                key = { index, item ->
-                    rowItemFocusKey(index, item)
-                },
-                contentType = { _, item -> item.apiType } // Group items by apiType for better recycling
-            ) { index, item ->
+                .focusGroup()
+        val renderCard: @Composable (Int, MetaPreview, PosterCardStyle) -> Unit = { index, item, style ->
                 val isEntryTarget by remember(entryFocusRequester, index) {
                     derivedStateOf {
                         val targetIndex = if (lastFocusedItemIndex.intValue >= 0) {
@@ -458,7 +455,7 @@ fun CatalogRowSection(
 
                 ContentCard(
                     item = item,
-                    posterCardStyle = posterCardStyle,
+                    posterCardStyle = style,
                     showLabels = showPosterLabels,
                     showImdbRatings = showImdbRatings,
                     placeholderShimmerOffsetState = placeholderShimmerOffsetState,
@@ -475,7 +472,7 @@ fun CatalogRowSection(
                     onClick = onItemClickStable,
                     onLongPress = onItemLongPressStable,
                     modifier = Modifier
-                        .then(directionalFocusModifier)
+                        .then(if (searchPosterGridState == null || index < 6) directionalFocusModifier else Modifier)
                         .then(
                             if (isNonFirstPlaceholder) Modifier.focusProperties { canFocus = false }
                             else Modifier
@@ -485,14 +482,12 @@ fun CatalogRowSection(
                         ),
                     focusRequester = cardFocusRequester
                 )
-            }
-
-            if (!showSeeAll && catalogRow.isLoading) {
-                item(key = "${catalogRow.type}_${catalogRow.catalogId}_loading") {
+        }
+        val renderLoading: @Composable (PosterCardStyle) -> Unit = { style ->
                     val cardDepthStyle = LocalCardDepthStyle.current
                     val globalLandscape = LocalLandscapePosterMode.current
-                    val loadingCardWidth = if (globalLandscape) posterCardStyle.height else posterCardStyle.width
-                    val loadingCardHeight = if (globalLandscape) posterCardStyle.height / PosterShape.LANDSCAPE.aspectRatio() else posterCardStyle.height
+                    val loadingCardWidth = if (globalLandscape) style.height else style.width
+                    val loadingCardHeight = if (globalLandscape) style.height / PosterShape.LANDSCAPE.aspectRatio() else style.height
                     Card(
                         onClick = {},
                         modifier = Modifier
@@ -520,20 +515,18 @@ fun CatalogRowSection(
                             LoadingIndicator()
                         }
                     }
-                }
-            }
-            if (showSeeAll) {
-                item(key = "${catalogRow.type}_${catalogRow.catalogId}_see_all") {
+        }
+        val renderSeeAll: @Composable (PosterCardStyle) -> Unit = { style ->
                     val cardDepthStyle = LocalCardDepthStyle.current
                     val globalLandscape = LocalLandscapePosterMode.current
-                    val seeAllCardWidth = if (globalLandscape) posterCardStyle.height else posterCardStyle.width
-                    val seeAllCardHeight = if (globalLandscape) posterCardStyle.height / PosterShape.LANDSCAPE.aspectRatio() else posterCardStyle.height
+                    val seeAllCardWidth = if (globalLandscape) style.height else style.width
+                    val seeAllCardHeight = if (globalLandscape) style.height / PosterShape.LANDSCAPE.aspectRatio() else style.height
                     Card(
                         onClick = onSeeAll,
                         modifier = Modifier
                             .width(seeAllCardWidth)
                             .height(seeAllCardHeight)
-                            .then(directionalFocusModifier),
+                            .then(if (searchPosterGridState == null || catalogRow.items.size < 6) directionalFocusModifier else Modifier),
                         shape = CardDefaults.shape(shape = seeAllCardShape),
                         colors = CardDefaults.colors(
                             containerColor = NuvioTheme.colors.BackgroundCard,
@@ -541,11 +534,11 @@ fun CatalogRowSection(
                         ),
                         border = CardDefaults.border(
                             focusedBorder = Border(
-                                border = NuvioTheme.focusRing.border(posterCardStyle.focusedBorderWidth),
+                                border = NuvioTheme.focusRing.border(style.focusedBorderWidth),
                                 shape = seeAllCardShape
                             )
                         ),
-                        scale = CardDefaults.scale(focusedScale = posterCardStyle.focusedScale)
+                        scale = CardDefaults.scale(focusedScale = style.focusedScale)
                     ) {
                         Box(
                             modifier = Modifier
@@ -577,9 +570,34 @@ fun CatalogRowSection(
                             }
                         }
                     }
+        }
+        if (searchPosterGridState != null) {
+            BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = NuvioTheme.spacing.xxxl)) {
+                val gap = 10.dp
+                val cardWidth = ((maxWidth - gap * 5) / 6).coerceAtLeast(1.dp)
+                val style = posterCardStyle.copy(width = cardWidth, height = cardWidth * 1.5f)
+                val count = catalogRow.items.size + if (showSeeAll || catalogRow.isLoading) 1 else 0
+                val rows = ((count + 5) / 6).coerceIn(1, 3)
+                val height = (style.height + if (showPosterLabels) 48.dp else 12.dp) * rows + gap * (rows - 1)
+                LazyVerticalGrid(columns = GridCells.Fixed(6), state = searchPosterGridState,
+                    modifier = rowModifier.height(height), horizontalArrangement = Arrangement.spacedBy(gap),
+                    verticalArrangement = Arrangement.spacedBy(gap),
+                    contentPadding = PaddingValues(vertical = 4.dp)) {
+                    gridItemsIndexed(catalogRow.items, key = { index, item -> rowItemFocusKey(index, item) },
+                        contentType = { _, item -> item.apiType }) { index, item -> renderCard(index, item, style) }
+                    if (!showSeeAll && catalogRow.isLoading) item(key = "${catalogRow.type}_${catalogRow.catalogId}_loading") { renderLoading(style) }
+                    if (showSeeAll) item(key = "${catalogRow.type}_${catalogRow.catalogId}_see_all") { renderSeeAll(style) }
                 }
             }
+        } else CompositionLocalProvider(LocalBringIntoViewSpec provides horizontalBringIntoViewSpec) {
+            LazyRow(state = listState, modifier = rowModifier,
+                contentPadding = PaddingValues(start = NuvioTheme.spacing.xxxl, end = 200.dp),
+                horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.lg)) {
+                itemsIndexed(catalogRow.items, key = { index, item -> rowItemFocusKey(index, item) },
+                    contentType = { _, item -> item.apiType }) { index, item -> renderCard(index, item, posterCardStyle) }
+                if (!showSeeAll && catalogRow.isLoading) item(key = "${catalogRow.type}_${catalogRow.catalogId}_loading") { renderLoading(posterCardStyle) }
+                if (showSeeAll) item(key = "${catalogRow.type}_${catalogRow.catalogId}_see_all") { renderSeeAll(posterCardStyle) }
+            }
         }
-        } // CompositionLocalProvider
     }
 }

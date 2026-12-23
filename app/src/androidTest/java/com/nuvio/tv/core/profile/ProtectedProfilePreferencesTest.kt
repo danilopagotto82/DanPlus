@@ -3,6 +3,7 @@ package com.nuvio.tv.core.profile
 import android.content.Context
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.nuvio.tv.core.backup.PortableBackupEnvelope
 import java.security.KeyStore
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -53,5 +54,29 @@ class ProtectedProfilePreferencesTest {
         preferences.edit().putString("profile.2", "invalid-ciphertext").commit()
         assertNull(store.read(2))
         assertEquals("profile-one-token", store.read(1))
+    }
+
+    @Test
+    fun portableKeyIsReencryptedForTheDestinationProfile() {
+        val source = ProtectedProfilePreferences(context, name, alias)
+        val destinationName = "$name.destination"
+        val destinationAlias = "$alias.destination"
+        val destination = ProtectedProfilePreferences(context, destinationName, destinationAlias)
+        val rawDestination = context.getSharedPreferences(destinationName, Context.MODE_PRIVATE)
+        try {
+            source.write(1, "portable-fixture-key")
+            val pin = "942681035724"
+            val original = checkNotNull(source.readForBackup(1))
+            val backup = PortableBackupEnvelope.sealOnline(original, pin)
+            destination.write(2, PortableBackupEnvelope.openOnline(backup, pin))
+            val ciphertext = checkNotNull(rawDestination.getString("profile.2", null))
+            assertNotEquals(preferences.getString("profile.1", null), ciphertext)
+            assertFalse(ciphertext.contains(original))
+            assertEquals(original, destination.readForBackup(2))
+            assertNull(destination.readForBackup(1))
+        } finally {
+            destination.clear()
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(destinationAlias)
+        }
     }
 }

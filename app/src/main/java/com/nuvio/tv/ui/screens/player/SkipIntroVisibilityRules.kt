@@ -9,10 +9,11 @@ internal fun findActiveSkipInterval(
     intervals: List<SkipInterval>,
     positionMs: Long,
 ): SkipInterval? {
-    if (intervals.isEmpty()) return null
+    if (intervals.isEmpty() || positionMs < 0L) return null
     val positionSec = positionMs / 1000.0
     return intervals.find { interval ->
-        interval.type != "post-credits" &&
+        interval.type != "post-credits" && interval.startTime.isFinite() && interval.endTime.isFinite() &&
+            interval.startTime >= 0.0 && interval.endTime > interval.startTime &&
             positionSec >= interval.startTime && positionSec < interval.endTime
     }
 }

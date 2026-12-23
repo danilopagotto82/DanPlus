@@ -162,23 +162,22 @@ internal fun EpisodeSynopsisUnderRow(
                     .padding(horizontal = 9.dp, vertical = 4.dp)
             )
             Spacer(modifier = Modifier.width(12.dp))
-            Text(
+            com.nuvio.tv.ui.components.FocusMarqueeText(
                 text = line.title.localizeEpisodeTitle(context),
+                focused = focused != null && focused == shownEpisodeId,
                 style = titleStyle,
                 color = NuvioTheme.colors.TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
             )
         }
         Spacer(modifier = Modifier.height(7.dp))
         val synopsis = line.synopsis
         if (synopsis != null) {
-            Text(
+            com.nuvio.tv.ui.components.AutoScrollingText(
                 text = synopsis,
                 style = bodyStyle.copy(textDirection = synopsis.contentTextDirection()),
                 color = textSecondary,
                 maxLines = EPISODE_SYNOPSIS_LINES,
-                overflow = TextOverflow.Ellipsis
+                autoScrollEnabled = focused != null && focused == shownEpisodeId
             )
         } else {
             Text(

@@ -84,9 +84,9 @@ class ScoutPickerViewModel @Inject constructor(
         return ScoutPickerTile(
             id = slice.id,
             title = slice.title { res, args -> context.withAppLocale().getString(res, *args) },
-            cover = pinned ?: otherwise,
-            showTitle = !(bundled != null && slice.group == ScoutSliceGroup.DECADE),
-            fallback = otherwise.takeIf { pinned != null }
+            cover = bundled ?: pinned ?: otherwise,
+            showTitle = bundled == null || context.withAppLocale().resources.configuration.locales[0].language != "pt",
+            fallback = otherwise.takeIf { bundled == null && pinned != null }
         )
     }
 

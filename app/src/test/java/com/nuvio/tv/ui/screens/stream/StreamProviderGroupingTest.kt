@@ -53,4 +53,13 @@ class StreamProviderGroupingTest {
         assertEquals("Zulu", streamProviderHeader(grouped[60], grouped[59]))
         assertEquals(grouped, groupStreamsByProvider(grouped))
     }
+    @Test fun surroundingWhitespaceCannotSplitProviderGroupsOrHeaders() {
+        val first = stream(" Alpha ", "first")
+        val second = stream("Alpha", "second")
+        val third = stream("Zulu", "third")
+        assertEquals(listOf(first, second, third), groupStreamsByProvider(listOf(first, third, second)))
+        assertEquals("Alpha", streamProviderHeader(first))
+        assertNull(streamProviderHeader(second, first))
+        assertNull(streamProviderHeader(stream(" Repository ", "same")))
+    }
 }

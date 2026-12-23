@@ -1,11 +1,17 @@
 package com.nuvio.tv.domain.model
 
+// Use the settings picker code; the TMDB service normalizes it to pt-BR.
+const val DEFAULT_TMDB_LANGUAGE = "pt-br"
+
+fun tmdbLanguageOrDefault(language: String?): String =
+    language?.takeIf(String::isNotBlank) ?: DEFAULT_TMDB_LANGUAGE
+
 data class TmdbSettings(
     val enabled: Boolean = false,
     val modernHomeEnabled: Boolean = false,
     val enrichContinueWatching: Boolean = true,
-    // TMDB language preference (ISO-639-1, default English)
-    val language: String = "en",
+    // TMDB language preference, including regional variants.
+    val language: String = DEFAULT_TMDB_LANGUAGE,
     // Group: Artwork (logo, backdrop)
     val useArtwork: Boolean = true,
     // Group: Basic Info (description, genres, rating)

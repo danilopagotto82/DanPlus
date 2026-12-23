@@ -8,6 +8,38 @@ import org.junit.Test
 class BackupCatalogTest {
     private fun spec(kind: BackupStoreKind, name: String) = requireNotNull(BackupCatalog.spec(kind, name))
 
+    @Test fun aiCredentialsRemainLocalButGlobalKeysRemainPortable() {
+        val local = spec(BackupStoreKind.PROTECTED, "scout_ask_keys")
+        val entry = BackupEntry(BackupStoreKind.PROTECTED, local.name, 1, text = "fixture")
+        assertNull(BackupCatalog.localExport(BackupPart.SECRETS, entry))
+        assertNull(BackupCatalog.partFor(local, "key"))
+        assertTrue(!OnlineBackupDocument.includes(local, true))
+        assertTrue(!BackupCatalog.newRestoreAllowed(entry))
+        assertTrue(PortableKey.available(entry).isEmpty())
+        assertTrue(!PortableKey.GEMINI.transferable)
+        val global = BackupEntry(BackupStoreKind.PROTECTED, "danplus_tmdb_key", 0, text = "fixture")
+        assertEquals(global, BackupCatalog.localExport(BackupPart.SECRETS, global))
+        assertTrue(BackupCatalog.newRestoreAllowed(global))
+        assertTrue(PortableKey.TMDB.transferable)
+    }
+
+    @Test fun localCollectionRevisionAndUndoCannotBeImported() {
+        for (name in com.nuvio.tv.data.local.CollectionLocalVersioning.keyNames +
+            setOf("special_highlight_profile", "special_highlight_revision", "special_highlight_mutation")) {
+            val entry = BackupEntry(BackupStoreKind.PROFILE_STORE, "collections", 1,
+                values = mapOf(name to BackupValue.Text("fixture")))
+            assertTrue(!BackupCatalog.newRestoreAllowed(entry))
+        }
+        assertTrue(BackupCatalog.newRestoreAllowed(BackupEntry(BackupStoreKind.PROFILE_STORE, "collections", 1,
+            values = mapOf("collections_json" to BackupValue.Text("[]")))))
+    }
+
+    @Test fun titleArtworkIsProfileScopedAndPortable() {
+        val art = spec(BackupStoreKind.PROFILE_STORE, "title_artwork")
+        assertEquals(BackupPart.SETTINGS, BackupCatalog.partFor(art, "movie_42_poster"))
+        assertEquals("title_artwork_p3", BackupCatalog.profileStoreFileName(art.name, 3))
+    }
+
     @Test
     fun `debrid keys and add-on links are kept sealed`() {
         val debrid = spec(BackupStoreKind.PROFILE_STORE, "debrid_settings")
@@ -32,10 +64,45 @@ class BackupCatalogTest {
     }
 
     @Test
+    fun `cinema backup keeps only the portable intentions`() {
+        val cinema = spec(BackupStoreKind.PROFILE_STORE, "cinema_inteligente")
+        val portable = mapOf(
+            "enabled" to BackupValue.Flag(true),
+            "selection_mode" to BackupValue.Text("AUTOMATIC"),
+            "quality" to BackupValue.Text("MAXIMUM"),
+            "language" to BackupValue.Text("DUBBED"),
+            "fallback" to BackupValue.Text("ASK")
+        )
+        val local = mapOf(
+            "limit_to_full_hd" to BackupValue.Flag(true),
+            "allow_remux" to BackupValue.Flag(true),
+            "future_device_setting" to BackupValue.Flag(true),
+            "series_language|tmdb:42" to BackupValue.Text("SUBTITLED"),
+            "series_language|tt0000042" to BackupValue.Text("DUBBED"),
+            "series_language|https://fixture.invalid/show?token=example" to BackupValue.Text("DUBBED"),
+            "series_language|private:42" to BackupValue.Text("DUBBED")
+        )
+        assertEquals(mapOf(BackupPart.SETTINGS to portable), BackupCatalog.split(cinema, portable + local))
+    }
+
+    @Test fun manualCinemaExportContainsOnlyIntentionsEvenForLegacyStoreClassification() {
+        val entry = BackupEntry(BackupStoreKind.PROFILE_STORE, "cinema_inteligente", 1, mapOf(
+            "enabled" to BackupValue.Flag(true), "language" to BackupValue.Text("DUBBED"),
+            "quality" to BackupValue.Text("MAXIMUM"), "fallback" to BackupValue.Text("AUTOMATIC"),
+            "selection_mode" to BackupValue.Text("AUTOMATIC"), "allow_remux" to BackupValue.Flag(true)))
+        assertEquals(mapOf("enabled" to BackupValue.Flag(true), "language" to BackupValue.Text("DUBBED")),
+            BackupCatalog.localExport(BackupPart.SETTINGS, entry)!!.values)
+        assertNull(BackupCatalog.localExport(BackupPart.SETTINGS, entry.copy(values = mapOf("quality" to BackupValue.Text("MAXIMUM")))))
+        assertNull(BackupCatalog.localExport(BackupPart.DEVICE, entry))
+    }
+
+    @Test
     fun `bookkeeping is never copied`() {
         val player = spec(BackupStoreKind.PROFILE_STORE, "player_settings")
         assertNull(BackupCatalog.partFor(player, "migration_max_buffer_bumped_done"))
         assertNull(BackupCatalog.partFor(player, "last_playback_diagnostics_json"))
+        assertNull(BackupCatalog.spec(BackupStoreKind.PROFILE_STORE,com.nuvio.tv.data.local.PLAYBACK_DIAGNOSTICS_FEATURE))
+        assertTrue(BackupCatalog.localOnlyStore(com.nuvio.tv.data.local.PLAYBACK_DIAGNOSTICS_FEATURE))
         val profiles = spec(BackupStoreKind.BOX_STORE, "profile_settings")
         assertNull(BackupCatalog.partFor(profiles, "active_profile_id"))
         assertEquals(BackupPart.PROFILES, BackupCatalog.partFor(profiles, "profiles_json"))
@@ -45,7 +112,8 @@ class BackupCatalogTest {
     @Test
     fun `stores the account sign-in lives in are not in the catalogue`() {
         val names = BackupCatalog.stores.map { it.name }.toSet()
-        listOf("auth_session_notice_store", "profile_settings_sync_state", "member_access", "stream_link_cache")
+        listOf("auth_session_notice_store", "profile_settings_sync_state", "member_access", "stream_link_cache",
+            "drive_grant", "drive_journal_progress")
             .forEach { assertTrue(it !in names) }
     }
 
@@ -104,5 +172,15 @@ class BackupCatalogTest {
         assertEquals(setOf("subtitle_font"), parts[BackupPart.SETTINGS]?.keys)
         assertEquals(setOf("night_mode"), parts[BackupPart.DEVICE]?.keys)
         assertEquals(2, parts.size)
+    }
+
+    @Test fun sourceSelectionIsDeviceScopedWithoutMovingCredentialsOrLanguages() {
+        val player = spec(BackupStoreKind.PROFILE_STORE, "player_settings")
+        val debrid = spec(BackupStoreKind.PROFILE_STORE, "debrid_settings")
+        assertEquals(BackupPart.DEVICE, BackupCatalog.partFor(player, "stream_auto_play_regex"))
+        assertEquals(BackupPart.DEVICE, BackupCatalog.partFor(player, "stream_auto_play_selected_addons"))
+        assertEquals(BackupPart.DEVICE, BackupCatalog.partFor(debrid, "stream_preferences"))
+        assertEquals(BackupPart.SECRETS, BackupCatalog.partFor(debrid, "torbox_api_key"))
+        assertEquals(BackupPart.SETTINGS, BackupCatalog.partFor(player, "preferred_audio_language"))
     }
 }

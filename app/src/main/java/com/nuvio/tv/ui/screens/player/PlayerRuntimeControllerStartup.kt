@@ -19,9 +19,14 @@ internal fun PlayerRuntimeController.startInitialPlaybackIfNeeded() {
 
     initialPlaybackStarted = true
 
+    if (!permitsRestrictedPlayback(currentStreamUrl, currentHeaders)) {
+        _uiState.update { it.copy(error = context.getString(R.string.film_cut_source_unavailable), showLoadingOverlay = false) }
+        return
+    }
+
     val bg = navigationArgs.bingeGroup
     val cid = contentId
-    if (cid != null && bg != null) {
+    if (allowsSharedTimeline && cid != null && bg != null) {
         scope.launch(kotlinx.coroutines.NonCancellable) {
             val existingFilename = bingeGroupCacheDataStore.getFilename(cid)
             val existingInfoHash = bingeGroupCacheDataStore.getInfoHash(cid)
@@ -45,7 +50,7 @@ internal fun PlayerRuntimeController.startInitialPlaybackIfNeeded() {
         "startInitialPlayback: infoHash=$infoHash host=${currentStreamUrl.safeStartupHost()} " +
             "urlHash=${currentStreamUrl.hashCode().toUInt().toString(16)}"
     )
-    if (infoHash != null && !initialStreamUrl.startsWith("http")) {
+    if (!hasRestrictedFilmCut && infoHash != null && !initialStreamUrl.startsWith("http")) {
         torrentStreamJob = scope.launch {
             try {
                 Log.d("PlayerStartup", "Starting torrent stream for $infoHash")
@@ -89,7 +94,7 @@ internal fun PlayerRuntimeController.startInitialPlaybackIfNeeded() {
     preparePlaybackBeforeStart(
         url = currentStreamUrl,
         headers = currentHeaders,
-        loadSavedProgress = !navigationArgs.startFromBeginning
+        loadSavedProgress = allowsSharedTimeline && !navigationArgs.startFromBeginning
     )
     recordDistinctPluginPlay(
         bingeGroup = navigationArgs.bingeGroup,

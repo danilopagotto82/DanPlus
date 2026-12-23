@@ -1,5 +1,8 @@
 package com.nuvio.tv.data.repository
 
+import com.nuvio.tv.core.tracking.LibraryMembershipLookup
+import com.nuvio.tv.data.local.TraktAuthState
+import kotlinx.coroutines.flow.combine
 import android.content.Context
 import com.nuvio.tv.R
 import com.nuvio.tv.core.profile.ProfileManager
@@ -56,11 +59,46 @@ class TraktLibraryService @Inject constructor(
         val entriesByList: Map<String, List<LibraryEntry>> = emptyMap(),
         val allEntries: List<LibraryEntry> = emptyList(),
         val membershipByContent: Map<String, Set<String>> = emptyMap(),
-        val updatedAtMs: Long = 0L
+        val updatedAtMs: Long = 0L,
+        val markerOwner: Triple<Int, Long, Long>? = null
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val snapshotState = MutableStateFlow(Snapshot())
+    // Keep the last acknowledged projection separate from optimistic list edits.
+    private val acknowledged = MutableStateFlow<Snapshot?>(null)
+
+    internal fun confirmedListNames(id: String, type: String, authStates: Flow<TraktAuthState>): Flow<List<String>> =
+        combine(snapshotState, acknowledged, authStates, profileManager.activeProfileId,
+            profileManager.profileSelectionRevision) { snapshot, saved, auth, profile, revision ->
+            if (!auth.isAuthenticated || snapshot != saved || snapshotState.value !== snapshot ||
+                snapshot.markerOwner != Triple(profile, revision, auth.authorizationGeneration) ||
+                profileManager.activeProfileId.value != profile || profileManager.profileSelectionRevision.value != revision
+            ) emptyList() else {
+                val keys = snapshot.membershipByContent[contentKey(id, type)].orEmpty()
+                confirmedPersonalNames(snapshot.listTabs, keys)
+            }
+        }.distinctUntilChanged()
+
+    internal fun confirmedDetailLists(id: String, type: String, authStates: Flow<TraktAuthState>):
+        Flow<List<com.nuvio.tv.domain.repository.ConfirmedDetailList>> =
+        combine(snapshotState, acknowledged, authStates, profileManager.activeProfileId,
+            profileManager.profileSelectionRevision) { snapshot, saved, auth, profile, revision ->
+            if (!auth.isAuthenticated || snapshot != saved || snapshotState.value !== snapshot ||
+                snapshot.markerOwner != Triple(profile, revision, auth.authorizationGeneration) ||
+                !profileManager.activeProfileReady.value ||
+                profileManager.activeProfileId.value != profile || profileManager.profileSelectionRevision.value != revision
+            ) emptyList() else {
+                val keys = snapshot.membershipByContent[contentKey(id, type)].orEmpty()
+                snapshot.listTabs.filter { it.key in keys && it.isMembershipDestination &&
+                    (it.type == LibraryListTab.Type.PERSONAL || it.type == LibraryListTab.Type.WATCHLIST) }
+                    .map { tab -> com.nuvio.tv.domain.repository.ConfirmedDetailList(
+                        "trakt|" + tab.key, tab.title + " · Trakt",
+                        snapshot.entriesByList[tab.key].orEmpty()
+                    ) }
+            }
+        }.distinctUntilChanged()
+
     private val refreshingState = MutableStateFlow(false)
     private val refreshMutex = Mutex()
     private var lastRefreshMs: Long = 0L
@@ -92,6 +130,21 @@ class TraktLibraryService @Inject constructor(
             .distinctUntilChanged()
             .onStart { ensureFresh() }
     }
+
+    fun observeMembershipLookup(authStates: Flow<TraktAuthState>): Flow<LibraryMembershipLookup> =
+        combine(snapshotState, authStates, profileManager.activeProfileId, profileManager.profileSelectionRevision) { snapshot, auth, profileId, revision ->
+            val owner = Triple(profileId, revision, auth.authorizationGeneration)
+            LibraryMembershipLookup { id, type ->
+                auth.isAuthenticated && snapshot.markerOwner?.first == owner.first &&
+                    snapshot.markerOwner?.third == owner.third &&
+                    profileManager.activeProfileId.value == profileId &&
+                    profileManager.profileSelectionRevision.value == revision &&
+                    snapshotState.value === snapshot &&
+                    snapshot.membershipByContent[contentKey(id, type)].orEmpty().isNotEmpty()
+            }
+        }.onStart {
+            scope.launch { ensureFresh() }
+        }
 
     fun observeMembership(itemId: String, itemType: String): Flow<Set<String>> {
         val key = contentKey(itemId = itemId, itemType = itemType)
@@ -223,7 +276,7 @@ class TraktLibraryService @Inject constructor(
         } else {
             current.entriesByList + (createdTab.key to emptyList())
         }
-        snapshotState.value = rebuildSnapshot(updatedTabs, updatedEntries)
+        snapshotState.value = rebuildSnapshot(updatedTabs, updatedEntries).copy(markerOwner = current.markerOwner)
     }
 
     suspend fun updatePersonalList(
@@ -331,6 +384,7 @@ class TraktLibraryService @Inject constructor(
 
     private suspend fun resetProfileScopedState() {
         refreshMutex.withLock {
+            acknowledged.value = null
             snapshotState.value = Snapshot()
             refreshingState.value = false
             lastRefreshMs = 0L
@@ -360,7 +414,18 @@ class TraktLibraryService @Inject constructor(
             refreshingState.value = true
             try {
                 val writesBefore = writeSequence
-                val refreshed = runCatching { fetchSnapshot() }.getOrNull()
+                val markerProfileId = profileManager.activeProfileId.value
+                val markerRevision = profileManager.profileSelectionRevision.value
+                val markerAuth = runCatching { traktAuthService.getCurrentAuthState(markerProfileId) }.getOrNull()
+                val refreshed = runCatching { fetchSnapshot() }.getOrNull()?.let { fetched ->
+                    val currentAuth = runCatching { traktAuthService.getCurrentAuthState(markerProfileId) }.getOrNull()
+                    val owner = if (markerAuth?.isAuthenticated == true && currentAuth?.isAuthenticated == true &&
+                        markerAuth.authorizationGeneration == currentAuth.authorizationGeneration &&
+                        markerProfileId == profileManager.activeProfileId.value &&
+                        markerRevision == profileManager.profileSelectionRevision.value
+                    ) Triple(markerProfileId, markerRevision, markerAuth.authorizationGeneration) else null
+                    fetched.copy(markerOwner = owner)
+                }
                 if (refreshed != null && writeSequence != writesBefore) {
                     // A write landed while the lists were downloading; keep it and load again next time.
                     lastRefreshMs = 0L
@@ -368,6 +433,7 @@ class TraktLibraryService @Inject constructor(
                 }
                 val snapshotToUse = refreshed ?: snapshotState.value
                 snapshotState.value = snapshotToUse
+                if (refreshed != null && snapshotState.value == refreshed) acknowledged.value = refreshed
                 lastRefreshMs = now
                 refreshed != null
             } finally {
@@ -381,11 +447,14 @@ class TraktLibraryService @Inject constructor(
         mutation: suspend () -> Unit
     ) {
         val before = snapshotState.value
-        val optimisticSnapshot = optimistic(before)
+        val optimisticSnapshot = optimistic(before).copy(markerOwner = before.markerOwner)
         writeSequence++
         snapshotState.value = optimisticSnapshot
         try {
             mutation()
+            if (snapshotState.value === optimisticSnapshot && acknowledged.value == before) {
+                acknowledged.value = optimisticSnapshot
+            }
         } catch (error: Throwable) {
             snapshotState.value = before
             throw error
@@ -945,3 +1014,8 @@ class TraktLibraryService @Inject constructor(
         private const val RATE_LIMIT_BACKOFF_MS = 2_000L
     }
 }
+
+internal fun confirmedPersonalNames(tabs: List<LibraryListTab>, keys: Set<String>): List<String> =
+    tabs.filter { it.key in keys && it.isMembershipDestination &&
+        (it.type == LibraryListTab.Type.PERSONAL || it.type == LibraryListTab.Type.WATCHLIST) }
+        .map { it.title.trim() }.filter { it.isNotEmpty() }.distinct()

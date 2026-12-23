@@ -29,6 +29,9 @@ import com.nuvio.tv.domain.model.MetaPreview
 import com.nuvio.tv.domain.model.PosterShape
 import com.nuvio.tv.domain.model.enabledAddons
 import com.nuvio.tv.domain.model.PLACEHOLDER_IMAGE_URL
+import com.nuvio.tv.core.poster.withCustomPosterUrl
+import com.nuvio.tv.core.poster.CustomPosterScreen
+import com.nuvio.tv.core.poster.patternForScreen
 import com.nuvio.tv.domain.repository.CatalogRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -40,6 +43,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -62,10 +66,11 @@ class SearchViewModel @Inject constructor(
     val posterOptions: com.nuvio.tv.ui.components.posteroptions.PosterOptionsController,
     private val serverCatalog: ServerCatalog,
     private val catalogSpeed: SearchCatalogSpeed,
-    @ApplicationContext private val context: Context
+    @ApplicationContext private val context: Context,
+    private val nativeSearchAccess: NativeSearchAccess? = null
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(SearchUiState())
+    private val _uiState = MutableStateFlow(SearchUiState(universalSearchAvailable = nativeSearchAccess?.enabled == true))
     val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
 
     /** Saved focus state for restoring scroll/focus position after returning from details. */
@@ -73,6 +78,7 @@ class SearchViewModel @Inject constructor(
     var savedFocusItemIndex: Int = -1
     var savedRowScrollPositions: Map<String, Pair<Int, Int>> = emptyMap()
     var hasSavedSearchFocus: Boolean = false
+    internal var savedNativeFocus: NativeSearchFocus? = null
 
     private val _watchedMovieIds = MutableStateFlow<Set<String>>(emptySet())
     val watchedMovieIds: StateFlow<Set<String>> = _watchedMovieIds.asStateFlow()
@@ -92,6 +98,16 @@ class SearchViewModel @Inject constructor(
     private var searchRunJob: Job? = null
     private var activeSearchQuery: String? = null
     private var searchGeneration = 0L
+    private var nativeSearchJob: Job? = null
+    private var nativeSearchGeneration = 0L
+    @Volatile private var sourceChoiceRevision = 0L
+    private var sourcePolicyOwner: NativeSearchProfile? = null
+    private data class DeferredSourceSearch(val owner: NativeSearchProfile, val query: String,
+        val history: Boolean, val suggestions: Boolean)
+    private var deferredSourceSearch: DeferredSourceSearch? = null
+    private var addonProfile: NativeSearchProfile? = null
+    private val metaPrefetchedIds: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    private var metaPrefetchJob: Job? = null
     private var discoverJob: Job? = null
     private var catalogRowsUpdateJob: Job? = null
     private var liveSearchJob: Job? = null
@@ -165,6 +181,69 @@ class SearchViewModel @Inject constructor(
 
     init {
         posterOptions.bind(viewModelScope)
+        nativeSearchAccess?.takeIf { it.enabled }?.let { access ->
+            viewModelScope.launch {
+                var previous = runCatching { access.snapshot() }.getOrNull()
+                var restored: NativeSearchProfile? = null
+                val changes = access.changes.combine(searchHistoryDataStore.sourcePolicyChanges) { _, _ -> Unit }
+                changes.collectLatest {
+                    val current = runCatching { access.snapshot() }.getOrNull()
+                    if (current != previous) {
+                        previous = current
+                        restored = null
+                        sourcePolicyOwner = null
+                        deferredSourceSearch = null
+                        sourceChoiceRevision++
+                        historyQuery = null
+                        explicitSubmitQuery = null
+                        liveSearchJob?.cancel()
+                        clearNativeSearch()
+                        stopAddonSearchOnly()
+                        posterOptions.dismiss()
+                        metaPrefetchJob?.cancel()
+                        metaPrefetchedIds.clear()
+                        hasSavedSearchFocus = false
+                        savedNativeFocus = null
+                        _uiState.update { it.copy(query = "", submittedQuery = "", suggestions = emptyList(),
+                            searchSource = SearchSource.TMDB, tmdbFirst = true,
+                            sourceAvailability = SearchSourceAvailability(), nativeSearch = NativeSearchState()) }
+                    }
+                    if (current != null) {
+                        val availability = try { searchHistoryDataStore.sourceAvailability(current.id) }
+                            catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { null }
+                        if (availability != null && access.snapshot() == current) {
+                            sourcePolicyOwner = current
+                            _uiState.update { it.copy(sourceAvailability = availability) }
+                            selectSource(availability.constrain(_uiState.value.searchSource))
+                            val deferred = deferredSourceSearch
+                            deferredSourceSearch = null
+                            if (deferred != null && deferred.owner == current && deferred.query.trim() == _uiState.value.query.trim()) {
+                                performSearch(deferred.query, deferred.history, deferred.suggestions)
+                            }
+                        } else if (access.snapshot() == current) {
+                            sourcePolicyOwner = null
+                            stopAddonSearchOnly()
+                            clearNativeSearch()
+                            _uiState.update { it.copy(error = context.getString(R.string.signature_search_source_error)) }
+                        }
+                    }
+                    if (current != null && current != restored && _uiState.value.query.isBlank()) {
+                        val revision = sourceChoiceRevision
+                        try {
+                            val saved = searchHistoryDataStore.sourcePreference(current.id)
+                            if (saved != null && revision == sourceChoiceRevision && access.snapshot() == current &&
+                                _uiState.value.query.isBlank() && _uiState.value.searchSource == SearchSource.TMDB) {
+                                // A new search session starts at TMDB; remember only the ordering of Both.
+                                _uiState.update { it.copy(tmdbFirst = saved.second) }
+                            }
+                            restored = current
+                        } catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { /* Keep the current selection when storage is unavailable. */ }
+                    }
+                }
+            }
+        }
         viewModelScope.launch {
             watchedSeriesStateHolder.loadFromDisk()
             watchProgressRepository.observeWatchedMovieIds()
@@ -253,9 +332,6 @@ class SearchViewModel @Inject constructor(
         viewModelScope.launch { loadDiscoverCatalogs() }
     }
 
-    private val metaPrefetchedIds: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
-    private var metaPrefetchJob: Job? = null
-
     /**
      * Prefetch meta from addons in background when an item receives focus.
      * Warms the MetaRepository cache so the detail screen loads instantly.
@@ -282,6 +358,187 @@ class SearchViewModel @Inject constructor(
      */
     fun getCachedBackdrop(id: String, type: String): String? {
         return metaRepository.getCachedMeta(type, id)?.backdropUrl
+    }
+
+    private fun clearNativeSearch() {
+        savedNativeFocus = null
+        nativeSearchGeneration++
+        nativeSearchJob?.cancel()
+        nativeSearchJob = null
+        _uiState.update { it.copy(nativeSearch = NativeSearchState(scope = it.nativeSearch.scope)) }
+    }
+
+    private fun stopAddonSearchOnly() {
+        cancelSearchRun()
+        catalogRowsUpdateJob?.cancel()
+        catalogRowsUpdateJob = null
+        slowCatalogGate?.cancel()
+        slowCatalogGate = null
+        serversHeldBackQuery = null
+        lastRequestKey = null
+        lastCompletedRequestKey = null
+        resetCatalogAccumulator()
+        _uiState.update { it.copy(isSearching = false, error = null, catalogRows = emptyList(),
+            updatingRowKeys = emptySet(), suggestions = emptyList()) }
+    }
+
+    private fun rememberSource() {
+        val access = nativeSearchAccess?.takeIf { it.enabled } ?: return
+        val owner = runCatching { access.snapshot() }.getOrNull() ?: return
+        val state = _uiState.value
+        val revision = ++sourceChoiceRevision
+        viewModelScope.launch {
+            try {
+                searchHistoryDataStore.saveSourcePreference(owner.id, owner.revision, state.searchSource.name, state.tmdbFirst) {
+                    revision == sourceChoiceRevision && access.snapshot() == owner
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* A storage failure must not cancel a valid search. */ }
+        }
+    }
+
+    private fun selectSource(source: SearchSource) {
+        val old = _uiState.value
+        if (!old.universalSearchAvailable || source == old.searchSource || !old.sourceAvailability.allows(source)) return
+        val addons = source != SearchSource.TMDB
+        _uiState.update { it.copy(searchSource = source) }
+        rememberSource()
+        if (!addons) stopAddonSearchOnly()
+        if (source == SearchSource.ADDONS) clearNativeSearch()
+        if (addons && !old.searchAddonsEnabled) performSearch(old.query)
+        else if (old.searchSource == SearchSource.ADDONS) ensureNativeSearch(old.query.trim())
+    }
+
+    private fun selectNativeScope(scope: NativeSearchScope) {
+        if (!_uiState.value.universalSearchAvailable || _uiState.value.nativeSearch.scope == scope) return
+        clearNativeSearch()
+        _uiState.update { it.copy(nativeSearch = NativeSearchState(scope = scope)) }
+        ensureNativeSearch(_uiState.value.query.trim())
+    }
+
+    private suspend fun nativePosterPattern(): String = try {
+        patternForScreen(
+            layoutPreferenceDataStore.customPosterUrlPattern.first(),
+            CustomPosterScreen.SEARCH,
+            layoutPreferenceDataStore.customPosterEnabledScreens.first()
+        )
+    } catch (e: CancellationException) { throw e }
+    catch (_: Exception) { "" }
+
+    private fun ensureNativeSearch(query: String, nextPage: Boolean = false, force: Boolean = false) {
+        val access = nativeSearchAccess ?: return
+        if (!access.enabled || !_uiState.value.sourceAvailability.tmdb || _uiState.value.searchSource == SearchSource.ADDONS || query.length < MIN_SEARCH_QUERY_LENGTH) return
+        val profile = runCatching { access.snapshot() }.getOrNull()
+        val old = _uiState.value.nativeSearch
+        if (profile != null && sourcePolicyOwner != profile) return
+        if (profile == null || !access.allowed(profile, old.scope)) {
+            clearNativeSearch()
+            _uiState.update { it.copy(nativeSearch = NativeSearchState(scope = old.scope, query = query, profile = profile, blocked = true)) }
+            return
+        }
+        val same = old.query == query && old.profile == profile
+        if (nextPage && (!same || old.loading || !old.hasMore || old.openedCollection != null)) return
+        if (!nextPage && !force && same && (old.loading || old.page > 0 || old.openedCollection != null)) return
+        val page = if (nextPage) old.page + 1 else 1
+        val previous = if (nextPage) old.items else emptyList()
+        nativeSearchJob?.cancel()
+        val generation = ++nativeSearchGeneration
+        _uiState.update { it.copy(nativeSearch = NativeSearchState(scope = old.scope, query = query,
+            profile = profile, items = previous, page = if (nextPage) old.page else 0,
+            hasMore = nextPage && old.hasMore, loading = true)) }
+        nativeSearchJob = viewModelScope.launch {
+            try {
+                val result = access.page(query, old.scope, page, profile)
+                if (!nativeCurrent(generation, query, profile)) return@launch
+                val pattern = if (result.items.any { it is NativeSearchHit.Title }) nativePosterPattern() else ""
+                val incoming = result.items.map { hit ->
+                    if (hit is NativeSearchHit.Title) hit.copy(item = hit.item.withCustomPosterUrl(pattern)) else hit
+                }
+                if (!nativeCurrent(generation, query, profile)) return@launch
+                _uiState.update { it.copy(nativeSearch = it.nativeSearch.copy(
+                    items = (previous + incoming).distinctBy { hit -> hit.key },
+                    page = page, hasMore = result.hasMore, loading = false, failed = false)) }
+                rememberConfirmedNativeOnly(query)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                if (nativeCurrent(generation, query, profile)) {
+                    _uiState.update { it.copy(nativeSearch = it.nativeSearch.copy(loading = false, failed = true)) }
+                }
+            }
+        }
+    }
+
+    private fun nativeCurrent(generation: Long, query: String, profile: NativeSearchProfile): Boolean =
+        generation == nativeSearchGeneration && _uiState.value.query.trim() == query &&
+            _uiState.value.sourceAvailability.tmdb && _uiState.value.searchSource != SearchSource.ADDONS &&
+            sourcePolicyOwner == profile &&
+            runCatching { nativeSearchAccess?.snapshot() }.getOrNull() == profile
+
+    fun nativeSearchForDisplay(): NativeSearchState {
+        val state = _uiState.value.nativeSearch
+        val profile = state.profile ?: return state.copy(items = emptyList(), collectionItems = emptyList(), openedCollection = null)
+        return if (nativeCurrent(nativeSearchGeneration, state.query, profile)) state else NativeSearchState(scope = state.scope)
+    }
+
+    // A previous row can stay on screen while its replacement loads.
+    fun canOpenAddonRow(key: String, id: String? = null, type: String? = null): Boolean {
+        val state = _uiState.value
+        if (!state.universalSearchAvailable) return true
+        val query = runQuery ?: return false
+        if (query != state.query.trim() || !isCurrentSearch(searchGeneration, query)) return false
+        val row = state.catalogRows.firstOrNull { it.stableKey() == key } ?: return false
+        val current = catalogsMap[key] ?: return false
+        return row.items.any { item ->
+            (id == null || (item.id == id && item.apiType == type)) && item in current.items
+        }
+    }
+
+    fun canOpenNativeHit(hit: NativeSearchHit): Boolean {
+        val state = _uiState.value.nativeSearch
+        val profile = state.profile ?: return false
+        if (!_uiState.value.universalSearchAvailable || !nativeCurrent(nativeSearchGeneration, state.query, profile)) return false
+        return if (state.openedCollection != null) hit in state.collectionItems else hit in state.items
+    }
+
+    internal fun saveNativeFocus(hit: NativeSearchHit) {
+        if (!canOpenNativeHit(hit)) return
+        val state = nativeSearchForDisplay()
+        val profile = state.profile ?: return
+        savedNativeFocus = NativeSearchFocus(state.query, profile, state.scope,
+            state.openedCollection?.id, hit.key)
+    }
+
+    private fun openNativeCollection(hit: NativeSearchHit.Collection) {
+        val access = nativeSearchAccess ?: return
+        val state = _uiState.value.nativeSearch
+        val profile = state.profile ?: return
+        if (!canOpenNativeHit(hit)) return
+        nativeSearchJob?.cancel()
+        val generation = ++nativeSearchGeneration
+        _uiState.update { it.copy(nativeSearch = state.copy(openedCollection = hit, collectionItems = emptyList(), loading = true, failed = false)) }
+        nativeSearchJob = viewModelScope.launch {
+            try {
+                val titles = access.collection(hit, profile)
+                if (!nativeCurrent(generation, state.query, profile)) return@launch
+                val pattern = if (titles.isNotEmpty()) nativePosterPattern() else ""
+                val decorated = titles.map { it.copy(item = it.item.withCustomPosterUrl(pattern)) }
+                if (!nativeCurrent(generation, state.query, profile)) return@launch
+                _uiState.update { it.copy(nativeSearch = it.nativeSearch.copy(collectionItems = decorated, loading = false)) }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                if (nativeCurrent(generation, state.query, profile)) {
+                    _uiState.update { it.copy(nativeSearch = it.nativeSearch.copy(loading = false, failed = true)) }
+                }
+            }
+        }
+    }
+
+    private fun closeNativeCollection() {
+        if (_uiState.value.nativeSearch.openedCollection == null) return
+        nativeSearchGeneration++
+        nativeSearchJob?.cancel()
+        _uiState.update { it.copy(nativeSearch = it.nativeSearch.copy(openedCollection = null,
+            collectionItems = emptyList(), loading = false, failed = false)) }
     }
 
     fun onEvent(event: SearchEvent) {
@@ -314,6 +571,25 @@ class SearchViewModel @Inject constructor(
             }
             is SearchEvent.SetDiscoverYear -> _uiState.update { it.copy(discoverYear = event.year) }
             SearchEvent.LoadNextDiscoverResults -> loadNextDiscoverResults()
+            is SearchEvent.SelectNativeScope -> selectNativeScope(event.scope)
+            is SearchEvent.SelectSource -> selectSource(event.source)
+            SearchEvent.ReverseSourceOrder -> {
+                if (_uiState.value.universalSearchAvailable && _uiState.value.searchSource == SearchSource.BOTH) {
+                    _uiState.update { it.copy(tmdbFirst = !it.tmdbFirst) }
+                    rememberSource()
+                }
+            }
+            is SearchEvent.SetSearchAddonsEnabled -> selectSource(if (event.enabled) SearchSource.BOTH else SearchSource.TMDB)
+            SearchEvent.LoadNextNativePage -> ensureNativeSearch(_uiState.value.query.trim(), nextPage = true)
+            SearchEvent.RetryNativeSearch -> {
+                val native = _uiState.value.nativeSearch
+                if (native.loading || !native.failed) return
+                val opened = native.openedCollection
+                if (opened != null) { closeNativeCollection(); openNativeCollection(opened) }
+                else ensureNativeSearch(_uiState.value.query.trim(), nextPage = native.page > 0 && native.hasMore, force = true)
+            }
+            is SearchEvent.OpenNativeCollection -> openNativeCollection(event.hit)
+            SearchEvent.CloseNativeCollection -> closeNativeCollection()
             SearchEvent.Retry -> {
                 // An explicit retry must refetch even though nothing about the request changed.
                 lastRequestKey = null
@@ -325,6 +601,7 @@ class SearchViewModel @Inject constructor(
     }
 
     private fun onQueryChanged(query: String) {
+        if (_uiState.value.universalSearchAvailable && query.trim() != _uiState.value.query.trim()) clearNativeSearch()
         _uiState.update {
             val trimmedInput = query.trim()
             // Narrow the strip to what still matches before anything is fetched, so a letter
@@ -441,6 +718,27 @@ class SearchViewModel @Inject constructor(
         performSearch(_uiState.value.query, rememberToHistory = true)
     }
 
+    private fun rememberForCurrentProfile(query: String, owner: NativeSearchProfile? = addonProfile ?: _uiState.value.nativeSearch.profile) {
+        val access = nativeSearchAccess?.takeIf { it.enabled }
+        viewModelScope.launch {
+            if (access == null || (owner != null && runCatching { access.snapshot() }.getOrNull() == owner)) {
+                searchHistoryDataStore.saveRecentSearch(query, MAX_RECENT_SEARCHES)
+            }
+        }
+    }
+
+    // Native-only searches have no Addons completion callback. Save a confirmed query
+    // only after a real result from its current profile, including an already loaded live page.
+    private fun rememberConfirmedNativeOnly(query: String) {
+        val state = _uiState.value
+        val native = nativeSearchForDisplay()
+        val owner = native.profile ?: return
+        if (state.searchSource != SearchSource.TMDB || historyQuery != query ||
+            native.query != query || native.items.isEmpty()) return
+        historyQuery = null
+        rememberForCurrentProfile(query, owner)
+    }
+
     /**
      * Moving from the text input into the results confirms the current query the same way
      * Done/submit does. Live search may already have results on screen without an explicit
@@ -457,14 +755,13 @@ class SearchViewModel @Inject constructor(
         } || catalogsMap.values.any { row ->
             row.items.any { item -> !item.id.startsWith("__placeholder_") }
         }
-        if (!hasRealResults) return
-        viewModelScope.launch {
-            searchHistoryDataStore.saveRecentSearch(query, MAX_RECENT_SEARCHES)
-        }
+        if (!hasRealResults && nativeSearchForDisplay().items.isEmpty()) return
+        rememberForCurrentProfile(query)
     }
 
     /** Moving into the results confirms a short word, so the media servers held back from it are asked now. */
     private fun askHeldBackServers() {
+        if (!_uiState.value.searchAddonsEnabled) return
         val query = runQuery ?: return
         val generation = searchGeneration
         if (serversHeldBackQuery != query || !isCurrentSearch(generation, query)) return
@@ -515,6 +812,7 @@ class SearchViewModel @Inject constructor(
 
     private fun cancelSearchRun() {
         searchGeneration++
+        addonProfile = null
         searchRunJob?.cancel()
         searchRunJob = null
         activeSearchJobs.forEach { it.cancel() }
@@ -574,6 +872,8 @@ class SearchViewModel @Inject constructor(
         }
 
         if (query.length < MIN_SEARCH_QUERY_LENGTH) {
+            deferredSourceSearch = null
+            clearNativeSearch()
             cancelSearchRun()
             catalogRowsUpdateJob?.cancel()
             resetCatalogAccumulator()
@@ -590,6 +890,23 @@ class SearchViewModel @Inject constructor(
             return
         }
 
+        if (_uiState.value.universalSearchAvailable) {
+            val owner = runCatching { nativeSearchAccess?.snapshot() }.getOrNull()
+            if (owner == null || sourcePolicyOwner != owner) {
+                deferredSourceSearch = owner?.let { DeferredSourceSearch(it, rawQuery, rememberToHistory, keepSuggestions) }
+                stopAddonSearchOnly()
+                clearNativeSearch()
+                return
+            }
+            ensureNativeSearch(query)
+            if (!_uiState.value.searchAddonsEnabled || !_uiState.value.sourceAvailability.addons) {
+                stopAddonSearchOnly()
+                rememberConfirmedNativeOnly(query)
+                return
+            }
+            if (runCatching { nativeSearchAccess?.snapshot() }.getOrNull() == null) { stopAddonSearchOnly(); return }
+        }
+
         // Submit can immediately follow the debounced live-search launch. Reuse an active run for
         // the same query, but cancel a different query's entire scope before starting this one.
         if (activeSearchQuery == query && searchRunJob?.isActive == true &&
@@ -598,6 +915,7 @@ class SearchViewModel @Inject constructor(
         cancelSearchRun()
         val generation = searchGeneration
         activeSearchQuery = query
+        addonProfile = if (_uiState.value.universalSearchAvailable) runCatching { nativeSearchAccess?.snapshot() }.getOrNull() else null
 
         val job = viewModelScope.launch {
             val addons = try {
@@ -605,13 +923,13 @@ class SearchViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (generation == searchGeneration && activeSearchQuery == query) {
+                if (isCurrentSearch(generation, query) && activeSearchQuery == query) {
                     _uiState.update { it.copy(isSearching = false, error = e.message ?: context.getString(com.nuvio.tv.R.string.search_error_load_addons_failed)) }
                 }
                 return@launch
             }
 
-            if (generation != searchGeneration || activeSearchQuery != query) return@launch
+            if (!isCurrentSearch(generation, query) || activeSearchQuery != query) return@launch
 
             // A submit can land while this live run is still looking up the addons.
             val explicit = !keepSuggestions || explicitSubmitQuery == query
@@ -637,9 +955,7 @@ class SearchViewModel @Inject constructor(
                 // counts as a search the user confirmed, so remember it instead of skipping out
                 // of the history save below.
                 if (rememberToHistory && catalogsMap.values.any { row -> row.items.isNotEmpty() }) {
-                    viewModelScope.launch {
-                        searchHistoryDataStore.saveRecentSearch(query, MAX_RECENT_SEARCHES)
-                    }
+                    rememberForCurrentProfile(query)
                 }
                 // Starting this run cleared the ready mark; the rows it refers to are still here.
                 updateCatalogRowsNow()
@@ -805,11 +1121,7 @@ class SearchViewModel @Inject constructor(
                 updatingLabels.cancel()
                 focusGrace.cancel()
                 settleCap.cancel()
-                if (
-                    generation == searchGeneration &&
-                    activeSearchQuery == query &&
-                    uiState.value.submittedQuery.trim() == query
-                ) {
+                if (activeSearchQuery == query && isCurrentSearch(generation, query)) {
                     if (lastRequestKey == requestKey) lastCompletedRequestKey = requestKey
                     searchSettled = true
                     _uiState.update { it.copy(isSearching = false) }
@@ -823,9 +1135,7 @@ class SearchViewModel @Inject constructor(
                         (rememberToHistory || historyQuery == query) &&
                         catalogsMap.values.any { row -> row.items.isNotEmpty() }
                     ) {
-                        viewModelScope.launch {
-                            searchHistoryDataStore.saveRecentSearch(query, MAX_RECENT_SEARCHES)
-                        }
+                        rememberForCurrentProfile(query)
                     }
                 }
             }
@@ -841,6 +1151,7 @@ class SearchViewModel @Inject constructor(
         catalogIndex: Int,
         timed: Boolean
     ) {
+        if (!isCurrentSearch(generation, query)) return
         val supportsSkip = catalog.supportsExtra("skip")
         val skipStep = catalog.skipStep()
         val key = catalogKey(
@@ -865,7 +1176,10 @@ class SearchViewModel @Inject constructor(
                 extraArgs = mapOf("search" to query),
                 supportsSkip = supportsSkip,
                 posterScreen = com.nuvio.tv.core.poster.CustomPosterScreen.SEARCH
-            ).collect { result ->
+            ).catch { failure ->
+                if (failure is CancellationException || failure !is Exception) throw failure
+                emit(NetworkResult.Error(context.getString(com.nuvio.tv.R.string.search_error_failed)))
+            }.collect { result ->
                 if (result !is NetworkResult.Loading && !answered) {
                     answered = true
                     if (timed) catalogSpeed.recordAnswer(speedKey, started.elapsedNow().inWholeMilliseconds)
@@ -875,14 +1189,15 @@ class SearchViewModel @Inject constructor(
                         if (!isCurrentSearch(generation, query)) return@collect
                         val ratingLimits = com.nuvio.tv.core.ratinglimit.ratingLimitGateOrNull(context)
                         val limit = ratingLimits?.let { gate -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { gate.activeLimit() } }
-                        val row = if (limit == null || ratingLimits == null) result.data else result.data.copy(
+                        val row = if (limit == null && addonProfile?.limit != null) result.data.copy(items = emptyList())
+                        else if (limit == null || ratingLimits == null) result.data else result.data.copy(
                             items = ratingLimits.keepFitting(limit, result.data.items) { it.id to it.apiType }
                         )
                         if (!isCurrentSearch(generation, query)) return@collect
                         catalogsMap[key] = row
                         answeredKeys += key
                         if (feedSuggestions) {
-                            offerSuggestions(catalogIndex, result.data.items.map { it.name }, query)
+                            offerSuggestions(catalogIndex, row.items.map { it.name }, query)
                         }
                         scheduleCatalogRowsUpdate()
                     }
@@ -907,7 +1222,11 @@ class SearchViewModel @Inject constructor(
     }
 
     private fun isCurrentSearch(generation: Long, query: String): Boolean =
-        generation == searchGeneration && uiState.value.submittedQuery.trim() == query
+        generation == searchGeneration && uiState.value.submittedQuery.trim() == query &&
+            _uiState.value.searchAddonsEnabled && (!_uiState.value.universalSearchAvailable ||
+                (_uiState.value.sourceAvailability.addons && addonProfile != null &&
+                    sourcePolicyOwner == addonProfile &&
+                    runCatching { nativeSearchAccess?.snapshot() }.getOrNull() == addonProfile))
 
     /**
      * Pages one row of the current search. The page belongs to the search run that created it:
@@ -916,6 +1235,7 @@ class SearchViewModel @Inject constructor(
      * cannot merge into a different query's rows.
      */
     private fun loadMoreCatalogItems(catalogId: String, addonId: String, type: String) {
+        if (!_uiState.value.searchAddonsEnabled) return
         val (key, currentRow) = catalogsMap.entries.firstOrNull { (_, row) ->
             row.addonId == addonId && row.apiType == type && row.catalogId == catalogId
         }?.let { it.key to it.value } ?: return
@@ -926,7 +1246,7 @@ class SearchViewModel @Inject constructor(
 
         val generation = searchGeneration
         val query = uiState.value.submittedQuery.trim()
-        if (query.isBlank()) {
+        if (query.isBlank() || !isCurrentSearch(generation, query)) {
             return
         }
 
@@ -953,12 +1273,21 @@ class SearchViewModel @Inject constructor(
                 extraArgs = mapOf("search" to query),
                 supportsSkip = currentRow.supportsSkip,
                 posterScreen = com.nuvio.tv.core.poster.CustomPosterScreen.SEARCH
-            ).collect { result ->
+            ).catch { failure ->
+                if (failure is CancellationException || failure !is Exception) throw failure
+                emit(NetworkResult.Error(context.getString(com.nuvio.tv.R.string.search_error_failed)))
+            }.collect { result ->
                 when (result) {
                     is NetworkResult.Success -> {
                         if (!isCurrentSearch(generation, query)) return@collect
+                        val limits = com.nuvio.tv.core.ratinglimit.ratingLimitGateOrNull(context)
+                        val limit = limits?.let { gate -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { gate.activeLimit() } }
+                        val incoming = if (limit == null && addonProfile?.limit != null) emptyList()
+                            else if (limit == null || limits == null) result.data.items else
+                            limits.keepFitting(limit, result.data.items) { it.id to it.apiType }
+                        if (!isCurrentSearch(generation, query)) return@collect
                         val latestRow = catalogsMap[key] ?: return@collect
-                        catalogsMap[key] = latestRow.mergeCatalogPage(result.data)
+                        catalogsMap[key] = latestRow.mergeCatalogPage(result.data, incoming)
                         scheduleCatalogRowsUpdate()
                     }
                     is NetworkResult.Error -> {

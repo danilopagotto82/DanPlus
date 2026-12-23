@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="danplus_installed_notes_title">Novidades desta versão</string>
+    <string name="danplus_installed_notes_subtitle">Notas da versão instalada, disponíveis offline</string>
+</resources>

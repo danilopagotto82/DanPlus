@@ -5,7 +5,8 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
-import androidx.datastore.preferences.core.edit
+import com.nuvio.tv.core.backup.editWithRestore as edit
+import com.nuvio.tv.core.backup.restoreAwareCorruptionFallback
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
@@ -34,9 +35,7 @@ class DeviceLocalPlayerPreferences @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
     private val store: DataStore<Preferences> = PreferenceDataStoreFactory.create(
-        corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler {
-            androidx.datastore.preferences.core.emptyPreferences()
-        }
+        corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler(::restoreAwareCorruptionFallback)
     ) {
         context.preferencesDataStoreFile("device_local_player_prefs")
     }
@@ -51,6 +50,19 @@ class DeviceLocalPlayerPreferences @Inject constructor(
     private val releaseDecoderOnBackgroundKey = booleanPreferencesKey("release_decoder_on_background")
     private val tunnelFrameReportDecodersKey = stringSetPreferencesKey("tunnel_frame_report_decoders")
     private val remoteButtonsKey = stringPreferencesKey("remote_buttons")
+    private val assessmentInstallationKey = stringPreferencesKey("assessment_installation_v1")
+    internal val assessmentInstallation: Flow<com.nuvio.tv.core.assessment.AssessmentAudioInstallation?> =
+        store.data.map { prefs -> prefs[assessmentInstallationKey]?.let {
+            com.nuvio.tv.core.assessment.AssessmentAudioInstallation.decode(it)
+        } }
+    internal suspend fun setAssessmentInstallation(value: com.nuvio.tv.core.assessment.AssessmentAudioInstallation) {
+        store.edit { it[assessmentInstallationKey] = value.encode() }
+    }
+    internal fun assessmentIncludeSources(profileId: Int): Flow<Boolean> =
+        store.data.map { it[booleanPreferencesKey("assessment_include_sources_$profileId")] ?: false }
+    internal suspend fun setAssessmentIncludeSources(profileId: Int, enabled: Boolean) {
+        store.edit { it[booleanPreferencesKey("assessment_include_sources_$profileId")] = enabled }
+    }
 
     val remoteButtons: Flow<RemoteButtonMap> = store.data.map { prefs ->
         RemoteButtonMap.decode(prefs[remoteButtonsKey])

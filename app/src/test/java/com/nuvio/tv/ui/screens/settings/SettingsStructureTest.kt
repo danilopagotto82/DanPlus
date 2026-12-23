@@ -30,6 +30,21 @@ class SettingsStructureTest {
     }
 
     @Test
+    fun signaturePresentationKeepsEligibilityAndGroupsPictureAndSound() {
+        InternalPlayerEngine.entries.forEach { engine ->
+            val settings = PlayerSettings(internalPlayerEngine = engine)
+            val canonical = visiblePlaybackSections(settings)
+            val visual = signaturePlaybackSections(settings)
+            assertEquals(canonical.toSet(), visual.toSet())
+            assertEquals(canonical.size, visual.size)
+            assertEquals(PlaybackSection.PLAYER, visual.first())
+            assertEquals(visual.indexOf(PlaybackSection.AUDIO) + 1, visual.indexOf(PlaybackSection.SUBTITLES))
+            assertEquals(visual.indexOf(PlaybackSection.SUBTITLES) + 1, visual.indexOf(PlaybackSection.VIDEO))
+            assertEquals(visual.indexOf(PlaybackSection.VIDEO) + 1, visual.indexOf(PlaybackSection.PLAYER_INTERFACE))
+        }
+    }
+
+    @Test
     fun `buffer and network is only shown for exoplayer based engines`() {
         assertTrue(PlaybackSection.BUFFER_NETWORK in visiblePlaybackSections(PlayerSettings(internalPlayerEngine = InternalPlayerEngine.EXOPLAYER)))
         assertTrue(PlaybackSection.BUFFER_NETWORK in visiblePlaybackSections(PlayerSettings(internalPlayerEngine = InternalPlayerEngine.AUTO)))

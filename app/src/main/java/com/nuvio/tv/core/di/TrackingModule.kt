@@ -6,6 +6,10 @@ import com.nuvio.tv.data.simkl.SimklAuthStorage
 import com.nuvio.tv.data.simkl.SimklApiSyncRemote
 import com.nuvio.tv.data.simkl.SimklSyncRemote
 import com.nuvio.tv.data.simkl.SimklSyncStorage
+import com.nuvio.tv.data.simkl.SimklLibraryService
+import com.nuvio.tv.data.simkl.SimklTrackingHistoryWriter
+import com.nuvio.tv.data.simkl.SimklTrackingProgressProvider
+import com.nuvio.tv.data.simkl.SimklTrackingProvider
 import com.nuvio.tv.core.tracking.TrackingLibraryProvider
 import com.nuvio.tv.core.tracking.TrackingProvider
 import com.nuvio.tv.data.repository.TraktTrackingLibraryProvider
@@ -30,6 +34,26 @@ import javax.inject.Singleton
 @Module
 @InstallIn(SingletonComponent::class)
 abstract class TrackingModule {
+    // DanPlus 4.0 disabled binding (reversible):
+    // @Binds
+    // @IntoSet
+    // abstract fun bindSimklLibrary(provider: SimklLibraryService): TrackingLibraryProvider
+
+    // DanPlus 4.0 disabled binding (reversible):
+    // @Binds
+    // @IntoSet
+    // abstract fun bindSimklProvider(provider: SimklTrackingProvider): TrackingProvider
+
+    // DanPlus 4.0 disabled binding (reversible):
+    // @Binds
+    // @IntoSet
+    // abstract fun bindSimklProgress(provider: SimklTrackingProgressProvider): TrackingProgressProvider
+
+    // DanPlus 4.0 disabled binding (reversible):
+    // @Binds
+    // @IntoSet
+    // abstract fun bindSimklHistory(writer: SimklTrackingHistoryWriter): TrackingHistoryWriter
+
     @Binds
     @IntoSet
     abstract fun bindMdbListLibrary(provider: com.nuvio.tv.data.mdblist.MdbListTrackingLibraryProvider): TrackingLibraryProvider

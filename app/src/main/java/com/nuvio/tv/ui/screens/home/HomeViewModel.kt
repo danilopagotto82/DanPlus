@@ -45,6 +45,7 @@ import com.nuvio.tv.domain.repository.StreamRepository
 import com.nuvio.tv.domain.repository.WatchProgressRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.android.lifecycle.HiltViewModel
+import com.nuvio.tv.core.player.PlayerSessionTracker
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
@@ -383,6 +384,7 @@ class HomeViewModel @Inject constructor(
     internal var homeCatalogOrderKeys: List<String> = emptyList()
     internal var disabledHomeCatalogKeys: Set<String> = emptySet()
     internal var followAddonsOrderEnabled: Boolean = false
+    internal var homeManualOrderEnabled: Boolean = false
     internal var customCatalogTitles: Map<String, String> = emptyMap()
     internal var currentHeroCatalogKeys: List<String> = emptyList()
     internal var catalogUpdateJob: Job? = null
@@ -597,7 +599,6 @@ class HomeViewModel @Inject constructor(
             observeTrailerPlaybackFailuresPipeline()
             observeContinueWatchingSortMode()
             loadHomeCatalogOrderPreference()
-            loadFollowAddonsOrder()
             loadDisabledHomeCatalogPreference()
             loadCustomCatalogTitles()
             observeLibraryState()
@@ -857,8 +858,6 @@ class HomeViewModel @Inject constructor(
 
     private fun loadHomeCatalogOrderPreference() = loadHomeCatalogOrderPreferencePipeline()
 
-    private fun loadFollowAddonsOrder() = loadFollowAddonsOrderPipeline()
-
     private fun loadDisabledHomeCatalogPreference() = loadDisabledHomeCatalogPreferencePipeline()
 
     private fun loadCustomCatalogTitles() = loadCustomCatalogTitlesPipeline()
@@ -1068,11 +1067,34 @@ class HomeViewModel @Inject constructor(
         isNextUp = isNextUp
     )
 
+    private val _watchDate = MutableStateFlow<WatchDateRequest?>(null)
+    internal val watchDate = _watchDate.asStateFlow()
+
     private fun markContinueWatchingWatched(item: ContinueWatchingItem) {
         if (!item.canMarkWatched()) return
+        _watchDate.value = WatchDateRequest(
+            item, profileManager.activeProfileId.value,
+            profileManager.profileSelectionRevision.value, profileManager.profileHistoryGenerationChanges.value
+        )
+    }
+
+    internal fun closeWatchDate() {
+        _watchDate.value = null
+    }
+
+    internal fun confirmWatchDate(request: WatchDateRequest, watchedAt: Long) {
+        if (!_watchDate.compareAndSet(request, null)) return
         viewModelScope.launch {
-            runCatching { watchProgressRepository.markAsCompleted(item.toCompletedProgress()) }
-                .onFailure { error -> Log.w(TAG, "Failed to mark continue watching item as watched", error) }
+            if (profileManager.activeProfileId.value != request.profileId ||
+                profileManager.profileSelectionRevision.value != request.revision ||
+                profileManager.profileHistoryGenerationChanges.value != request.generation) return@launch
+            try {
+                watchProgressRepository.markAsCompletedAt(request.item.toCompletedProgress(watchedAt), request.profileId, watchedAt)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "Failed to mark continue watching item as watched", error)
+            }
         }
     }
 
@@ -1137,7 +1159,7 @@ class HomeViewModel @Inject constructor(
     }
 
     fun refreshHomeCatalogsIfStale() {
-        if (addonsCache.isEmpty()) return
+        if (addonsCache.isEmpty() || PlayerSessionTracker.isOpenNow) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - lastHomeCatalogRefreshAtMs < HOME_CATALOG_REFRESH_TTL_MS) return
         lastHomeCatalogRefreshAtMs = now

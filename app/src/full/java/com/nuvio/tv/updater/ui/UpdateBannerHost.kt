@@ -31,10 +31,13 @@ fun UpdateBannerHost(
     state: UpdateUiState,
     onDismissBanner: () -> Unit,
     onDownload: () -> Unit,
+    onCancelDownload: () -> Unit = {},
+    onDiscardDownload: () -> Unit = {},
     onInstall: () -> Unit,
     onDismissUnknownSources: () -> Unit,
     onOpenUnknownSources: () -> Unit,
     onFeedbackShown: () -> Unit,
+    onInstallerReturned: () -> Unit = {},
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -51,10 +54,16 @@ fun UpdateBannerHost(
         onFeedbackShown()
     }
 
-    DisposableEffect(lifecycleOwner, state.showUnknownSourcesDialog) {
+    val currentOnInstallerReturned by androidx.compose.runtime.rememberUpdatedState(onInstallerReturned)
+    val awaitingPermission by androidx.compose.runtime.rememberUpdatedState(state.showUnknownSourcesDialog)
+    val currentOnInstall by androidx.compose.runtime.rememberUpdatedState(onInstall)
+    DisposableEffect(lifecycleOwner) {
+        var paused = false
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && state.showUnknownSourcesDialog) {
-                onInstall()
+            if (event == Lifecycle.Event.ON_PAUSE) paused = true
+            if (event == Lifecycle.Event.ON_RESUME && paused) {
+                paused = false
+                if (awaitingPermission) currentOnInstall() else currentOnInstallerReturned()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -84,6 +93,8 @@ fun UpdateBannerHost(
                     isInstalledUpdate = state.update == null,
                     autoDismissPaused = showReleaseNotes,
                     onDownload = onDownload,
+                    onCancelDownload = onCancelDownload,
+                    onDiscardDownload = onDiscardDownload,
                     onInstall = onInstall,
                     onShowReleaseNotes = { showReleaseNotes = true },
                     onDismiss = onDismissBanner

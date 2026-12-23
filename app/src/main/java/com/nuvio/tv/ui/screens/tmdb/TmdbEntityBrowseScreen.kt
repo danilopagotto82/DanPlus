@@ -1,5 +1,6 @@
 package com.nuvio.tv.ui.screens.tmdb
 
+import androidx.compose.foundation.layout.fillMaxHeight
 import com.nuvio.tv.ui.theme.NuvioTheme
 
 import androidx.activity.compose.BackHandler
@@ -220,15 +221,10 @@ private fun TmdbEntityBrowseContent(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         // Background image layer
-        if (backgroundRequest != null) {
-            AsyncImage(
-                model = backgroundRequest,
-                contentDescription = null,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
-                alpha = 0.14f
-            )
-        }
+        val tones = com.nuvio.tv.ui.v2.appearance.cinematicTones()
+        Box(Modifier.matchParentSize().background(tones.base))
+        com.nuvio.tv.ui.components.CollectionFeatureArtwork(backgroundRequest, tones.base,
+            Modifier.align(Alignment.CenterEnd).fillMaxWidth(.86f).fillMaxHeight(), alpha = .19f)
 
         if (data.rails.isEmpty()) {
             EmptyScreenState(
@@ -340,8 +336,8 @@ private fun rememberBackgroundRequest(
         }?.items?.firstOrNull()?.background ?: data.rails.firstOrNull()?.items?.firstOrNull()?.background
         backgroundItem?.let {
             ImageRequest.Builder(context)
-                .data(it)
-                .crossfade(true)
+                .data(com.nuvio.tv.core.image.sizedHomeArtworkUrl(it, 780))
+                .size(780, 440)
                 .build()
         }
     }
@@ -403,14 +399,14 @@ private fun TmdbEntityHero(
             }
             data.header.description?.takeIf { it.isNotBlank() }?.let { description ->
                 Spacer(modifier = Modifier.height(NuvioTheme.spacing.lg))
-                Text(
+                com.nuvio.tv.ui.components.AutoScrollingText(
                     text = description,
                     style = MaterialTheme.typography.bodyLarge.copy(
                         lineHeight = 24.sp
                     ),
                     color = NuvioTheme.colors.TextSecondary,
                     maxLines = 4,
-                    overflow = TextOverflow.Ellipsis,
+                    autoScrollEnabled = true,
                     modifier = Modifier.fillMaxWidth(0.88f)
                 )
             }

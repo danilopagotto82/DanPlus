@@ -118,6 +118,7 @@ fun ThemeSettingsContent(
     val isV2 = com.nuvio.tv.ui.v2.appearance.LocalV2Appearance.current != null
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val appIconState by viewModel.appIconState.collectAsStateWithLifecycle()
+    var previewTheme by remember { mutableStateOf<AppTheme?>(null) }
     var showFontDialog by remember { mutableStateOf(false) }
     var showLanguageDialog by remember { mutableStateOf(false) }
     var showAppIconDialog by remember { mutableStateOf(false) }
@@ -238,7 +239,7 @@ fun ThemeSettingsContent(
                                         restoreCustomThemeFocus = true
                                         showCustomThemeDialog = true
                                     } else {
-                                        viewModel.onEvent(ThemeSettingsEvent.SelectTheme(theme))
+                                        if (theme != uiState.selectedTheme) previewTheme = theme
                                     }
                                 },
                                 modifier = if (
@@ -455,6 +456,51 @@ fun ThemeSettingsContent(
         SettingsVerticalScrollIndicators(state = themeScrollState)
     }
 
+    previewTheme?.let { candidate ->
+        if (candidate in uiState.availableThemes) {
+            val palette = remember(candidate, uiState.customThemeColors) {
+                ThemeColors.getColorPalette(candidate, uiState.customThemeColors)
+            }
+            val cancel = { previewTheme = null; refocusThemes = true }
+            NuvioDialog(
+                onDismiss = cancel,
+                title = candidate.localizedName(),
+                subtitle = stringResource(R.string.signature_preview_hint)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().background(palette.background, RoundedCornerShape(12.dp))
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(Modifier.size(40.dp).background(palette.secondary, CircleShape))
+                        Box(Modifier.weight(1f).height(40.dp).background(palette.backgroundElevated,
+                            RoundedCornerShape(8.dp)))
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        repeat(3) { index ->
+                            Box(Modifier.weight(1f).height(88.dp)
+                                .background(palette.backgroundCard, RoundedCornerShape(8.dp))
+                                .then(if (index == 0) Modifier.border(2.dp, palette.focusRing,
+                                    RoundedCornerShape(8.dp)) else Modifier))
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(onClick = cancel) { Text(stringResource(R.string.action_cancel)) }
+                    Button(onClick = {
+                        if (candidate in uiState.availableThemes) {
+                            viewModel.onEvent(ThemeSettingsEvent.SelectTheme(candidate))
+                        }
+                        cancel()
+                    }) { Text(stringResource(R.string.action_apply)) }
+                }
+            }
+        } else {
+            LaunchedEffect(candidate) { previewTheme = null }
+        }
+    }
+
     if (showSupportDialog) {
         SupportNuvioDialog(
             onDismiss = { showSupportDialog = false },
@@ -514,8 +560,10 @@ fun ThemeSettingsContent(
             onOptionSelected = { tag ->
                 val previousTag = selectedTag
                 val newTag = tag ?: ""
-                context.getSharedPreferences("app_locale", android.content.Context.MODE_PRIVATE)
-                    .edit().putString("locale_tag", newTag).apply()
+                com.nuvio.tv.core.backup.OnlineRestoreWindow.writeSynchronously {
+                    context.getSharedPreferences("app_locale", android.content.Context.MODE_PRIVATE)
+                        .edit().putString("locale_tag", newTag).apply()
+                }
                 LocaleCache.localeTag = newTag
                 selectedTag = tag
                 showLanguageDialog = false

@@ -34,7 +34,7 @@ data class HomeUiState(
     val modernLandscapePostersEnabled: Boolean = false,
     val alwaysShowLandscapeClearlogo: Boolean = false,
     val addonLandscapeBackdropLogo: Boolean = false,
-    val heroDescriptionAutoScrollEnabled: Boolean = false,
+    val heroDescriptionAutoScrollEnabled: Boolean = true,
     val modernHeroFullScreenBackdropEnabled: Boolean = false,
     val homeImdbRatingsVisibility: HomeImdbRatingsVisibility = HomeImdbRatingsVisibility.SHOW_ALL,
     val detailImdbRatingsVisibility: DetailImdbRatingsVisibility = DetailImdbRatingsVisibility.SHOW_ALL,

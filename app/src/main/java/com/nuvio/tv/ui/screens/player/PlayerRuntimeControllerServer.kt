@@ -22,6 +22,8 @@ import com.nuvio.tv.domain.model.enabledAddons
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -74,6 +76,7 @@ internal fun PlayerRuntimeController.clearServerSkipIntervals() {
 internal fun PlayerRuntimeController.stopServerPlayback() {
     serverPlayback.stop(reportedServerUrl ?: currentStreamUrl)
     reportedServerUrl = null
+    clearServerChapters()
 }
 
 internal val PlayerRuntimeController.isServerStream: Boolean
@@ -161,28 +164,18 @@ internal suspend fun PlayerRuntimeController.prepareServerStream(
         }
         return null
     }
+    try {
+        currentCoroutineContext().ensureActive()
+    } catch (error: CancellationException) {
+        serverPlayback.discardPrepared(session)
+        throw error
+    }
     val hints = stream.behaviorHints ?: StreamBehaviorHints(null, null, null, null)
     return stream.copy(
         url = session.url,
         subtitles = session.subtitles + stream.subtitles,
         behaviorHints = hints.copy(proxyHeaders = session.headers.takeIf { it.isNotEmpty() }?.let { ProxyHeaders(request = it, response = null) })
     )
-}
-
-/** A server source the failover moved to could not be opened: skip it, or show the playback error. */
-internal fun PlayerRuntimeController.skipUnavailableServerSource(stream: Stream) {
-    stream.deadSourceKey()?.let { deadSourceStreamUrls.add(it) }
-    deadSourceFailoverCount = (deadSourceFailoverCount - 1).coerceAtLeast(0)
-    val message = context.getString(R.string.player_error_play_stream_failed)
-    if (advanceToNextLiveSource(message)) return
-    _uiState.update {
-        it.copy(
-            error = message,
-            isBuffering = false,
-            showLoadingOverlay = false,
-            showPauseOverlay = false
-        )
-    }
 }
 
 internal val PlayerRuntimeController.isServerDirectPlay: Boolean

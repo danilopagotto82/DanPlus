@@ -2,6 +2,7 @@ package com.nuvio.tv.ui.screens.detail
 
 import com.nuvio.tv.ui.theme.NuvioTheme
 import com.nuvio.tv.domain.model.CardDepthSurface
+import com.nuvio.tv.ui.components.AutoScrollingText
 import com.nuvio.tv.ui.components.LocalCardDepthStyle
 import com.nuvio.tv.ui.components.nuvioCardDepth
 import com.nuvio.tv.ui.util.contentTextDirection
@@ -50,7 +51,6 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -73,6 +73,24 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.nuvio.tv.domain.model.MetaCastMember
+
+// A card keeps one reader active at a time. A false callback before a name
+// has started is not evidence that the first pass finished.
+internal enum class CastReadingPhase {
+    WAITING, READING_NAME, NAME_READ;
+
+    fun onHoldChanged(focused: Boolean, holding: Boolean): CastReadingPhase = when {
+        !focused || this == NAME_READ -> this
+        holding -> READING_NAME
+        this == READING_NAME -> NAME_READ
+        else -> this
+    }
+
+    fun readName(focused: Boolean): Boolean = focused && this != NAME_READ
+
+    fun readCharacter(focused: Boolean, nameOverflow: Boolean?): Boolean =
+        focused && (this == NAME_READ || (this == WAITING && nameOverflow == false))
+}
 
 internal val CastCardSize = 100.dp
 
@@ -562,12 +580,22 @@ private fun CastMemberItem(
                 .fillMaxWidth()
                 .height(labelAreaHeight)
         ) {
-            Text(
+            // Reuse the existing reader and its reduced-motion policy. Give the name
+            // the first pass, then the character, without adding a second focus target.
+            var nameOverflow by remember(member.name) { mutableStateOf<Boolean?>(null) }
+            var readingPhase by remember(member.name, member.character, isFocused) {
+                mutableStateOf(CastReadingPhase.WAITING)
+            }
+            AutoScrollingText(
                 text = member.name,
                 style = nameStyle,
                 color = NuvioTheme.colors.TextSecondary,
                 maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                autoScrollEnabled = readingPhase.readName(isFocused),
+                onOverflowChanged = { nameOverflow = it },
+                onScrollHoldChanged = { holding ->
+                    readingPhase = readingPhase.onHoldChanged(isFocused, holding)
+                }
             )
 
             val character = member.character
@@ -579,14 +607,14 @@ private fun CastMemberItem(
                     else -> character
                 }
                 Spacer(modifier = Modifier.height(NuvioTheme.spacing.xs))
-                Text(
+                AutoScrollingText(
                     text = displayCharacter,
                     style = characterStyle.copy(
                         textDirection = displayCharacter.contentTextDirection()
                     ),
                     color = NuvioTheme.colors.TextTertiary,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    autoScrollEnabled = readingPhase.readCharacter(isFocused, nameOverflow)
                 )
             }
         }

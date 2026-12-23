@@ -27,10 +27,11 @@ class TorboxDirectDebridResolver @Inject constructor(
     suspend fun resolve(
         stream: Stream,
         season: Int?,
-        episode: Int?
+        episode: Int?,
+        credentialOverride: String? = null
     ): DirectDebridResolveResult {
         val resolve = stream.clientResolve ?: return DirectDebridResolveResult.Error
-        val apiKey = dataStore.settings.first().torboxApiKey.trim()
+        val apiKey = (credentialOverride ?: dataStore.settings.first().torboxApiKey).trim()
         if (apiKey.isBlank()) return DirectDebridResolveResult.MissingApiKey
         val magnet = resolve.magnetUri?.takeIf { it.isNotBlank() }
             ?: buildMagnetUri(resolve)

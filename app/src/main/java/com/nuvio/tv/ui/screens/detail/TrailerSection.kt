@@ -2,6 +2,12 @@ package com.nuvio.tv.ui.screens.detail
 
 import com.nuvio.tv.ui.theme.NuvioTheme
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,6 +18,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -21,6 +29,8 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import com.nuvio.tv.ui.components.FocusMarqueeText
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -29,6 +39,12 @@ import androidx.compose.foundation.relocation.bringIntoViewResponder
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalContext
+import com.nuvio.tv.data.trailer.OfficialTrailerQuota
+import com.nuvio.tv.data.trailer.OfficialYoutubeUsage
+import com.nuvio.tv.data.trailer.OfficialYoutubeOutcome
+import com.nuvio.tv.ui.screens.settings.youtubeOutcomeRes
+import kotlinx.coroutines.delay
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -44,6 +60,45 @@ import com.nuvio.tv.ui.components.GridContentCard
 import com.nuvio.tv.ui.components.PosterCardStyle
 import com.nuvio.tv.ui.components.rememberScaledPosterCardStyle
 
+@Composable
+internal fun DetailCatalogStatus(
+    label: String,
+    sectionFocusRequester: FocusRequester,
+    up: FocusRequester,
+    down: FocusRequester?
+) {
+    val generic = stringResource(R.string.official_youtube_search_failed)
+    val detail = if (label == generic) officialYoutubeFailureLabel() else label
+    Text(detail, color = NuvioTheme.colors.TextSecondary,
+        modifier = Modifier.padding(start = detailStartInset, top = 12.dp, bottom = 12.dp)
+            .focusRequester(sectionFocusRequester)
+            .focusProperties { this.up = up; this.down = down ?: FocusRequester.Default }
+            .focusable())
+}
+@Composable
+internal fun officialYoutubeFailureLabel(): String {
+    val context = LocalContext.current.applicationContext
+    var usage by remember(context) { mutableStateOf<OfficialYoutubeUsage?>(null) }
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(context) {
+        while (true) {
+            usage = OfficialTrailerQuota.snapshot(context)
+            now = System.currentTimeMillis()
+            delay(3000)
+        }
+    }
+    val buckets = listOfNotNull(usage?.searches,usage?.details)
+    val block = buckets.filter { it.blockedUntilMs > now }.maxByOrNull { it.blockedUntilMs }
+    val failure = block?.last ?: buckets.mapNotNull { it.last }
+        .filter { it.outcome != OfficialYoutubeOutcome.CONNECTED }.maxByOrNull { it.atMs }
+    val effective = if (block != null && (failure == null || failure.outcome == OfficialYoutubeOutcome.CONNECTED))
+        OfficialYoutubeOutcome.LOCAL_LIMIT else failure?.outcome
+    val label = stringResource(effective?.let { youtubeOutcomeRes(it) } ?: R.string.official_youtube_search_failed)
+    return if (block != null) {
+        val minutes = ((block.blockedUntilMs-now+59_999L)/60_000L).coerceAtLeast(1L)
+        label+" "+stringResource(R.string.official_youtube_usage_wait,(minutes/60).toInt(),(minutes%60).toInt())
+    } else label
+}
 private data class TrailerListItem(
     val trailer: MetaTrailer,
     val preview: MetaPreview
@@ -65,21 +120,30 @@ fun TrailerSection(
     onRestoreFocusHandled: () -> Unit = {},
     onTrailerFocused: (MetaTrailer) -> Unit = {},
     onTrailerClick: (MetaTrailer) -> Unit,
-    windowResetKey: String? = null
+    windowResetKey: String? = null,
+    metadataOnlyIds: Set<String> = emptySet(),
+    groupLabels: Map<String, String> = emptyMap(),
+    onPreviewChanged: (String?) -> Unit = {}
 ) {
     if (trailers.isEmpty()) return
 
+    val latestPreview by rememberUpdatedState(onPreviewChanged)
+    DisposableEffect(windowResetKey) { onDispose { latestPreview(null) } }
     val trailerFallbackTitle = stringResource(R.string.detail_tab_trailer)
-    val trailerItems = remember(trailers, trailerFallbackTitle) {
+    val metadataOnlyLabel = stringResource(R.string.detail_extra_reference_pending)
+    val trailerItems = remember(trailers, trailerFallbackTitle, metadataOnlyIds, metadataOnlyLabel) {
         trailers.mapNotNull { trailer ->
             val ytId = trailer.ytId?.trim().orEmpty()
             if (ytId.isBlank()) return@mapNotNull null
             val title = trailer.name?.takeIf { it.isNotBlank() }
+                ?: ytId.takeIf { trailer.source == "Cinetab" }
                 ?: trailer.type?.takeIf { it.isNotBlank() }
                 ?: trailerFallbackTitle
             val subtitle = buildList {
+                if (trailer.source == "Cinetab") add("Cinetab")
                 trailer.type?.takeIf { it.isNotBlank() }?.let(::add)
-                trailer.lang?.takeIf { it.isNotBlank() }?.uppercase()?.let(::add)
+                if (ytId in metadataOnlyIds) add(metadataOnlyLabel)
+                else trailer.lang?.takeIf { it.isNotBlank() }?.uppercase()?.let(::add)
             }.joinToString(" • ")
 
             TrailerListItem(
@@ -88,7 +152,7 @@ fun TrailerSection(
                     id = ytId,
                     type = ContentType.MOVIE,
                     name = title,
-                    poster = "https://img.youtube.com/vi/$ytId/hqdefault.jpg",
+                    poster = if (ytId in metadataOnlyIds) null else com.nuvio.tv.data.trailer.officialTrailerThumbnail(ytId),
                     posterShape = PosterShape.LANDSCAPE,
                     background = null,
                     logo = null,
@@ -173,6 +237,7 @@ fun TrailerSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (sectionFocusRequester != null) Modifier.focusRequester(sectionFocusRequester) else Modifier)
+                .onFocusChanged { if (!it.hasFocus) latestPreview(null) }
                 .focusRestorer {
                     when {
                         restorePending -> restoreFocusRequester
@@ -197,8 +262,17 @@ fun TrailerSection(
                     }
                 }
 
+                var cardFocused by remember(item) { mutableStateOf(false) }
+                val group = groupLabels[item.preview.id]
+                val previousGroup = trailerItems.getOrNull(index - 1)?.let { groupLabels[it.preview.id] }
+                val startsGroup = group != null && group != previousGroup
+                Row {
+                    if (startsGroup && index > 0) {
+                        Box(Modifier.padding(end = 8.dp).width(1.dp)
+                            .height(landscapeStyle.height + 24.dp).background(NuvioTheme.colors.TextTertiary.copy(alpha = 0.35f)))
+                    }
                 Column(
-                    modifier = restoreItemModifier.then(
+                    modifier = restoreItemModifier.onFocusChanged { cardFocused = it.hasFocus }.then(
                         if (isRestoreTarget && suppressRestoreScroll) {
                             Modifier.onPlaced {
                                 if (placedFocused) return@onPlaced
@@ -210,6 +284,12 @@ fun TrailerSection(
                         }
                     )
                 ) {
+                    if (groupLabels.isNotEmpty()) {
+                        Text(if (startsGroup) group.orEmpty() else "",
+                            color = NuvioTheme.colors.TextSecondary,
+                            style = MaterialTheme.typography.labelMedium, maxLines = 1,
+                            modifier = Modifier.width(landscapeStyle.width).height(24.dp))
+                    }
                     GridContentCard(
                         item = item.preview,
                         onClick = { onTrailerClick(item.trailer) },
@@ -223,6 +303,7 @@ fun TrailerSection(
                         onFocused = {
                             onLastFocusedTrailerIdChange(item.preview.id)
                             onTrailerFocused(item.trailer)
+                            latestPreview(item.preview.poster)
                             if (isRestoreTarget && restoreFocusToken > 0) {
                                 restorePending = false
                                 onRestoreFocusHandled()
@@ -232,17 +313,17 @@ fun TrailerSection(
 
                     val subtitle = item.preview.releaseInfo
                     if (!subtitle.isNullOrBlank()) {
-                        Text(
+                        FocusMarqueeText(
                             text = subtitle,
+                            focused = cardFocused,
                             style = MaterialTheme.typography.bodySmall,
                             color = NuvioTheme.colors.TextTertiary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .width(landscapeStyle.width)
                                 .padding(start = NuvioTheme.spacing.xxs, end = NuvioTheme.spacing.xxs, top = NuvioTheme.spacing.xxs)
                         )
                     }
+                }
                 }
             }
         }

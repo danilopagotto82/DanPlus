@@ -90,9 +90,10 @@ fun scoutSignals(
     ratings: Collection<ScoutRatingEntry>,
     now: Long
 ): List<ScoutSeed> {
-    val byId = ratings.associateBy { it.title.id }
-    val startedById = started.filter { it.contentId.isNotBlank() }.groupBy { it.contentId }
-    val latest = watched.filter { it.contentId.isNotBlank() }.groupBy { it.contentId }.map { (_, items) ->
+    val validRatings = ratings.filter { it.title.id.isNotBlank() && it.title.type.isScoutTitleType() }
+    val byId = validRatings.associateBy { it.title.id }
+    val startedById = started.filter { it.contentId.isNotBlank() && it.contentType.isScoutTitleType() }.groupBy { it.contentId }
+    val latest = watched.filter { it.contentId.isNotBlank() && it.contentType.isScoutTitleType() }.groupBy { it.contentId }.map { (_, items) ->
         val newest = items.maxBy { it.watchedAt }
         val episodes = items.filter { it.episode != null }.distinctBy { it.season to it.episode }.size
         Triple(newest, episodes, newest.watchedAt)
@@ -110,7 +111,7 @@ fun scoutSignals(
         ScoutSeed(item.contentId, tv, item.title, weight * DECAY.pow(index), index)
     }
     val known = fromHistory.map { it.contentId }.toSet()
-    val ratedOnly = ratings.limitImported(SCOUT_IMPORTED_SEEDS).filter { it.title.id !in known }.sortedByDescending { it.ratedAt }
+    val ratedOnly = validRatings.limitImported(SCOUT_IMPORTED_SEEDS).filter { it.title.id !in known }.sortedByDescending { it.ratedAt }
         .map { ScoutSeed(it.title.id, it.title.type.isTv(), it.title.name, it.rating.weight() * it.importWeight(), null) }
     val rated = known + ratedOnly.map { it.contentId }
     val stoppedFilms = startedById.filterKeys { it !in rated }.mapNotNull { (id, rows) ->
@@ -131,7 +132,7 @@ fun scoutSignals(
 /** Titles being watched that have no other signal yet, newest first, each lighter than a finished one. */
 fun scoutWatchingSeeds(started: List<WatchProgress>, signals: List<ScoutSeed>): List<ScoutSeed> {
     val known = signals.map { it.contentId }.toSet()
-    return started.filter { it.contentId.isNotBlank() && it.contentId !in known }
+    return started.filter { it.contentId.isNotBlank() && it.contentType.isScoutTitleType() && it.contentId !in known }
         .groupBy { it.contentId }
         .map { (_, rows) -> rows.maxBy { it.lastWatched } }
         .sortedByDescending { it.lastWatched }
@@ -153,6 +154,7 @@ private fun ScoutRating.weight() = when (this) {
 }
 
 private fun String.isTv() = trim().lowercase() in setOf("series", "tv", "show", "tvshow", "anime")
+private fun String.isScoutTitleType() = trim().equals("movie", ignoreCase = true) || isTv()
 
 /** What the profile's titles have in common, weighted by how much each one counts. */
 class ScoutTasteVector(
@@ -439,7 +441,7 @@ fun scoutAddStretch(picks: List<ScoutPick>, facts: Map<String, ScoutTasteTitle>,
 
 /** The plainest true reason: a loved or often watched person, then a keyword the profile keeps coming back to. */
 fun scoutWithReason(pick: ScoutPick, fact: ScoutTasteTitle?, taste: ScoutTasteVector, frequency: Map<String, Int>): ScoutPick {
-    if (fact == null) return pick
+    if (fact == null) return pick.copy(whyPerson = null, whyLoved = false, whyKeyword = null)
     val person = fact.allCrew().distinctBy { it.id }.filter { (taste.people[it.id] ?: 0.0) > 0 }
         .maxByOrNull { taste.people.getValue(it.id) }
     val keyword = fact.usefulKeywords().map { it.name }.filter { (taste.keywords[it] ?: 0.0) > 0 && (frequency[it] ?: 0) >= 2 }
@@ -540,3 +542,18 @@ fun scoutResting(shown: Map<String, ScoutShown>, opened: Set<String>, now: Long)
     shown.filter { (key, entry) ->
         key !in opened && entry.days >= SHOWN_DAYS && entry.last - entry.first >= SHOWN_SPAN_MS && now - entry.last < RESTS_MS
     }.keys
+
+/** Bounded head diversity without adding candidates or altering the untouched tail. */
+internal fun scoutDiversifyHead(picks: List<ScoutPick>): List<ScoutPick> {
+    val unique = picks.distinctBy { it.key }
+    val candidates = unique.take(40).toMutableList()
+    val chosen = mutableListOf<ScoutPick>()
+    fun genre(pick: ScoutPick) = pick.genres.firstOrNull()?.let(::scoutCanonicalGenre)
+    while (chosen.size < 12 && candidates.isNotEmpty()) {
+        val previous = chosen.lastOrNull()?.let(::genre)
+        val run = previous != null && chosen.size >= 2 && genre(chosen[chosen.lastIndex - 1]) == previous
+        val alternative = if (run) candidates.take(10).indexOfFirst { genre(it) != null && genre(it) != previous } else -1
+        chosen += candidates.removeAt(if (alternative >= 0) alternative else 0)
+    }
+    return chosen + candidates + unique.drop(40)
+}

@@ -2,6 +2,7 @@
 
 package com.nuvio.tv.ui.screens.settings
 
+import com.nuvio.tv.data.simkl.SIMKL_RELEASE_ENABLED
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +34,8 @@ import com.nuvio.tv.core.tracking.TrackingProviderId
 import com.nuvio.tv.data.local.MoreLikeThisSourcePreference
 import com.nuvio.tv.data.local.TraktSettingsDataStore
 import com.nuvio.tv.data.local.WatchProgressSource
+import com.nuvio.tv.data.simkl.SimklAuthScope
+import com.nuvio.tv.data.simkl.SimklConnectionMode
 import com.nuvio.tv.domain.model.LibrarySourceMode
 import com.nuvio.tv.ui.components.NuvioDialog
 import com.nuvio.tv.ui.theme.NuvioTheme
@@ -44,6 +47,7 @@ fun TrackingSettingsScreen(
     mdbListViewModel: MdbListTrackerViewModel = hiltViewModel(),
     weTrakrViewModel: WeTrakrTrackerViewModel = hiltViewModel(),
     trackingViewModel: TrackingSettingsViewModel = hiltViewModel(),
+    simklViewModel: SimklSettingsViewModel = hiltViewModel(),
     onBackPress: () -> Unit
 ) {
     TrackingSettingsContent(
@@ -51,6 +55,7 @@ fun TrackingSettingsScreen(
         trackingViewModel = trackingViewModel,
         mdbListViewModel = mdbListViewModel,
         weTrakrViewModel = weTrakrViewModel,
+        simklViewModel = simklViewModel,
         standalone = true,
         onBackPress = onBackPress
     )
@@ -64,6 +69,7 @@ internal fun TrackingSettingsContent(
     mdbListViewModel: MdbListTrackerViewModel = hiltViewModel(),
     floppyViewModel: FloppyTrackerViewModel = hiltViewModel(),
     weTrakrViewModel: WeTrakrTrackerViewModel = hiltViewModel(),
+    simklViewModel: SimklSettingsViewModel = hiltViewModel(),
     initialFocusRequester: FocusRequester? = null,
     standalone: Boolean = false,
     onBackPress: (() -> Unit)? = null
@@ -75,6 +81,7 @@ internal fun TrackingSettingsContent(
     val weTrakrState by weTrakrViewModel.uiState.collectAsStateWithLifecycle()
     val weTrakrUpload by weTrakrViewModel.uploadState.collectAsStateWithLifecycle()
     val trackingState by trackingViewModel.uiState.collectAsStateWithLifecycle()
+    val simklState by simklViewModel.uiState.collectAsStateWithLifecycle()
     val defaultTraktFocusRequester = remember { FocusRequester() }
     val traktFocusRequester = initialFocusRequester ?: defaultTraktFocusRequester
     val mdbListFocusRequester = remember { FocusRequester() }
@@ -88,6 +95,7 @@ internal fun TrackingSettingsContent(
     var activeProvider by remember { mutableStateOf<TrackingProviderId?>(null) }
     var dismissOnConnected by remember { mutableStateOf<TrackingProviderId?>(null) }
     var disconnectProvider by remember { mutableStateOf<TrackingProviderId?>(null) }
+    var simklOverlayOpen by remember { mutableStateOf(false) }
     var restoreFocusTarget by remember { mutableStateOf<TrackingFocusTarget?>(null) }
     var showLibrarySourceDialog by remember { mutableStateOf(false) }
     var showTransferFlow by remember { mutableStateOf(false) }
@@ -97,7 +105,7 @@ internal fun TrackingSettingsContent(
     var showMdbListLibraryListsDialog by remember { mutableStateOf(false) }
     var showWeTrakrDaysDialog by remember { mutableStateOf(false) }
 
-    val hasOverlay = activeProvider != null ||
+    val hasOverlay = simklOverlayOpen || activeProvider != null ||
         disconnectProvider != null ||
         showLibrarySourceDialog ||
         showWatchProgressDialog ||
@@ -159,10 +167,11 @@ internal fun TrackingSettingsContent(
         restoreFocusTarget = null
     }
 
-    val openProvider: (TrackingProviderId) -> Unit = providerClick@{ provider ->
+    val openProvider: (TrackingProviderId) -> Unit = open@{ provider ->
+        if (provider == TrackingProviderId.SIMKL) return@open
         restoreFocusTarget = when (provider) {
             TrackingProviderId.TRAKT -> TrackingFocusTarget.TRAKT
-            TrackingProviderId.SIMKL -> return@providerClick
+            TrackingProviderId.SIMKL -> null
             TrackingProviderId.MDBLIST -> TrackingFocusTarget.MDBLIST
             TrackingProviderId.FLOPPY -> TrackingFocusTarget.FLOPPY
             TrackingProviderId.WETRAKR -> TrackingFocusTarget.WETRAKR
@@ -212,6 +221,15 @@ internal fun TrackingSettingsContent(
         mdbListState = mdbListState,
         weTrakrState = weTrakrState,
         trackingState = trackingState,
+        simklState = simklState,
+        simklActions = SimklDialogActions(
+            onConnect = simklViewModel::onConnect,
+            onRetryPolling = simklViewModel::onRetryPolling,
+            onSync = simklViewModel::onSyncNow,
+            onCancel = simklViewModel::onCancel,
+            onDisconnect = simklViewModel::onDisconnect
+        ),
+        onSimklOverlayChanged = { simklOverlayOpen = it },
         traktFocusRequester = traktFocusRequester,
         mdbListFocusRequester = mdbListFocusRequester,
         floppyState = floppyState,
@@ -551,10 +569,86 @@ internal fun TrackingSettingsOverview(
     onContinueWatchingWindowClick: () -> Unit,
     onMoreLikeThisClick: () -> Unit,
     mdbListLibraryLists: MdbListLibraryListsUiState = MdbListLibraryListsUiState(),
-    onMdbListLibraryListsClick: () -> Unit = {}
+    onMdbListLibraryListsClick: () -> Unit = {},
+    simklState: SimklSettingsUiState = SimklSettingsUiState(),
+    simklFocusRequester: FocusRequester = remember { FocusRequester() },
+    simklActions: SimklDialogActions? = null,
+    onSimklOverlayChanged: (Boolean) -> Unit = {},
+    simklEnabled: Boolean = SIMKL_RELEASE_ENABLED
 ) {
+    var showSimklAccount by remember { mutableStateOf(false) }
+    var confirmSimklDisconnect by remember { mutableStateOf(false) }
+    var simklDialogOwner by remember { mutableStateOf<SimklAuthScope?>(null) }
+    var restoreSimklFocus by remember { mutableStateOf(false) }
+    val simklOverlayOpen = showSimklAccount || confirmSimklDisconnect
+
+    LaunchedEffect(simklOverlayOpen) {
+        onSimklOverlayChanged(simklOverlayOpen)
+        if (!simklOverlayOpen && restoreSimklFocus) {
+            delay(120L)
+            runCatching { simklFocusRequester.requestFocus() }
+            restoreSimklFocus = false
+        }
+    }
+
+    LaunchedEffect(simklOverlayOpen, simklState.owner) {
+        if (!simklOverlayOpen) return@LaunchedEffect
+        if (simklDialogOwner == null && showSimklAccount) {
+            simklDialogOwner = simklState.owner
+        } else if (simklDialogOwner != simklState.owner) {
+            showSimklAccount = false
+            confirmSimklDisconnect = false
+        }
+    }
+
+    if (simklEnabled && simklActions != null && showSimklAccount &&
+        (simklDialogOwner == null || simklDialogOwner == simklState.owner)
+    ) {
+        SimklAccountDialog(
+            state = simklState,
+            onStartConnection = { simklActions.onConnect(simklDialogOwner) },
+            onRetryPolling = { simklActions.onRetryPolling(simklDialogOwner) },
+            onSync = { simklActions.onSync(simklDialogOwner) },
+            onDisconnect = {
+                showSimklAccount = false
+                confirmSimklDisconnect = true
+            },
+            onDismiss = {
+                if (simklState.mode != SimklConnectionMode.CONNECTED) simklActions.onCancel(simklDialogOwner)
+                showSimklAccount = false
+            }
+        )
+    }
+
+    if (simklEnabled && simklActions != null && confirmSimklDisconnect) {
+        val reopenAccount = {
+            confirmSimklDisconnect = false
+            showSimklAccount = true
+        }
+        NuvioDialog(
+            onDismiss = reopenAccount,
+            title = stringResource(R.string.simkl_disconnect_title),
+            subtitle = stringResource(R.string.simkl_disconnect_subtitle),
+            width = 520.dp,
+            suppressFirstKeyUp = false
+        ) {
+            SettingsDialogActionRow {
+                SettingsDialogActionButton(text = stringResource(R.string.action_cancel), onClick = reopenAccount)
+                SettingsDialogActionButton(
+                    text = stringResource(R.string.trakt_disconnect),
+                    onClick = {
+                        confirmSimklDisconnect = false
+                        simklDialogOwner?.let(simklActions.onDisconnect)
+                    },
+                    primary = true
+                )
+            }
+        }
+    }
+
     val listState = rememberLazyListState()
     val traktPresentation = traktConnectionPresentation(traktState)
+    val simklPresentation = simklConnectionPresentation(simklState)
     val mdbListPresentation = mdbListConnectionPresentation(mdbListState)
     val floppyPresentation = floppyConnectionPresentation(floppyState)
     val weTrakrPresentation = weTrakrConnectionPresentation(weTrakrState)
@@ -597,6 +691,28 @@ internal fun TrackingSettingsOverview(
                                     .focusRequester(traktFocusRequester)
                                     .testTag(TrackingSettingsTestTags.TRAKT_PROVIDER)
                             )
+                            if (simklEnabled) {
+                                SettingsActionRow(
+                                    title = stringResource(R.string.simkl_name),
+                                    subtitle = simklPresentation.subtitle,
+                                    value = simklPresentation.value,
+                                    valueColor = simklPresentation.color,
+                                    leadingRawIconRes = R.raw.simkl_tv_glyph,
+                                    leadingArtworkSize = 40.dp,
+                                    onClick = {
+                                        if (simklActions != null) {
+                                            simklDialogOwner = simklState.owner
+                                            restoreSimklFocus = true
+                                            showSimklAccount = true
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .focusRequester(simklFocusRequester)
+                                        .testTag(TrackingSettingsTestTags.SIMKL_PROVIDER)
+                                )
+                            }
+                            // POLISH-15: MDBList account connection HOLD; integration hub remains available.
+                            if (false) {
                             SettingsActionRow(
                                 title = stringResource(R.string.mdblist_name),
                                 subtitle = mdbListPresentation.subtitle,
@@ -609,6 +725,7 @@ internal fun TrackingSettingsOverview(
                                     .focusRequester(mdbListFocusRequester)
                                     .testTag(TrackingSettingsTestTags.MDBLIST_PROVIDER)
                             )
+                            }
                             SettingsActionRow(
                                 title = stringResource(R.string.floppy_name),
                                 subtitle = floppyPresentation.subtitle,
@@ -759,6 +876,14 @@ internal fun TrackingSettingsOverview(
     }
 }
 
+internal data class SimklDialogActions(
+    val onConnect: (SimklAuthScope?) -> Unit = {},
+    val onRetryPolling: (SimklAuthScope?) -> Unit = {},
+    val onSync: (SimklAuthScope?) -> Unit = {},
+    val onCancel: (SimklAuthScope?) -> Unit = {},
+    val onDisconnect: (SimklAuthScope) -> Unit = {}
+)
+
 private data class TrackingConnectionPresentation(
     val subtitle: String,
     val value: String,
@@ -794,6 +919,30 @@ private fun traktConnectionPresentation(state: TraktUiState): TrackingConnection
     }
 }
 
+
+@Composable
+private fun simklConnectionPresentation(state: SimklSettingsUiState): TrackingConnectionPresentation = when {
+    !state.credentialsConfigured -> TrackingConnectionPresentation(
+        stringResource(R.string.simkl_missing_credentials),
+        stringResource(R.string.tracking_status_disconnected), NuvioTheme.colors.Warning
+    )
+    state.mode == SimklConnectionMode.CONNECTED -> TrackingConnectionPresentation(
+        stringResource(R.string.simkl_connected_as, state.username ?: stringResource(R.string.simkl_user_fallback)),
+        stringResource(R.string.tracking_status_connected), NuvioTheme.colors.Success
+    )
+    state.mode == SimklConnectionMode.AWAITING_APPROVAL -> TrackingConnectionPresentation(
+        stringResource(R.string.tracking_finish_connection),
+        stringResource(R.string.tracking_status_waiting), NuvioTheme.colors.Warning
+    )
+    state.isLoading -> TrackingConnectionPresentation(
+        stringResource(R.string.tracking_connecting_provider, stringResource(R.string.simkl_name)),
+        stringResource(R.string.tracking_status_connecting), NuvioTheme.colors.Info
+    )
+    else -> TrackingConnectionPresentation(
+        state.errorMessage ?: stringResource(R.string.simkl_description),
+        stringResource(R.string.tracking_status_disconnected), NuvioTheme.colors.TextSecondary
+    )
+}
 
 @Composable
 private fun floppyConnectionPresentation(state: FloppyTrackerUiState): TrackingConnectionPresentation = when {
@@ -912,6 +1061,7 @@ private enum class TrackingFocusTarget {
 internal object TrackingSettingsTestTags {
     const val OVERVIEW_LIST = "tracking_overview_list"
     const val TRAKT_PROVIDER = "tracking_provider_trakt"
+    const val SIMKL_PROVIDER = "tracking_provider_simkl"
     const val MDBLIST_PROVIDER = "tracking_provider_mdblist"
     const val FLOPPY_PROVIDER = "tracking_provider_floppy"
     const val WETRAKR_PROVIDER = "tracking_provider_wetrakr"

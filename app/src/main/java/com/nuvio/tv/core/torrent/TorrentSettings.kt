@@ -4,7 +4,8 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.core.DataStore
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
-import androidx.datastore.preferences.core.edit
+import com.nuvio.tv.core.backup.editWithRestore as edit
+import com.nuvio.tv.core.backup.restoreAwareCorruptionFallback
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -19,7 +20,7 @@ import javax.inject.Singleton
 
 private val Context.torrentDataStore by preferencesDataStore(
     name = "torrent_settings",
-    corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler { androidx.datastore.preferences.core.emptyPreferences() }
+    corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler(::restoreAwareCorruptionFallback)
 )
 
 enum class TorrentProfile {
@@ -40,7 +41,8 @@ data class TorrentSettingsData(
     val enableUpload: Boolean = true,
     val hideTorrentStats: Boolean = true,
     val torrentProfile: TorrentProfile = TorrentProfile.BALANCED,
-    val cacheSize: TorrentCacheSize = TorrentCacheSize.GB_2
+    val cacheSize: TorrentCacheSize = TorrentCacheSize.GB_2,
+    val preferRamCache: Boolean = false
 )
 
 @Singleton
@@ -55,6 +57,7 @@ class TorrentSettings @Inject constructor(
         val HIDE_TORRENT_STATS = booleanPreferencesKey("hide_torrent_stats")
         val TORRENT_PROFILE = stringPreferencesKey("torrent_profile")
         val CACHE_SIZE = stringPreferencesKey("cache_size")
+        val PREFER_RAM_CACHE = booleanPreferencesKey("prefer_ram_cache")
     }
 
     val settings: Flow<TorrentSettingsData> = context.torrentDataStore.data.map { prefs ->
@@ -67,7 +70,8 @@ class TorrentSettings @Inject constructor(
                 ?: TorrentProfile.BALANCED,
             cacheSize = prefs[Keys.CACHE_SIZE]
                 ?.let { stored -> TorrentCacheSize.entries.firstOrNull { it.name == stored } }
-                ?: TorrentCacheSize.GB_2
+                ?: TorrentCacheSize.GB_2,
+            preferRamCache = prefs[Keys.PREFER_RAM_CACHE] ?: false
         )
     }
 
@@ -92,6 +96,12 @@ class TorrentSettings @Inject constructor(
     fun setTorrentProfile(profile: TorrentProfile) {
         scope.launch {
             context.torrentDataStore.edit { it[Keys.TORRENT_PROFILE] = profile.name }
+        }
+    }
+
+    fun setPreferRamCache(enabled: Boolean) {
+        scope.launch {
+            context.torrentDataStore.edit { it[Keys.PREFER_RAM_CACHE] = enabled }
         }
     }
 

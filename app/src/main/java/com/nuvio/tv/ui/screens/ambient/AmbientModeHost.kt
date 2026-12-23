@@ -32,6 +32,11 @@ fun AmbientModeHost(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val isShowing by controller.isShowing.collectAsStateWithLifecycle()
     val slides by viewModel.slides.collectAsStateWithLifecycle()
+    val revision by viewModel.profileRevision.collectAsStateWithLifecycle()
+    val profileId by viewModel.activeProfileId.collectAsStateWithLifecycle()
+    LaunchedEffect(revision, profileId) {
+        if (controller.isShowing.value) controller.dismiss()
+    }
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val active = settings.enabled && allowed && lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
     val timeoutMs = settings.timeoutMinutes * 60_000L
@@ -47,14 +52,14 @@ fun AmbientModeHost(
         }
     }
 
-    LaunchedEffect(isShowing) {
-        if (isShowing) {
+    LaunchedEffect(active, isShowing) {
+        if (active && isShowing) {
             onShown()
             viewModel.onShown()
         }
     }
 
-    if (isShowing) {
+    if (active && isShowing) {
         val view = LocalView.current
         DisposableEffect(view) {
             view.keepScreenOn = true
@@ -63,15 +68,21 @@ fun AmbientModeHost(
     }
 
     AnimatedVisibility(
-        visible = isShowing,
+        visible = active && isShowing,
         enter = fadeIn(tween(900)),
         exit = fadeOut(tween(400))
     ) {
+        androidx.compose.runtime.key(profileId, revision) {
         AmbientSlideshow(
-            slides = slides,
+            slides = slides.filter { it.profileId == profileId && it.profileRevision == revision },
+            trailersEnabled = active && isShowing && settings.trailersEnabled,
+            trailerVolume = AmbientTrailerPolicy.volume(settings.trailerVolumePercent),
+            profileRevision = revision,
+            trailerFor = viewModel::trailerFor,
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(Unit) { detectTapGestures { controller.dismiss() } }
         )
+        }
     }
 }

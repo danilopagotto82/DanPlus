@@ -16,7 +16,8 @@ import kotlinx.serialization.json.jsonPrimitive
 internal data class SimklMutationReceipt(
     val result: TrackingMutationResult,
     val mutation: SimklCommittedMutation,
-    val requiresReconciliation: Boolean = false
+    val requiresReconciliation: Boolean = false,
+    val owner: SimklAuthScope? = null
 )
 
 internal sealed interface SimklCommittedMutation {

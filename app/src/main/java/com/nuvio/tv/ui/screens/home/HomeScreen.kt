@@ -58,6 +58,9 @@ import com.nuvio.tv.ui.components.LocalStartupSplashEnabled
 import com.nuvio.tv.ui.components.shouldShowHomeStartupLoader
 import com.nuvio.tv.ui.components.NuvioDialog
 import com.nuvio.tv.ui.components.PanelActionRow
+import com.nuvio.tv.ui.components.posteroptions.PosterOptionsDialog
+import com.nuvio.tv.domain.model.legacyKey
+import com.nuvio.tv.domain.model.stableKey
 import com.nuvio.tv.ui.components.PlayerPanelRow
 import com.nuvio.tv.ui.components.PosterCardStyle
 import com.nuvio.tv.ui.components.rememberPosterCardStyle
@@ -72,7 +75,8 @@ import kotlinx.coroutines.delay
 
 private data class HomePosterOptionsTarget(
     val item: MetaPreview,
-    val addonBaseUrl: String
+    val addonBaseUrl: String,
+    val row: HomeRowTarget?
 )
 
 private const val HOME_STABLE_GATE_TIMEOUT_MS = 5_000L
@@ -136,9 +140,6 @@ fun HomeScreen(
     val modernPresentation by viewModel.modernHomePresentation.collectAsStateWithLifecycle()
     val initialCwResolved by viewModel.initialCwResolved.collectAsStateWithLifecycle()
     val scrollToTopTrigger by viewModel.scrollToTopTrigger.collectAsStateWithLifecycle()
-    val effectiveAutoplayEnabled by viewModel.effectiveAutoplayEnabled.collectAsStateWithLifecycle(
-        initialValue = false
-    )
     val hasCatalogContent = uiState.catalogRows.any { it.items.isNotEmpty() }
     val hasCollectionContent = uiState.homeRows.any { it is HomeRow.CollectionRow }
     val hasHeroContent = uiState.heroItems.isNotEmpty()
@@ -153,6 +154,13 @@ fun HomeScreen(
     // Track that catalog loading has started at least once (isLoading went true→false).
     var catalogLoadingStarted by rememberSaveable { mutableStateOf(false) }
     var posterOptionsTarget by remember { mutableStateOf<HomePosterOptionsTarget?>(null) }
+    var signatureTarget by remember { mutableStateOf<SignatureReactionTarget?>(null) }
+    var organizing by remember { mutableStateOf<HomeRowTarget?>(null) }
+    val organizeFolder: (String, String) -> Unit = remember(viewModel) {
+        { collection, folder ->
+            organizing = viewModel.rowTarget("collection_$collection", viewModel.scoutFolders?.sliceId(collection, folder))
+        }
+    }
 
     LaunchedEffect(uiState.homeLayout) {
         if (uiState.homeLayout != HomeLayout.MODERN) {
@@ -175,9 +183,28 @@ fun HomeScreen(
     }
     val onCatalogItemLongPress: (MetaPreview, String) -> Unit = remember {
         { item, addonBaseUrl ->
-            posterOptionsTarget = HomePosterOptionsTarget(item, addonBaseUrl)
+            val rows = viewModel.uiState.value.catalogRows.filter { row ->
+                row.addonBaseUrl == addonBaseUrl && row.items.any { it.id == item.id && it.apiType == item.apiType }
+            }
+            val source = rows.singleOrNull { it.stableKey() == viewModel.liveFocusedRowKey }
+                ?: rows.singleOrNull()
+            val row = source?.let { viewModel.rowTarget(it.legacyKey(), savedThemeId(it)) }
+            posterOptionsTarget = HomePosterOptionsTarget(item, addonBaseUrl, row)
             viewModel.refreshPosterLibraryStatus(item)
         }
+    }
+
+    val signatureScope = remember(viewModel) {
+        SignatureReactionScope(
+            capture = { viewModel.signatureReactionOwner() },
+            current = { owner -> viewModel.signatureReactionOwner() == owner },
+            open = { item, addonUrl, owner ->
+                if (viewModel.signatureReactionOwner() == owner &&
+                    posterOptionsTarget == null && organizing == null) {
+                    signatureTarget = SignatureReactionTarget(item, addonUrl, owner)
+                }
+            }
+        )
     }
 
     val onNavigateToDetailStable = remember(onNavigateToDetail) { onNavigateToDetail }
@@ -281,6 +308,7 @@ fun HomeScreen(
     LaunchedEffect(profileEntry?.pending) { viewModel.setTrailerIntroHold(profileEntry?.pending == true) }
     ReportDrawnWhen { !showStartupLoader && profileEntry?.pending != true }
     com.nuvio.tv.ui.screens.calendar.CalendarHomeSignal(contentShown = !showStartupLoader)
+    com.nuvio.tv.ui.screens.settings.SignatureCalibrationHomeSignal(contentShown = !showStartupLoader)
 
     val startupLoadingState = LocalStartupLoadingState.current
     val showHomeLoader = shouldShowHomeStartupLoader(
@@ -406,6 +434,10 @@ fun HomeScreen(
                         }
                     ) {
                         CompositionLocalProvider(
+                            LocalOrganizeFolder provides organizeFolder,
+                            LocalSignatureReactionScope provides signatureScope,
+                            com.nuvio.tv.ui.components.LocalHomeFrame provides
+                                com.nuvio.tv.ui.components.currentSignatureEdition()?.focusFrame,
                             LocalLandscapePosterMode provides
                                 (LocalLandscapePosterMode.current || uiState.modernLandscapePostersEnabled),
                             LocalDimWatchedPosters provides
@@ -420,7 +452,7 @@ fun HomeScreen(
                                 onContinueWatchingClick = onContinueWatchingClickStable,
                                 onContinueWatchingStartFromBeginning = onContinueWatchingStartFromBeginningStable,
                                 onContinueWatchingPlayManually = onContinueWatchingPlayManuallyStable,
-                                showContinueWatchingManualPlayOption = effectiveAutoplayEnabled,
+                                showContinueWatchingManualPlayOption = true,
                                 onNavigateToCatalogSeeAll = onNavigateToCatalogSeeAllStable,
                                 onNavigateToFolderDetail = onNavigateToFolderDetailStable,
                                 isCatalogItemWatched = isCatalogItemWatched,
@@ -435,7 +467,7 @@ fun HomeScreen(
                                 onContinueWatchingClick = onContinueWatchingClickStable,
                                 onContinueWatchingStartFromBeginning = onContinueWatchingStartFromBeginningStable,
                                 onContinueWatchingPlayManually = onContinueWatchingPlayManuallyStable,
-                                showContinueWatchingManualPlayOption = effectiveAutoplayEnabled,
+                                showContinueWatchingManualPlayOption = true,
                                 onNavigateToCatalogSeeAll = onNavigateToCatalogSeeAllStable,
                                 onNavigateToFolderDetail = onNavigateToFolderDetailStable,
                                 isCatalogItemWatched = isCatalogItemWatched,
@@ -449,7 +481,7 @@ fun HomeScreen(
                                 onContinueWatchingClick = onContinueWatchingClickStable,
                                 onContinueWatchingStartFromBeginning = onContinueWatchingStartFromBeginningStable,
                                 onContinueWatchingPlayManually = onContinueWatchingPlayManuallyStable,
-                                showContinueWatchingManualPlayOption = effectiveAutoplayEnabled,
+                                showContinueWatchingManualPlayOption = true,
                                 onNavigateToCatalogSeeAll = onNavigateToCatalogSeeAllStable,
                                 onNavigateToFolderDetail = onNavigateToFolderDetailStable,
                                 isCatalogItemWatched = isCatalogItemWatched,
@@ -469,6 +501,18 @@ fun HomeScreen(
             ) {
                 LoadingIndicator()
             }
+        }
+
+        if (uiState.isLoading && hasAnyContent && !showHomeLoader &&
+            uiState.error == null && profileEntry?.pending != true) {
+            Text(
+                text = stringResource(R.string.signature_activity_refresh),
+                modifier = Modifier.align(Alignment.TopEnd).padding(top = 18.dp, end = 124.dp)
+                    .background(NuvioTheme.colors.Background.copy(alpha = .85f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                style = MaterialTheme.typography.labelSmall,
+                color = NuvioTheme.colors.TextSecondary
+            )
         }
 
         val startupAuthNotice = uiState.startupAuthNotice
@@ -494,9 +538,21 @@ fun HomeScreen(
             }
         }
 
+        if (!showHomeLoader && hasAnyContent && uiState.error == null && profileEntry?.pending != true) {
+            com.nuvio.tv.ui.v2.appearance.HomeCelebrationOrnaments(
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
+        }
         SupporterThanksNote(enabled = !showHomeLoader, modifier = Modifier.align(Alignment.TopEnd))
     }
 
+    HomeWatchDateDialog(viewModel)
+
+    signatureTarget?.let { target ->
+        SignatureQuickReactionsDialog(target, viewModel) { signatureTarget = null }
+    }
+
+    organizing?.let { target -> HomeRowEditor(target, viewModel) { organizing = null } }
     val selectedPoster = posterOptionsTarget
     if (selectedPoster != null) {
         val item = selectedPoster.item
@@ -505,7 +561,13 @@ fun HomeScreen(
         val isSeries = item.apiType.equals("series", ignoreCase = true) ||
             item.apiType.equals("tv", ignoreCase = true) ||
             item.apiType.equals("anime", ignoreCase = true)
-        HomePosterOptionsDialog(
+        val personal = if (com.nuvio.tv.data.local.COLLECTION_PERSONAL_TITLES_HOMOLOGATED)
+            homePersonalPicker(item, selectedPoster.addonBaseUrl) else null
+        PosterOptionsDialog(
+            onPersonalCollections = personal,
+            onOrganize = selectedPoster.row?.let { target ->
+                { posterOptionsTarget = null; organizing = target }
+            },
             title = item.name,
             isInLibrary = uiState.posterLibraryMembership[statusKey] == true,
             isLibraryPending = statusKey in uiState.posterLibraryPending,
@@ -515,7 +577,9 @@ fun HomeScreen(
             isWatched = movieWatchedStatus[statusKey] == true,
             isWatchedPending = statusKey in uiState.movieWatchedPending,
             scoutTitle = com.nuvio.tv.domain.model.ScoutTitle(item.id, item.apiType, item.name, item.poster),
-            mixItem = item,
+            posterItem = item,
+            recommendationAddonUrl = selectedPoster.addonBaseUrl,
+            cinematicPageSurface = false,
             onDismiss = { posterOptionsTarget = null },
             onDetails = {
                 onNavigateToDetail(item.id, item.apiType, selectedPoster.addonBaseUrl)
@@ -804,77 +868,6 @@ private fun ModernHomeRoute(
             }
         }
     )
-}
-
-@OptIn(ExperimentalTvMaterial3Api::class)
-@Composable
-private fun HomePosterOptionsDialog(
-    title: String,
-    isInLibrary: Boolean,
-    isLibraryPending: Boolean,
-    showManageLists: Boolean,
-    isMovie: Boolean,
-    isSeries: Boolean = false,
-    isWatched: Boolean,
-    isWatchedPending: Boolean,
-    onDismiss: () -> Unit,
-    onDetails: () -> Unit,
-    onToggleLibrary: () -> Unit,
-    onManageLists: () -> Unit,
-    onToggleWatched: () -> Unit,
-    scoutTitle: com.nuvio.tv.domain.model.ScoutTitle? = null,
-    mixItem: com.nuvio.tv.domain.model.MetaPreview? = null
-) {
-    val primaryFocusRequester = remember { FocusRequester() }
-
-    LaunchedEffect(Unit) {
-        primaryFocusRequester.requestFocus()
-    }
-
-    NuvioDialog(
-        onDismiss = onDismiss,
-        title = title,
-        subtitle = stringResource(R.string.home_poster_dialog_subtitle)
-    ) {
-        PanelActionRow(
-            label = stringResource(R.string.cw_action_go_to_details),
-            onClick = onDetails,
-            focusRequester = primaryFocusRequester
-        )
-
-        PanelActionRow(
-            label = if (isInLibrary) {
-                stringResource(R.string.hero_remove_from_library)
-            } else {
-                stringResource(R.string.hero_add_to_library)
-            },
-            onClick = onToggleLibrary,
-            enabled = !isLibraryPending
-        )
-
-        if (showManageLists) {
-            PanelActionRow(
-                label = stringResource(R.string.library_manage_lists),
-                onClick = onManageLists,
-                enabled = !isLibraryPending
-            )
-        }
-
-        if (isMovie || isSeries) {
-            PanelActionRow(
-                label = if (isWatched) {
-                    stringResource(R.string.hero_mark_unwatched)
-                } else {
-                    stringResource(R.string.hero_mark_watched)
-                },
-                onClick = onToggleWatched,
-                enabled = !isWatchedPending
-            )
-        }
-
-        scoutTitle?.let { com.nuvio.tv.ui.scout.ScoutPosterRateLine(it, onDone = onDismiss) }
-        mixItem?.let { com.nuvio.tv.ui.screens.scout.ScoutAddToMixLine(it, onDone = onDismiss) }
-    }
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)

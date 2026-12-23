@@ -1,6 +1,7 @@
 package com.nuvio.tv.ui.screens.library
 
 import com.nuvio.tv.ui.v2.components.sidebarPageContent
+import com.nuvio.tv.ui.components.rememberBrowseArtwork
 
 import com.nuvio.tv.ui.v2.appearance.LocalV2Appearance
 import com.nuvio.tv.ui.v2.appearance.V2Atmosphere
@@ -55,6 +56,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
@@ -123,7 +125,6 @@ import com.nuvio.tv.ui.components.PlayerPanelRow
 import com.nuvio.tv.ui.theme.NuvioTheme
 import com.nuvio.tv.ui.util.localizedContentType
 import com.nuvio.tv.ui.util.localizedGenreLabel
-import kotlinx.coroutines.delay
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.TextStyle
@@ -150,6 +151,7 @@ fun LibraryScreen(
     serversViewModel: LibraryServersViewModel = hiltViewModel(),
     showBuiltInHeader: Boolean = true,
     onNavigateToDetail: (String, String, String?) -> Unit,
+    onDiscoverTitles: () -> Unit,
     onNavigateToCatalogSeeAll: (String, String, String) -> Unit = { _, _, _ -> },
     onCloudPlaybackResolved: (CloudLibraryPlaybackInfo) -> Unit = {}
 ) {
@@ -257,15 +259,15 @@ fun LibraryScreen(
                 if (gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0) {
                     runCatching { gridState.scrollToItem(restoreIndex) }
                 }
-                focused = runCatching { restoreRequester.requestFocus() }.isSuccess
+                focused = runCatching { restoreRequester.requestFocus(FocusDirection.Enter) }.getOrDefault(false)
                 if (!focused) {
                     delay(16)
-                    focused = runCatching { restoreRequester.requestFocus() }.isSuccess
+                    focused = runCatching { restoreRequester.requestFocus(FocusDirection.Enter) }.getOrDefault(false)
                 }
             }
 
             if (!focused) {
-                focused = runCatching { primaryFocusRequester.requestFocus() }.isSuccess
+                focused = runCatching { primaryFocusRequester.requestFocus(FocusDirection.Enter) }.getOrDefault(false)
             }
             if (!focused) {
                 delay(16)
@@ -282,7 +284,7 @@ fun LibraryScreen(
         var focused = false
         repeat(6) {
             focused = posterFocusRequesters[targetKey]
-                ?.let { requester -> runCatching { requester.requestFocus() }.isSuccess }
+                ?.let { requester -> runCatching { requester.requestFocus(FocusDirection.Enter) }.getOrDefault(false) }
                 ?: false
             if (focused) return@LaunchedEffect
             delay(24)
@@ -345,7 +347,7 @@ fun LibraryScreen(
                     posterFocusRequesters[lastKey]
                 } else {
                     posterFocusRequesters[firstVisibleCardKey]
-                }) ?: FocusRequester()
+                }) ?: FocusRequester.Default
             }
             .onPreviewKeyEvent { event ->
                 val native = event.nativeKeyEvent
@@ -383,7 +385,7 @@ fun LibraryScreen(
                         uiState.sourceMode == LibrarySourceMode.SIMKL -> "SIMKL"
                         uiState.sourceMode == LibrarySourceMode.MDBLIST -> "MDBLIST"
                         uiState.sourceMode == LibrarySourceMode.WETRAKR -> "WETRAKR"
-                        uiState.isNuvioAccount -> "NUVIO"
+                        uiState.isNuvioAccount -> stringResource(R.string.library_source_nuvio)
                         else -> stringResource(R.string.library_source_local)
                     },
                     style = MaterialTheme.typography.labelLarge,
@@ -520,6 +522,11 @@ fun LibraryScreen(
                         subtitle = subtitle,
                         icon = Icons.Default.BookmarkBorder
                     )
+                    if (uiState.sourceMode == LibrarySourceMode.LOCAL) {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Button(onClick = onDiscoverTitles) { Text(stringResource(R.string.discover_title)) }
+                        }
+                    }
                 }
             }
 
@@ -531,6 +538,7 @@ fun LibraryScreen(
                 }
                 GridContentCard(
                     item = previewForLongPress,
+                    isInLibrary = false,
                     posterCardStyle = posterCardStyle,
                     isWatched = if (isSeries) item.id in watchedSeriesIds else item.id in watchedMovieIds,
                     focusRequester = posterFocusRequesters[focusKey],
@@ -668,6 +676,11 @@ fun LibraryScreen(
                 val preview = remember(item) { item.toMetaPreview() }
                 com.nuvio.tv.ui.components.DanPlusFocusDock(
                     item = preview,
+                    artwork = rememberBrowseArtwork(
+                        preview.id, preview.apiType, preview.background ?: preview.landscapePoster,
+                        preview.imdbId, withLogo = true, tmdbId = item.tmdbId, traktId = item.traktId,
+                        sourceDescription = preview.description
+                    ),
                     modifier = Modifier.padding(horizontal = NuvioTheme.spacing.xxxl)
                 )
             }

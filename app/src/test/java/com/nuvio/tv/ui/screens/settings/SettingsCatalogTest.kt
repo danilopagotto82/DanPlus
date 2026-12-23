@@ -24,6 +24,7 @@ class SettingsCatalogTest {
                 SettingsCategory.CONTENT_DISCOVERY,
                 SettingsCategory.PLAYBACK,
                 SettingsCategory.INTEGRATION,
+                SettingsCategory.ORDEM_CERTA,
                 SettingsCategory.TRACKING,
                 SettingsCategory.ADVANCED,
                 SettingsCategory.BACKUP,
@@ -45,6 +46,7 @@ class SettingsCatalogTest {
 
         assertFalse(SettingsCategory.ACCOUNT in categories)
         assertFalse(SettingsCategory.PROFILES in categories)
+        assertTrue(SettingsCategory.ORDEM_CERTA in categories)
         assertEquals(SettingsCategory.SEARCH, categories.first())
         assertEquals(SettingsCategory.APPEARANCE, categories[1])
     }
@@ -129,4 +131,13 @@ class SettingsCatalogTest {
                 }
             }
         }
+    @Test fun organizationHubCannotExposeRestrictedSettings() {
+        val primary = visibleSettingsCategories(true,false,false)
+        val secondary = visibleSettingsCategories(false,false,false)
+        assertEquals(listOf(SettingsCategory.LAYOUT,SettingsCategory.BACKUP),organizationSettingsCategories(primary))
+        assertEquals(listOf(SettingsCategory.LAYOUT),organizationSettingsCategories(secondary))
+        assertTrue(organizationSettingsCategories(emptyList()).isEmpty())
+        assertEquals(listOf(SettingsCategory.LAYOUT),organizationSettingsCategories(listOf(
+            SettingsCategory.ACCOUNT,SettingsCategory.REPORT,SettingsCategory.LAYOUT)))
+    }
 }

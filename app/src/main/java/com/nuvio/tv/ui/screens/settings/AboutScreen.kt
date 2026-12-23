@@ -76,6 +76,10 @@ fun AboutSettingsContent(
     initialFocusRequester: FocusRequester? = null
 ) {
     val context = LocalContext.current
+    var showInstalledNotes by remember { mutableStateOf(false) }
+    if (showInstalledNotes) {
+        InstalledReleaseNotesDialog(onDismiss = { showInstalledNotes = false })
+    }
     val aboutScrollState = rememberScrollState()
     var firstRowFocused by remember { mutableStateOf(false) }
     val firstRowModifier = Modifier.onFocusChanged { firstRowFocused = it.isFocused }
@@ -146,6 +150,12 @@ fun AboutSettingsContent(
                             if (AppFeaturePolicy.inAppUpdatesEnabled) {
                                 UpdateChannelSettings(initialFocusRequester, modifier = firstRowModifier)
                             }
+
+                            SettingsActionRow(
+                                title = stringResource(R.string.danplus_installed_notes_title),
+                                subtitle = stringResource(R.string.danplus_installed_notes_subtitle),
+                                onClick = { showInstalledNotes = true }
+                            )
 
                             SettingsActionRow(
                                 title = stringResource(R.string.about_privacy_policy),

@@ -38,6 +38,8 @@ import com.nuvio.tv.domain.model.FocusStyle
 import com.nuvio.tv.domain.model.UiScaleMode
 import com.nuvio.tv.domain.model.VisualStyle
 import com.nuvio.tv.domain.model.VisualQualityMode
+import com.nuvio.tv.domain.model.ScoutCelebrationMode
+import com.nuvio.tv.ui.v2.appearance.CelebrationPreview
 import com.nuvio.tv.ui.v2.appearance.LocalDeviceUiPreferences
 import com.nuvio.tv.ui.v2.appearance.LocalUiScaleDecision
 import com.nuvio.tv.ui.v2.quality.LocalVisualQuality
@@ -52,6 +54,7 @@ internal fun V2PreferenceControls(initialFocusRequester: FocusRequester? = null)
     val device = LocalDeviceUiPreferences.current
     val appearance = LocalV2Appearance.current
     SettingsGroupCard(title = stringResource(R.string.v2_experience_title)) {
+        val sidebarLabel = stringResource(R.string.v2_navigation_sidebar)
         val selectedNavigation = if (appearance?.navigationStyle == NavigationStyle.TOP_NAVIGATION) {
             NavigationStyle.TOP_NAVIGATION
         } else {
@@ -61,15 +64,19 @@ internal fun V2PreferenceControls(initialFocusRequester: FocusRequester? = null)
             title = stringResource(R.string.v2_navigation_title),
             selected = selectedNavigation,
             options = listOf(
-                NavigationStyle.FLOATING_SIDEBAR to "Nuvio Original",
-                NavigationStyle.TOP_NAVIGATION to "DanPlus"
+                NavigationStyle.FLOATING_SIDEBAR to sidebarLabel,
+                NavigationStyle.TOP_NAVIGATION to stringResource(R.string.app_name)
             ),
             initialFocusRequester = initialFocusRequester,
             styledLabel = { style ->
                 buildAnnotatedString {
                     if (style == NavigationStyle.FLOATING_SIDEBAR) {
-                        withStyle(SpanStyle(color = Color(0xFF69B9FF), fontWeight = FontWeight.Bold)) { append("Nuvio") }
-                        append(" Original")
+                        withStyle(SpanStyle(color = Color(0xFF69B9FF), fontWeight = FontWeight.Bold)) {
+                            append(sidebarLabel.removeSuffix(" Original"))
+                        }
+                        if (sidebarLabel.endsWith(" Original")) {
+                            withStyle(SpanStyle(color = Color.White)) { append(" Original") }
+                        }
                     } else {
                         withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("Dan") }
                         withStyle(SpanStyle(color = Color(0xFF69B9FF))) { append("Plus") }
@@ -110,7 +117,8 @@ internal fun V2PreferenceControls(initialFocusRequester: FocusRequester? = null)
                 selected = appearance.visualStyle,
                 options = listOf(
                     VisualStyle.CINEMATIC_GLASS to stringResource(R.string.v2_style_cinematic),
-                    VisualStyle.PURE_LIQUID_DARK to stringResource(R.string.v2_style_dark)
+                    VisualStyle.PURE_LIQUID_DARK to stringResource(R.string.v2_style_dark),
+                    VisualStyle.OBSIDIANA_STATIC to stringResource(R.string.v2_style_obsidiana)
                 ),
                 onSelect = { value ->
                     V2AppearancePreferenceStore.update(context) { it.copy(visualStyle = value) }
@@ -229,6 +237,57 @@ internal fun V2PreferenceControls(initialFocusRequester: FocusRequester? = null)
         }
     }
     if (appearance != null) {
+        SettingsGroupCard(
+            title = stringResource(R.string.danplus_celebrations_title),
+            subtitle = stringResource(R.string.danplus_celebrations_hint)
+        ) {
+            V2ChoiceRow(
+                title = stringResource(R.string.danplus_celebrations_mode),
+                selected = appearance.celebrationMode,
+                options = listOf(
+                    ScoutCelebrationMode.AUTOMATIC to stringResource(R.string.danplus_celebrations_auto),
+                    ScoutCelebrationMode.ORIGINAL to stringResource(R.string.danplus_celebrations_original),
+                    ScoutCelebrationMode.DISABLED to stringResource(R.string.danplus_celebrations_disabled)
+                ),
+                onSelect = { value ->
+                    V2AppearancePreferenceStore.update(context) { it.copy(celebrationMode = value) }
+                }
+            )
+            var previewTheme by remember { mutableStateOf("") }
+            V2ChoiceRow(
+                title = stringResource(R.string.danplus_celebrations_preview_choose),
+                selected = previewTheme,
+                options = listOf(
+                    "" to stringResource(R.string.danplus_celebrations_today),
+                    "christmas" to stringResource(R.string.danplus_theme_christmas),
+                    "new_year" to stringResource(R.string.danplus_theme_new_year),
+                    "carnival_br" to stringResource(R.string.danplus_theme_carnival),
+                    "easter" to stringResource(R.string.danplus_theme_easter),
+                    "festa_junina" to stringResource(R.string.danplus_theme_junina),
+                    "valentines_br" to stringResource(R.string.danplus_theme_valentines),
+                    "halloween" to stringResource(R.string.danplus_theme_halloween)
+                ),
+                onSelect = { previewTheme = it }
+            )
+            CelebrationPreview(previewTheme.ifEmpty { null })
+            val launchTest = com.nuvio.tv.ui.v2.appearance.LocalCelebrationTestLauncher.current
+            val testTheme = com.nuvio.tv.core.scout.ScoutCelebrationPolicy.previewTheme(
+                java.time.LocalDate.now(), previewTheme.ifEmpty { null }, com.nuvio.tv.ui.brand.SignatureEditions.themes)
+            if (launchTest != null) {
+                SettingsActionRow(stringResource(R.string.signature_test_intro), null,
+                    enabled = testTheme != null, onClick = {
+                        testTheme?.let { launchTest(it, com.nuvio.tv.ui.v2.appearance.CelebrationTestMode.INTRO) }
+                    })
+                SettingsActionRow(stringResource(R.string.signature_test_home), null,
+                    enabled = testTheme != null, onClick = {
+                        testTheme?.let { launchTest(it, com.nuvio.tv.ui.v2.appearance.CelebrationTestMode.HOME) }
+                    })
+                SettingsActionRow(stringResource(R.string.signature_test_complete), null,
+                    enabled = testTheme != null, onClick = {
+                        testTheme?.let { launchTest(it, com.nuvio.tv.ui.v2.appearance.CelebrationTestMode.COMPLETE) }
+                    })
+            }
+        }
         SettingsGroupCard(title = stringResource(R.string.v2_quality_title)) {
             V2ChoiceRow(
                 title = stringResource(R.string.v2_quality_title),

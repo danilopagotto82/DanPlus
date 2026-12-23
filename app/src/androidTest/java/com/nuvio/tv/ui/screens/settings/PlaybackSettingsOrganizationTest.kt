@@ -2,7 +2,9 @@ package com.nuvio.tv.ui.screens.settings
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.requiredHeight
+import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasAnyAncestor
@@ -38,7 +40,14 @@ class PlaybackSettingsOrganizationTest {
     fun sectionsAreListedInOrder() {
         setSections()
 
-        val tops = PlaybackSection.entries.map { section ->
+        val visualOrder = listOf(
+            PlaybackSection.PLAYER, PlaybackSection.STREAM_SELECTION,
+            PlaybackSection.UP_NEXT, PlaybackSection.SKIP_SEGMENTS,
+            PlaybackSection.AUDIO, PlaybackSection.SUBTITLES, PlaybackSection.VIDEO,
+            PlaybackSection.PLAYER_INTERFACE, PlaybackSection.REMOTE_BUTTONS,
+            PlaybackSection.BUFFER_NETWORK, PlaybackSection.P2P
+        )
+        val tops = visualOrder.map { section ->
             composeRule.onNodeWithTag(PlaybackSettingsTestTags.section(section))
                 .fetchSemanticsNode()
                 .boundsInRoot
@@ -113,6 +122,18 @@ class PlaybackSettingsOrganizationTest {
     }
 
     @Test
+    fun assStyleEditorLivesUnderSubtitles() {
+        setSections()
+
+        expand(PlaybackSection.SUBTITLES)
+
+        composeRule.onAllNodes(
+            hasTestTag(ASS_STYLE_EDITOR_TAG) and
+                hasAnyAncestor(hasTestTag(PlaybackSettingsTestTags.section(PlaybackSection.SUBTITLES)))
+        ).assertCountEquals(1)
+    }
+
+    @Test
     fun bufferSectionIsHiddenForLibmpvOnly() {
         setSections(PlayerSettings(internalPlayerEngine = InternalPlayerEngine.MVP_PLAYER))
 
@@ -136,7 +157,8 @@ class PlaybackSettingsOrganizationTest {
                         onUpdate = {},
                         onOpenDialog = {},
                         onMemorySettingChanged = {},
-                        onClearTorrentCache = {}
+                        onClearTorrentCache = {},
+                        assStyleEditor = { Box(Modifier.size(1.dp).testTag(ASS_STYLE_EDITOR_TAG)) }
                     )
                 }
             }
@@ -162,5 +184,9 @@ class PlaybackSettingsOrganizationTest {
             hasText(context.getString(titleRes)) and
                 hasAnyAncestor(hasTestTag(PlaybackSettingsTestTags.section(section)))
         ).assertCountEquals(expected)
+    }
+
+    private companion object {
+        const val ASS_STYLE_EDITOR_TAG = "test_ass_style_editor"
     }
 }

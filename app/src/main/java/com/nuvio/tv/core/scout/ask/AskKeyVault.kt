@@ -9,7 +9,9 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -56,6 +58,8 @@ internal object AskKeysCodec {
     private fun JsonObject.text(name: String) = (this[name] as? JsonPrimitive)?.contentOrNull
 }
 
+internal data class AskKeyOwner(val profileId: Int, val revision: Long, val stableId: String?, val historyGeneration: Long)
+
 /** AI keys stay encrypted on this box. No sync service reads this store. */
 @Singleton
 class AskKeyVault @Inject constructor(
@@ -70,39 +74,78 @@ class AskKeyVault @Inject constructor(
         changes.map { read(id) }
     }
 
-    fun current(): AskKeys = read(profileManager.get().activeProfileId.value)
+    fun current(profileId: Int = profileManager.get().activeProfileId.value): AskKeys = read(profileId)
 
-    fun save(config: AskConfig) {
-        val id = profileManager.get().activeProfileId.value
-        protected.write(id, AskKeysCodec.encode(AskKeys(config.provider, read(id).configs + (config.provider to config))))
-        changes.value++
+    internal fun refreshAfterLocalCopy() {
+        changes.update { it + 1 }
     }
 
-    fun select(provider: AskProvider) {
-        val id = profileManager.get().activeProfileId.value
+    internal fun captureOwner(): AskKeyOwner? {
+        val manager = profileManager.get()
+        if (!manager.activeProfileReady.value) return null
+        val id = manager.activeProfileId.value
+        val revision = manager.profileSelectionRevision.value
+        val profile = manager.activeProfile?.takeIf { it.id == id } ?: return null
+        return AskKeyOwner(id, revision, profile.serverProfileId, manager.profileHistoryGenerationChanges.value)
+            .takeIf { ownerCurrent(it) }
+    }
+
+    internal fun ownerCurrent(owner: AskKeyOwner): Boolean {
+        val manager = profileManager.get()
+        return manager.activeProfileReady.value && manager.activeProfileId.value == owner.profileId &&
+            manager.profileSelectionRevision.value == owner.revision &&
+            manager.profileHistoryGenerationChanges.value == owner.historyGeneration &&
+            manager.activeProfile?.let { it.id == owner.profileId && it.serverProfileId == owner.stableId } == true
+    }
+
+    internal fun ownerChanges(owner: AskKeyOwner): Flow<Boolean> {
+        val manager = profileManager.get()
+        return combine(manager.activeProfileId, manager.profileSelectionRevision, manager.activeProfileReady,
+            manager.profiles, manager.profileHistoryGenerationChanges) { _, _, _, _, _ -> ownerCurrent(owner) }
+    }
+
+    @Synchronized internal fun save(owner: AskKeyOwner, config: AskConfig): Boolean {
+        if (!ownerCurrent(owner) || config.provider == AskProvider.OTHER || config.key.isBlank() ||
+            config.key.length > 1024 || config.key.any { it.code !in 33..126 }) return false
+        val id = owner.profileId
         val keys = read(id)
-        if (provider !in keys.configs) return
-        protected.write(id, AskKeysCodec.encode(keys.copy(active = provider)))
-        changes.value++
+        if (!ownerCurrent(owner)) return false
+        protected.write(id, AskKeysCodec.encode(AskKeys(config.provider, keys.configs + (config.provider to config))))
+        changes.update { it + 1 }
+        return ownerCurrent(owner)
     }
 
-    fun remove(provider: AskProvider) {
-        val id = profileManager.get().activeProfileId.value
+    @Synchronized internal fun select(owner: AskKeyOwner, provider: AskProvider): Boolean {
+        if (!ownerCurrent(owner)) return false
+        val id = owner.profileId
+        val keys = read(id)
+        if (provider !in keys.configs || !ownerCurrent(owner)) return false
+        protected.write(id, AskKeysCodec.encode(keys.copy(active = provider)))
+        changes.update { it + 1 }
+        return ownerCurrent(owner)
+    }
+
+    @Synchronized internal fun remove(owner: AskKeyOwner, provider: AskProvider): Boolean {
+        if (!ownerCurrent(owner)) return false
+        val id = owner.profileId
         val keys = read(id)
         val left = keys.configs - provider
-        val active = keys.active?.takeIf { it != provider } ?: left.keys.firstOrNull()
+        // No silent provider change on deletion.
+        val active = keys.active?.takeIf { it != provider }
+        if (!ownerCurrent(owner)) return false
         protected.write(id, if (left.isEmpty()) null else AskKeysCodec.encode(AskKeys(active, left)))
-        changes.value++
+        changes.update { it + 1 }
+        return ownerCurrent(owner)
     }
 
     private fun read(profileId: Int): AskKeys = AskKeysCodec.decode(protected.read(profileId))
 
-    override fun removeProfile(profileId: Int) {
+    @Synchronized override fun removeProfile(profileId: Int) {
         protected.write(profileId, null)
         changes.value++
     }
 
-    override fun clearAllProfiles() {
+    @Synchronized override fun clearAllProfiles() {
         protected.clear()
         changes.value++
     }

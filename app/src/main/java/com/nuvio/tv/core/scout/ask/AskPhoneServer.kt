@@ -12,6 +12,7 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.addJsonObject
 import java.io.ByteArrayInputStream
 import java.nio.charset.StandardCharsets
+import java.net.URI
 import java.security.SecureRandom
 
 private const val MAX_BODY_BYTES = 16 * 1024
@@ -33,6 +34,66 @@ internal fun newAskPhoneToken(): String {
 }
 
 /**
+ * VN03B session offer. Only a specifically approved first-party HTTPS portal may
+ * receive this visual QR fragment. The sealed reply is entered locally on the TV;
+ * the legacy HTTP endpoint remains blocked.
+ */
+internal class AskPhonePairingOffer(
+    val sessionId: String,
+    val provider: AskProvider,
+    val keyMaterial: ByteArray
+) {
+    override fun toString(): String = "AskPhonePairingOffer(redacted)"
+}
+
+internal const val ASK_PAIRING_MAX_REPLY = 4608
+
+/** No implicit Nuvio/login fallback, cleartext, query parameters or certificate exceptions. */
+internal fun approvedAskPairingPortal(raw: String): String? {
+    return runCatching {
+    val uri = URI(raw.trim())
+    val host = uri.host ?: return@runCatching null
+    if (uri.scheme != "https" || uri.rawUserInfo != null || uri.rawQuery != null ||
+        uri.rawFragment != null || uri.rawPath != "/ask-pairing" || uri.port !in listOf(-1, 443) ||
+        !host.matches(Regex("[A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)+")) ||
+        host.substringAfterLast('.').all { it.isDigit() } ||
+        host.equals("nuvio.tv", true) || host.endsWith(".nuvio.tv", true)) return@runCatching null
+    uri.toASCIIString()
+    }.getOrNull()
+}
+
+private fun ByteArray.pairingHex(): String = joinToString("") { "%02x".format(it) }
+internal fun AskPhonePairingOffer.portalQr(approvedPortal: String): String? {
+    val portal = approvedAskPairingPortal(approvedPortal) ?: return null
+    return "$portal#dp1.$sessionId.${provider.id}.${keyMaterial.pairingHex()}"
+}
+
+internal fun askPhonePairingAad(sessionId: String, provider: AskProvider): ByteArray =
+    credentialPairingAad(sessionId, provider.id)
+
+/** Compatibility wrapper: same owner, provider, expiry and confirmation contract. */
+internal class AskPhonePairingSession private constructor(
+    private val provider: AskProvider,
+    private val shared: CredentialPairingSession
+) {
+    fun offer(currentOwner: AskKeyOwner?, nowMs: Long): AskPhonePairingOffer? =
+        shared.offer(currentOwner,nowMs)?.let { AskPhonePairingOffer(it.sessionId,provider,it.keyMaterial) }
+    fun accept(currentOwner: AskKeyOwner?, nowMs: Long, approvedOnTv: Boolean,
+               offeredSessionId: String, nonce: ByteArray, ciphertext: ByteArray): AskConfig? =
+        shared.accept(currentOwner,nowMs,approvedOnTv,offeredSessionId,nonce,ciphertext)?.let { AskConfig(provider,it) }
+    fun acceptReply(currentOwner: AskKeyOwner?, nowMs: Long, approvedOnTv: Boolean, reply: String): AskConfig? =
+        shared.acceptReply(currentOwner,nowMs,approvedOnTv,reply)?.let { AskConfig(provider,it) }
+    fun revoke() = shared.revoke()
+    companion object {
+        internal const val TTL_MS = CredentialPairingSession.TTL_MS
+        fun issue(owner: AskKeyOwner, provider: AskProvider, nowMs: Long): AskPhonePairingSession? {
+            val target = CredentialPairingTarget.forAsk(provider) ?: return null
+            return CredentialPairingSession.issue(owner,target,nowMs)?.let { AskPhonePairingSession(provider,it) }
+        }
+    }
+}
+
+/**
  * Runs only while the Ask screen is open. The code in the QR is needed for every request, so another
  * device on the network cannot add a key or a question; a stored key is never sent back out.
  */
@@ -48,6 +109,18 @@ class AskPhoneServer(
     private val json = Json { ignoreUnknownKeys = true }
 
     override fun serve(session: IHTTPSession): Response {
+        // Legacy HTTP is not an authenticated encrypted channel. Never expose forms,
+        // accept secrets/questions, or disclose profile state on it.
+        if (session.method == Method.GET && session.uri == "/") {
+            return if (session.parameters["t"]?.firstOrNull() == token)
+                html("<!doctype html><meta charset=utf-8><p>Secure pairing unavailable. Use the TV.</p>").closing()
+            else forbidden()
+        }
+        return forbidden()
+    }
+
+    @Suppress("unused")
+    private fun serveLegacy(session: IHTTPSession): Response {
         if (session.method == Method.GET && session.uri == "/") {
             return if (session.parameters["t"]?.firstOrNull() == token) html(page()) else forbidden()
         }
@@ -89,6 +162,7 @@ class AskPhoneServer(
             if (read <= 0) break
             offset += read
         }
+        if (offset != length) return null
         return runCatching {
             json.parseToJsonElement(String(buffer, 0, offset, StandardCharsets.UTF_8)).jsonObject
         }.getOrNull()
@@ -100,7 +174,11 @@ class AskPhoneServer(
     private fun badRequest() = newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json; charset=utf-8", """{"error":"bad request"}""").closing()
 
     /** A refused request's body may be unread, and would be taken for the next request on the same connection. */
-    private fun Response.closing(): Response = apply { addHeader("connection", "close") }
+    private fun Response.closing(): Response = apply {
+        addHeader("connection", "close")
+        addHeader("Cache-Control", "no-store")
+        addHeader("Referrer-Policy", "no-referrer")
+    }
 
     companion object {
         fun startOnAvailablePort(

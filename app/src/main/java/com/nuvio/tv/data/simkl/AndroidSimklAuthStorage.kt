@@ -23,6 +23,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -39,15 +42,23 @@ class AndroidSimklAuthStorage @Inject constructor(
     @Volatile
     private var activeCredentials = ActiveCredentials(profileId = 1, generation = 0L, accessToken = null)
 
+    private val _scopedAuth = MutableStateFlow(SimklScopedAuth(activeCredentials.scope(), _state.value))
+    override val scopedAuth = _scopedAuth.asStateFlow()
+    override val scopeMutex = Mutex()
     override val state: StateFlow<SimklAuthState> = _state.asStateFlow()
 
     init {
-        load(1)
         scope.launch {
+            var loaded = false
             profileDataStore.activeProfileId
                 .distinctUntilChanged()
                 .collect { profileId ->
-                    if (profileId != currentScope().profileId) load(profileId)
+                    scopeMutex.withLock {
+                        if (!loaded || profileId != currentScope().profileId) {
+                            load(profileId)
+                            loaded = true
+                        }
+                    }
                 }
         }
     }
@@ -57,6 +68,7 @@ class AndroidSimklAuthStorage @Inject constructor(
     override fun isCurrent(scope: SimklAuthScope): Boolean = activeCredentials.scope() == scope
 
     override fun authorization(): SimklAuthorization? {
+        if (!SIMKL_RELEASE_ENABLED) return null
         val current = activeCredentials
         val token = current.accessToken?.takeIf(String::isNotBlank) ?: return null
         return SimklAuthorization(scope = current.scope(), accessToken = token)
@@ -76,32 +88,47 @@ class AndroidSimklAuthStorage @Inject constructor(
             publish(metadata = metadata, error = error)
         }
 
-    override fun completePinAuthorization(token: String, scope: SimklAuthScope): Boolean {
-        val normalized = token.trim().takeIf(String::isNotBlank) ?: return false
-        return mutate(scope) { current ->
-            val metadata = metadata().copy(pinSession = null)
-            activeCredentials = current.copy(accessToken = normalized)
-            saveEncrypted(TOKEN_KEY, normalized, current.profileId)
+    override suspend fun completePinAuthorization(
+        token: String, scope: SimklAuthScope, expectedSession: SimklPinSession?
+    ): Boolean = scopeMutex.withLock {
+        if (!SIMKL_RELEASE_ENABLED) return@withLock false
+        val normalized = token.trim().takeIf(String::isNotBlank) ?: return@withLock false
+        synchronized(stateLock) {
+            val current = activeCredentials
+            if (current.scope() != scope || current.accessToken != null ||
+                (expectedSession != null && _state.value.pinSession != expectedSession)
+            ) return@synchronized false
+            val metadata = SimklStoredAuthMetadata()
+            // Erase the old account identity before installing a replacement credential.
             saveMetadata(metadata, current.profileId)
+            saveEncrypted(TOKEN_KEY, normalized, current.profileId)
+            activeCredentials = current.copy(accessToken = normalized)
             publish(metadata = metadata)
+            true
         }
     }
 
-    override fun saveIdentity(
+    override suspend fun saveIdentity(
         username: String?,
         accountId: Long?,
         settingsActivityWatermark: String?,
         scope: SimklAuthScope
-    ): Boolean = mutate(scope) { current ->
-        val stored = metadata()
-        val metadata = stored.copy(
-            username = username,
-            accountId = accountId,
-            hasFetchedUserSettings = true,
-            settingsActivityWatermark = settingsActivityWatermark ?: stored.settingsActivityWatermark
-        )
-        saveMetadata(metadata, current.profileId)
-        publish(metadata = metadata)
+    ): Boolean = scopeMutex.withLock {
+        mutate(scope) { current ->
+            val stored = metadata()
+            val owner = accountId?.takeIf { it > 0 } ?: stored.accountId
+            val changed = stored.accountId != null && stored.accountId != owner
+            val metadata = stored.copy(
+                username = username,
+                accountId = owner,
+                hasFetchedUserSettings = true,
+                settingsActivityWatermark = if (changed) null
+                    else settingsActivityWatermark ?: stored.settingsActivityWatermark
+            )
+            saveMetadata(metadata, current.profileId)
+            if (changed) activeCredentials = current.copy(generation = current.generation + 1L)
+            publish(metadata = metadata)
+        }
     }
 
     override fun recordSettingsActivityWatermark(
@@ -113,53 +140,65 @@ class AndroidSimklAuthStorage @Inject constructor(
         publish(metadata = metadata)
     }
 
-    override fun clearAuth(
+    override suspend fun clearAuth(
         error: SimklAuthError?,
         scope: SimklAuthScope,
         expectedAccessToken: String?
-    ): Boolean = synchronized(stateLock) {
-        val current = activeCredentials
-        if (current.scope() != scope) return@synchronized false
-        if (expectedAccessToken != null && current.accessToken != expectedAccessToken) {
-            return@synchronized false
-        }
-        activeCredentials = current.copy(generation = current.generation + 1L, accessToken = null)
-        saveEncrypted(TOKEN_KEY, null, current.profileId)
-        val metadata = SimklStoredAuthMetadata()
-        saveMetadata(metadata, current.profileId)
-        publish(metadata = metadata, error = error)
-        true
-    }
-
-    override fun removeProfile(profileId: Int) {
-        preferences.edit()
-            .remove(profileKey(METADATA_KEY, profileId))
-            .remove(profileKey(TOKEN_KEY, profileId))
-            .apply()
+    ): Boolean = scopeMutex.withLock {
         synchronized(stateLock) {
             val current = activeCredentials
-            if (profileId == current.profileId) {
+            if (current.scope() != scope ||
+                (expectedAccessToken != null && current.accessToken != expectedAccessToken)
+            ) return@synchronized false
+            activeCredentials = current.copy(generation = current.generation + 1L, accessToken = null)
+            saveEncrypted(TOKEN_KEY, null, current.profileId)
+            val metadata = SimklStoredAuthMetadata()
+            saveMetadata(metadata, current.profileId)
+            publish(metadata = metadata, error = error)
+            true
+        }
+    }
+
+    override fun removeProfile(profileId: Int): Unit = runBlocking {
+        scopeMutex.withLock {
+            synchronized(stateLock) {
+                preferences.edit()
+                    .remove(profileKey(METADATA_KEY, profileId))
+                    .remove(profileKey(TOKEN_KEY, profileId))
+                    .apply()
+                val current = activeCredentials
+                if (profileId == current.profileId) {
+                    activeCredentials = current.copy(generation = current.generation + 1L, accessToken = null)
+                    publish(metadata = SimklStoredAuthMetadata())
+                }
+            }
+        }
+    }
+
+    override fun clearAllProfiles() = runBlocking {
+        scopeMutex.withLock {
+            synchronized(stateLock) {
+                preferences.edit().clear().apply()
+                val current = activeCredentials
                 activeCredentials = current.copy(generation = current.generation + 1L, accessToken = null)
                 publish(metadata = SimklStoredAuthMetadata())
             }
         }
     }
 
-    override fun clearAllProfiles() {
-        preferences.edit().clear().apply()
-        synchronized(stateLock) {
-            val current = activeCredentials
-            activeCredentials = current.copy(generation = current.generation + 1L, accessToken = null)
-            publish(metadata = SimklStoredAuthMetadata())
-        }
-    }
-
     private fun load(profileId: Int) {
-        val metadata = preferences.getString(profileKey(METADATA_KEY, profileId), null)
-            ?.let { runCatching { json.decodeFromString<SimklStoredAuthMetadata>(it) }.getOrNull() }
-            ?: SimklStoredAuthMetadata()
-        val accessToken = loadEncrypted(TOKEN_KEY, profileId)
         synchronized(stateLock) {
+            if (!SIMKL_RELEASE_ENABLED) {
+                val current = activeCredentials
+                val generation = current.generation + if (current.profileId == profileId) 0L else 1L
+                activeCredentials = ActiveCredentials(profileId, generation, null)
+                publish(metadata = SimklStoredAuthMetadata())
+                return
+            }
+            val metadata = preferences.getString(profileKey(METADATA_KEY, profileId), null)
+                ?.let { runCatching { json.decodeFromString<SimklStoredAuthMetadata>(it) }.getOrNull() }
+                ?: SimklStoredAuthMetadata()
+            val accessToken = loadEncrypted(TOKEN_KEY, profileId)
             val current = activeCredentials
             val generation = if (profileId == current.profileId) {
                 current.generation
@@ -167,7 +206,7 @@ class AndroidSimklAuthStorage @Inject constructor(
                 current.generation + 1L
             }
             activeCredentials = ActiveCredentials(profileId, generation, accessToken)
-            publish(metadata = metadata)
+            publish(metadata = if (accessToken == null) SimklStoredAuthMetadata(pinSession = metadata.pinSession) else metadata)
         }
     }
 
@@ -183,7 +222,7 @@ class AndroidSimklAuthStorage @Inject constructor(
         metadata: SimklStoredAuthMetadata = metadata(),
         error: SimklAuthError? = null
     ) {
-        _state.value = SimklAuthState(
+        val state = SimklAuthState(
             isAuthenticated = !activeCredentials.accessToken.isNullOrBlank(),
             username = metadata.username,
             accountId = metadata.accountId,
@@ -192,6 +231,8 @@ class AndroidSimklAuthStorage @Inject constructor(
             pinSession = metadata.pinSession,
             error = error
         )
+        _scopedAuth.value = SimklScopedAuth(activeCredentials.scope(), state)
+        _state.value = state
     }
 
     private fun saveMetadata(metadata: SimklStoredAuthMetadata, profileId: Int) {

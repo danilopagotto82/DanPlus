@@ -30,6 +30,17 @@ class ServerRowTitleTest {
     }
 
     @Test
+    fun scoutTypeIsBrandedWithoutChangingInternalIdentity() {
+        val row = row("builtin.scout", "Novidades para voc\u00ea", ContentType.UNKNOWN, "scout")
+        assertEquals("Novidades para voc\u00ea - Para Voc\u00ea", catalogRowTitle(row, showCatalogTypeSuffix = true))
+        assertEquals("Novidades para voc\u00ea", catalogRowTitle(row, showCatalogTypeSuffix = false))
+        assertEquals("scout", row.apiType)
+        assertEquals("builtin.scout", row.addonId)
+        assertEquals("Para Voc\u00ea", com.nuvio.tv.ui.util.formatAddonTypeLabel("Scout"))
+        assertEquals("Movie", com.nuvio.tv.ui.util.formatAddonTypeLabel("movie"))
+    }
+
+    @Test
     fun addonRowsKeepTheirTypeSuffix() {
         val popular = row("com.linvo.cinemeta", "Popular", ContentType.MOVIE, "movie")
 

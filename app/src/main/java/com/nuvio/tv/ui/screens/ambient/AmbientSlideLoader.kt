@@ -37,9 +37,15 @@ class AmbientSlideLoader @Inject constructor(
     private val catalogRepository: CatalogRepository,
     private val layoutPreferenceDataStore: LayoutPreferenceDataStore,
     private val tmdbSettingsDataStore: TmdbSettingsDataStore,
-    private val metaPreviewEnricher: MetaPreviewEnricher
+    private val metaPreviewEnricher: MetaPreviewEnricher,
+    private val profiles: com.nuvio.tv.core.profile.ProfileManager,
+    private val ratings: com.nuvio.tv.core.ratinglimit.RatingLimitGate
 ) {
     suspend fun load(selectedKeys: List<String>): List<AmbientSlide> = coroutineScope {
+        val owner = profiles.activeProfileId.value
+        val revision = profiles.profileSelectionRevision.value
+        if (!profiles.activeProfileReady.value || profiles.savedActiveProfileId() != owner)
+            return@coroutineScope emptyList()
         val addons = addonRepository.getInstalledAddons().first().enabledAddons() +
             serverCatalog.addons.first()
         val catalogs = addons.ambientCatalogs()
@@ -51,14 +57,20 @@ class AmbientSlideLoader @Inject constructor(
         val hideUnreleased = layoutPreferenceDataStore.hideUnreleasedContent.first()
 
         val rows = chosen.map { entry -> async { fetchItems(entry, hideUnreleased) } }.awaitAll()
-        val items = rows.interleave().distinctBy { "${it.apiType}:${it.id}" }.take(MAX_SLIDES)
+        val rawItems = rows.interleave().distinctBy { "${it.apiType}:${it.id}" }.take(MAX_SLIDES)
+        val limit = ratings.limitFor(owner)
+        val items = if (limit == null) rawItems else ratings.keepFitting(limit,
+            rawItems.filter { AmbientTrailerPolicy.identifiedId(it.id, it.imdbId, it.apiType) != null }
+        ) { item -> requireNotNull(AmbientTrailerPolicy.identifiedId(item.id, item.imdbId, item.apiType)) to item.apiType }
 
         val tmdbSettings = tmdbSettingsDataStore.settings.value
         val useTmdb = tmdbSettings.enabled &&
             (tmdbSettings.useArtwork || tmdbSettings.useBasicInfo || tmdbSettings.useDetails)
         val enriched = if (useTmdb) metaPreviewEnricher.enrich(items, tmdbSettings) else items
 
-        enriched.mapNotNull { it.toSlide() }.shuffled()
+        if (profiles.activeProfileId.value != owner || profiles.profileSelectionRevision.value != revision ||
+            ratings.limitFor(owner) != limit) return@coroutineScope emptyList()
+        enriched.mapNotNull { it.toSlide(owner, revision) }.shuffled()
     }
 
     private suspend fun fetchItems(entry: AmbientCatalog, hideUnreleased: Boolean): List<MetaPreview> {
@@ -83,7 +95,7 @@ class AmbientSlideLoader @Inject constructor(
         return (0 until longest).flatMap { index -> mapNotNull { it.getOrNull(index) } }
     }
 
-    private fun MetaPreview.toSlide(): AmbientSlide? {
+    private fun MetaPreview.toSlide(owner: Int, revision: Long): AmbientSlide? {
         val backdrop = background?.takeIf { it.isNotBlank() }
             ?: landscapePoster?.takeIf { it.isNotBlank() }
             ?: return null
@@ -92,7 +104,14 @@ class AmbientSlideLoader @Inject constructor(
             title = name,
             backdropUrl = backdrop,
             logoUrl = logo?.takeIf { it.isNotBlank() },
-            genres = genres.take(MAX_GENRES).map { localizedGenreLabel(context, it) }
+            genres = genres.take(MAX_GENRES).map { localizedGenreLabel(context, it) },
+            trailerId = AmbientTrailerPolicy.identifiedId(id, imdbId, apiType),
+            trailerType = apiType,
+            trailerYear = releaseInfo?.take(4)?.takeIf { it.matches(Regex("[0-9]{4}")) },
+            trailerImdbId = AmbientTrailerPolicy.identifiedId(id, imdbId, apiType)?.takeIf { it.startsWith("tt") },
+            trailerYtIds = trailerYtIds,
+            profileId = owner,
+            profileRevision = revision
         )
     }
 }

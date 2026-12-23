@@ -38,6 +38,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -99,7 +100,6 @@ import com.nuvio.tv.ui.util.rememberLongPressKeyTracker
 import com.nuvio.tv.ui.v2.appearance.LocalV2Appearance
 import com.nuvio.tv.ui.v2.appearance.V2Atmosphere
 import com.nuvio.tv.ui.v2.components.GlassRole
-import com.nuvio.tv.ui.v2.components.NuvioGlassSurface
 import com.nuvio.tv.ui.v2.components.nuvioControlSurface
 import com.nuvio.tv.ui.v2.components.nuvioGlass
 import com.nuvio.tv.ui.v2.components.nuvioV2Focus
@@ -139,19 +139,38 @@ fun CalendarScreen(
     onOpenTitle: (CalendarRow) -> Unit,
     onWatch: (CalendarWatchTarget) -> Unit = {}
 ) {
-    val uiState by viewModel.uiState.collectAsState()
+    val profileId by viewModel.activeProfileId.collectAsState()
+    key(profileId) {
+        CalendarScreenContent(viewModel, profileId, showBuiltInHeader, onOpenTitle, onWatch)
+    }
+}
+
+@Composable
+private fun CalendarScreenContent(
+    viewModel: CalendarViewModel,
+    profileId: Int?,
+    showBuiltInHeader: Boolean,
+    onOpenTitle: (CalendarRow) -> Unit,
+    onWatch: (CalendarWatchTarget) -> Unit
+) {
+    val state by viewModel.uiState.collectAsState()
+    val uiState = state.takeIf { it.profileId == profileId } ?: CalendarUiState()
     val viewMode by viewModel.viewMode.collectAsState()
-    val focus by viewModel.focus.collectAsState()
+    val focused by viewModel.focus.collectAsState()
+    val focus = focused.takeIf { uiState.phase == CalendarPhase.READY }
     val v2 = LocalV2Appearance.current
     val performance = LocalVisualQuality.current.tier == VisualQualityTier.PERFORMANCE
     val formats = rememberCalendarFormats()
-    var optionsRow by remember { mutableStateOf<CalendarRow?>(null) }
+    var optionsRow by remember(profileId) { mutableStateOf<CalendarRow?>(null) }
     val modeFocusRequester = remember { FocusRequester() }
+    val filterRequester = remember { FocusRequester() }
+    var showFilters by remember(profileId) { mutableStateOf(false) }
+    var radarDismissed by remember(profileId) { mutableStateOf(emptySet<String>()) }
     val scope = rememberCoroutineScope()
-    var finding by remember { mutableStateOf<CalendarRow?>(null) }
+    var finding by remember(profileId) { mutableStateOf<CalendarRow?>(null) }
     DisposableEffect(viewModel) {
         viewModel.onScreenShown()
-        onDispose { viewModel.cancelMovieReleases() }
+        onDispose { viewModel.onScreenHidden() }
     }
     BackHandler(enabled = finding != null) { finding = null }
 
@@ -163,7 +182,7 @@ fun CalendarScreen(
 
     val open: (CalendarRow) -> Unit = { row ->
         HeroBackdropState.update(viewModel.focus.value?.takeIf { it.row.titleKey == row.titleKey }?.details?.backdrop ?: row.backdrop)
-        viewModel.onTitleOpened()
+        viewModel.onTitleOpened(row)
         onOpenTitle(row)
     }
     val watch: (CalendarRow) -> Unit = { row ->
@@ -173,14 +192,18 @@ fun CalendarScreen(
             if (finding?.key != row.key) return@launch
             finding = null
             if (target != null) {
-                viewModel.onTitleOpened()
+                viewModel.onTitleOpened(row)
                 onWatch(target)
             } else open(row)
         }
     }
 
-    Box(Modifier.fillMaxSize().background(NuvioTheme.colors.Background)) {
-        if (v2 != null) V2Atmosphere(background = v2.settingsBackground)
+    val tones = com.nuvio.tv.ui.v2.appearance.cinematicTones()
+    Box(Modifier.fillMaxSize().background(tones.surfaceBrush())) {
+        if (v2 != null) {
+            V2Atmosphere(background = v2.settingsBackground)
+            Box(Modifier.matchParentSize().background(tones.surfaceBrush(tones.opacity - .50f)))
+        }
         if (v2 == null && viewMode == CalendarViewMode.WEEK && uiState.phase == CalendarPhase.READY) {
             CalendarPageBackdrop(backdrop)
         }
@@ -197,10 +220,43 @@ fun CalendarScreen(
                 formats = formats,
                 viewMode = viewMode,
                 modeFocusRequester = modeFocusRequester,
-                onViewMode = viewModel::setViewMode,
+                onToday = viewModel::selectToday,
+                filterRequester = filterRequester,
+                onFilter = { showFilters = true },
+                onViewMode = { viewModel.setViewMode(it, formats.firstDayOfWeek) },
                 onWindowDays = viewModel::setWindowDays
             )
-            if (uiState.movieReleasesUnavailable) {
+            val radar = uiState.signatureRadar.filterNot { it.key in radarDismissed }
+            if (viewMode == CalendarViewMode.WEEK && uiState.phase == CalendarPhase.READY &&
+                profileId != null && radar.isNotEmpty()) {
+                Text(stringResource(R.string.signature_radar_title),
+                    style = MaterialTheme.typography.labelMedium, color = NuvioTheme.colors.TextSecondary)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    radar.forEach { row ->
+                        val upcoming = row.status.hasBell
+                        val label = if (row.label == CalendarEpisodeLabel.SEASON_PREMIERE)
+                            R.string.signature_radar_season else R.string.signature_radar_episode
+                        Button(onClick = {
+                            radarDismissed = radarDismissed + row.key
+                            open(row)
+                        }, modifier = Modifier.weight(1f)) {
+                            Column {
+                                Text(row.name.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(stringResource(label) + " / " +
+                                    stringResource(if (upcoming) R.string.signature_radar_upcoming else R.string.signature_radar_available),
+                                    style = MaterialTheme.typography.labelSmall, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
+            if (uiState.refreshFailed && uiState.phase == CalendarPhase.READY) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(stringResource(R.string.calendar_sources_partial), style = MaterialTheme.typography.bodySmall)
+                    Button(onClick = viewModel::retryCalendar) { Text(stringResource(R.string.calendar_retry)) }
+                }
+            } else if (uiState.movieReleasesUnavailable) {
                 Button(onClick = viewModel::loadMovieReleases) {
                     Text(stringResource(R.string.calendar_br_release_retry))
                 }
@@ -224,7 +280,14 @@ fun CalendarScreen(
                             onOpen = open,
                             onOptions = { optionsRow = it }
                         )
-                        CalendarViewMode.LIST -> CalendarListView(
+                        CalendarViewMode.LIST -> if (uiState.list.isEmpty) {
+                            EmptyScreenState(
+                                title = stringResource(R.string.calendar_filtered_empty),
+                                subtitle = stringResource(uiState.filter.labelRes),
+                                icon = Icons.Default.CalendarMonth,
+                                height = 250.dp
+                            )
+                        } else CalendarListView(
                             viewModel = viewModel,
                             uiState = uiState,
                             focus = focus,
@@ -245,7 +308,7 @@ fun CalendarScreen(
                             tabsRequester = modeFocusRequester
                         )
                     }
-                    else -> CalendarStateMessage(uiState, modeFocusRequester)
+                    else -> CalendarStateMessage(uiState, modeFocusRequester, viewModel::retryCalendar)
                 }
             }
             TvdbCreditLine(
@@ -267,6 +330,17 @@ fun CalendarScreen(
         )
     }
 
+    if (showFilters) {
+        val close = {
+            showFilters = false
+            scope.launch { filterRequester.requestFocusAfterFrames() }
+            Unit
+        }
+        CalendarFilterDialog(uiState.filter, uiState.availableFilters, close) {
+            viewModel.setFilter(it)
+            close()
+        }
+    }
     optionsRow?.let { row ->
         CalendarOptionsDialog(
             row = row,
@@ -286,6 +360,9 @@ private fun CalendarHeader(
     formats: CalendarFormats,
     viewMode: CalendarViewMode,
     modeFocusRequester: FocusRequester,
+    onToday: () -> Unit,
+    filterRequester: FocusRequester,
+    onFilter: () -> Unit,
     onViewMode: (CalendarViewMode) -> Unit,
     onWindowDays: (Int) -> Unit
 ) {
@@ -296,12 +373,13 @@ private fun CalendarHeader(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
-            Text(
+            if (showBuiltInHeader) Text(
                 text = stringResource(R.string.calendar_title),
                 style = MaterialTheme.typography.headlineMedium,
-                color = if (showBuiltInHeader) NuvioTheme.colors.TextPrimary else Color.Transparent,
+                color = NuvioTheme.colors.TextPrimary,
                 fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.5.sp
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             uiState.zone?.let { zone ->
                 val name = remember(zone, uiState.now, formats.locale) {
@@ -319,7 +397,10 @@ private fun CalendarHeader(
                 )
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.md)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xs)) {
+            Button(onClick = onToday, enabled = uiState.today != null) {
+                Text(stringResource(R.string.calendar_section_today))
+            }
             if (uiState.brazilMovieReleases) {
                 val windows = listOf(30, 60, 90)
                 val displayedDays = uiState.windowDays
@@ -327,6 +408,13 @@ private fun CalendarHeader(
                 Button(onClick = { onWindowDays(nextDays) }) {
                     Text(stringResource(R.string.calendar_br_release_days, displayedDays))
                 }
+            }
+            Button(
+                onClick = onFilter,
+                modifier = Modifier.focusRequester(filterRequester),
+                enabled = uiState.phase != CalendarPhase.LOADING
+            ) {
+                Text(stringResource(uiState.filter.labelRes))
             }
             CalendarViewMode.entries.forEach { mode ->
                 val selected = mode == viewMode
@@ -377,7 +465,7 @@ private fun CalendarHeader(
 @Composable
 private fun CalendarPageBackdrop(url: String?) {
     if (url.isNullOrBlank()) return
-    val background = NuvioTheme.colors.Background
+    val background = com.nuvio.tv.ui.v2.appearance.cinematicTones().base
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.align(Alignment.TopEnd).fillMaxWidth(0.72f).fillMaxHeight(0.72f)) {
             CalendarArtImage(url = url, modifier = Modifier.fillMaxSize())
@@ -396,7 +484,7 @@ private fun CalendarPageBackdrop(url: String?) {
 }
 
 @Composable
-private fun CalendarStateMessage(uiState: CalendarUiState, modeFocusRequester: FocusRequester) {
+private fun CalendarStateMessage(uiState: CalendarUiState, modeFocusRequester: FocusRequester, retry: () -> Unit) {
     LaunchedEffect(uiState.phase) { modeFocusRequester.requestFocusAfterFrames() }
     when (uiState.phase) {
         CalendarPhase.LOADING -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingIndicator() }
@@ -432,6 +520,15 @@ private fun CalendarStateMessage(uiState: CalendarUiState, modeFocusRequester: F
             icon = Icons.Default.CalendarMonth,
             height = 320.dp
         )
+        CalendarPhase.UNAVAILABLE -> Column(
+            Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(stringResource(R.string.calendar_sources_unavailable))
+            Spacer(Modifier.height(12.dp))
+            Button(onClick = retry) { Text(stringResource(R.string.calendar_retry)) }
+        }
         CalendarPhase.READY -> Unit
     }
 }
@@ -568,29 +665,41 @@ private fun CalendarSectionHeading(entry: CalendarHeaderEntry, formats: Calendar
         CalendarSectionKind.NO_DATE ->
             stringResource(R.string.calendar_section_no_date) to stringResource(R.string.calendar_section_no_date_hint)
     }
-    Row(
+    val highlightedDate = entry.kind == CalendarSectionKind.TODAY ||
+        entry.kind == CalendarSectionKind.TOMORROW || entry.kind == CalendarSectionKind.DAY
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = NuvioTheme.spacing.xs, top = NuvioTheme.spacing.md, bottom = NuvioTheme.spacing.xxs),
-        horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
+        verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xs)
     ) {
-        Text(
-            text = main,
-            modifier = Modifier.alignByBaseline(),
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = NuvioTheme.colors.TextPrimary,
-            maxLines = 1
-        )
-        hint?.let {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
+        ) {
             Text(
-                text = it,
+                text = main,
                 modifier = Modifier.alignByBaseline(),
-                style = MaterialTheme.typography.bodySmall,
-                color = NuvioTheme.colors.TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = if (highlightedDate) NuvioTheme.colors.Secondary else NuvioTheme.colors.TextPrimary,
+                maxLines = 1
             )
+            hint?.let {
+                Text(
+                    text = it,
+                    modifier = Modifier.alignByBaseline(),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = if (highlightedDate) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (highlightedDate) NuvioTheme.colors.TextPrimary else NuvioTheme.colors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(40.dp).height(2.dp).background(NuvioTheme.colors.Secondary))
+            Box(Modifier.weight(1f).height(1.dp).background(NuvioTheme.colors.Secondary.copy(alpha = 0.24f)))
         }
     }
 }
@@ -904,6 +1013,7 @@ internal fun calendarRowLine(row: CalendarRow): String = when (row.kind) {
     }
     CalendarRowKind.FILM_BR_RELEASE -> stringResource(R.string.calendar_film_br_release)
     CalendarRowKind.FILM_CINEMA -> stringResource(R.string.calendar_film_cinema)
+    CalendarRowKind.FILM_PHYSICAL -> stringResource(R.string.calendar_film_physical)
     CalendarRowKind.FILM_DIGITAL -> stringResource(R.string.calendar_film_digital)
     CalendarRowKind.SHOW -> when (row.showStatus) {
         CalendarShowStatus.IN_PRODUCTION -> stringResource(R.string.calendar_show_in_production)
@@ -958,9 +1068,9 @@ internal fun CalendarSidePanel(
     val shape = RoundedCornerShape(if (v2) NuvioTheme.radii.xxl else NuvioTheme.radii.md)
     val container: @Composable (@Composable () -> Unit) -> Unit = { content ->
         if (v2) {
-            NuvioGlassSurface(GlassRole.PANEL, modifier, shape = shape) { content() }
+            Box(modifier.nuvioGlass(GlassRole.PANEL, shape = shape, cinematicPageSurface = true)) { content() }
         } else {
-            Box(modifier.clip(shape).background(NuvioTheme.colors.BackgroundCard)) { content() }
+            Box(modifier.clip(shape).background(com.nuvio.tv.ui.v2.appearance.cinematicTones().surfaceBrush())) { content() }
         }
     }
     val row = focus?.row ?: return
@@ -978,7 +1088,7 @@ internal fun CalendarSidePanel(
                 )
                 Box(Modifier.fillMaxSize().background(calendarArtScrim()))
                 CalendarLogo(
-                    logo = row.logo ?: details?.logo,
+                    logo = details?.logo ?: row.logo,
                     name = row.name,
                     height = 36.dp,
                     maxWidth = 220.dp,
@@ -990,14 +1100,6 @@ internal fun CalendarSidePanel(
                 Modifier.fillMaxWidth().padding(NuvioTheme.spacing.sidePanel.inner),
                 verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
             ) {
-                Text(
-                    text = row.name ?: stringResource(R.string.calendar_unknown_title),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = NuvioTheme.colors.TextPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
                 val releaseLine = listOfNotNull(
                     calendarWhenLine(row, formats, today),
                     calendarRowLine(row).takeIf { it.isNotBlank() && it != row.name }
@@ -1027,12 +1129,12 @@ internal fun CalendarSidePanel(
                     )
                 }
                 details?.synopsis?.let {
-                    Text(
+                    com.nuvio.tv.ui.components.AutoScrollingText(
                         text = it,
                         style = MaterialTheme.typography.bodyMedium,
                         color = NuvioTheme.colors.TextSecondary,
                         maxLines = 4,
-                        overflow = TextOverflow.Ellipsis
+                        autoScrollEnabled = true
                     )
                 }
                 CalendarPanelActions(row, performance, onWatch, onOpen, onBell)
@@ -1092,7 +1194,7 @@ private fun CalendarPanelActions(
 ) {
     val out = row.status == CalendarRowStatus.WATCHED || row.status == CalendarRowStatus.NOT_WATCHED
     Row(horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm), verticalAlignment = Alignment.CenterVertically) {
-        if (out && row.kind != CalendarRowKind.FILM_CINEMA && row.kind != CalendarRowKind.SHOW) {
+        if (out && row.kind !in setOf(CalendarRowKind.FILM_CINEMA, CalendarRowKind.FILM_PHYSICAL, CalendarRowKind.SHOW)) {
             CalendarPanelAction(stringResource(R.string.calendar_reminder_watch_now), Icons.Default.PlayArrow, performance) { onWatch(row) }
         }
         CalendarPanelAction(
@@ -1171,6 +1273,37 @@ private fun CalendarNextRow(
     }
 }
 
+private val CalendarFilter.labelRes: Int
+    get() = when (this) {
+        CalendarFilter.ALL -> R.string.calendar_filter_all
+        CalendarFilter.SHOWS -> R.string.calendar_filter_shows
+        CalendarFilter.FILMS -> R.string.calendar_filter_films
+        CalendarFilter.ANIME -> R.string.calendar_filter_anime
+        CalendarFilter.CINEMA -> R.string.calendar_filter_cinema
+        CalendarFilter.DIGITAL -> R.string.calendar_filter_digital
+        CalendarFilter.PHYSICAL -> R.string.calendar_filter_physical
+    }
+
+@Composable
+private fun CalendarFilterDialog(
+    active: CalendarFilter,
+    available: Set<CalendarFilter>,
+    onDismiss: () -> Unit,
+    onSelect: (CalendarFilter) -> Unit
+) {
+    val selectedRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { selectedRequester.requestFocusAfterFrames() }
+    NuvioDialog(onDismiss = onDismiss, title = stringResource(R.string.calendar_filter_title), cinematicPageSurface = true) {
+        CalendarFilter.entries.filter { it in available }.forEach { filter ->
+            PanelActionRow(
+                label = stringResource(filter.labelRes),
+                focusRequester = selectedRequester.takeIf { filter == active },
+                onClick = { onSelect(filter) }
+            )
+        }
+    }
+}
+
 @Composable
 private fun CalendarOptionsDialog(
     row: CalendarRow,
@@ -1184,7 +1317,8 @@ private fun CalendarOptionsDialog(
     NuvioDialog(
         onDismiss = onDismiss,
         title = row.name ?: stringResource(R.string.calendar_unknown_title),
-        subtitle = stringResource(R.string.calendar_options_subtitle)
+        subtitle = stringResource(R.string.calendar_options_subtitle),
+        cinematicPageSurface = true
     ) {
         PanelActionRow(
             label = stringResource(if (row.isFilm) R.string.calendar_action_open_film else R.string.calendar_action_open_show),

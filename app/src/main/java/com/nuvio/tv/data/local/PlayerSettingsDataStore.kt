@@ -1,11 +1,13 @@
 package com.nuvio.tv.data.local
 
+import com.nuvio.tv.core.player.PlaybackLanguageChoice
 import com.nuvio.tv.BuildConfig
 import com.nuvio.tv.domain.model.SubtitleFont
 import android.util.Log
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
@@ -17,11 +19,21 @@ import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.core.player.BufferAhead
 import com.nuvio.tv.core.player.BufferSizing
 import com.nuvio.tv.core.player.LastPlaybackDiagnostics
+import com.nuvio.tv.core.player.CinemaDeliveryScope
+import com.nuvio.tv.core.player.CinemaDeliveryObservation
+import com.nuvio.tv.core.player.CinemaDeliveryLedger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import com.nuvio.tv.core.backup.OnlineRestoreWindow
+import java.io.IOException
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.collect
@@ -49,6 +61,7 @@ data class SubtitleLanguage(
 val SubtitleLanguage.displayName: String
     get() = languageCodeToName(code)
 
+internal const val PLAYBACK_DIAGNOSTICS_FEATURE = "playback_diagnostics_local"
 const val SUBTITLE_LANGUAGE_FORCED = "forced"
 
 object SubtitleLanguageOption {
@@ -145,6 +158,15 @@ val AVAILABLE_TMDB_LANGUAGES = AVAILABLE_SUBTITLE_LANGUAGES + listOf(
 /**
  * Data class representing subtitle style settings
  */
+data class AssSubtitleStyleSettings(
+    val size: Int = 100,
+    val customizeInMpv: Boolean = false,
+    val verticalOffset: Int = 5,
+    val importedFontId: String? = null
+) {
+    internal fun normalized() = copy(size = size.coerceIn(50, 200), verticalOffset = verticalOffset.coerceIn(-20, 50))
+}
+
 data class SubtitleStyleSettings(
     val preferredLanguage: String = "en",
     val isPreferredLanguageSystemDefault: Boolean = true,
@@ -174,8 +196,21 @@ data class SubtitleStyleSettings(
     val hdrBrightness: Int = HDR_BRIGHTNESS_DEFAULT, // 0-100, see hdrBrightnessFactor
     val hdrDimPlayerControls: Boolean = false,
     val shadowDepth: Int = DEFAULT_SUBTITLE_SHADOW_DEPTH,
-    val importedFontId: String? = null
+    val importedFontId: String? = null,
+    val ass: AssSubtitleStyleSettings = AssSubtitleStyleSettings()
 ) {
+    internal fun forMpvTrack(isAss: Boolean): SubtitleStyleSettings {
+        if (!isAss) return this
+        val custom = ass.takeIf { it.customizeInMpv }?.normalized()
+        return SubtitleStyleSettings(
+            size = custom?.size ?: 100,
+            verticalOffset = custom?.verticalOffset ?: 0,
+            importedFontId = custom?.importedFontId,
+            stripSdh = stripSdh,
+            ass = ass
+        )
+    }
+
     val effectiveEdgeStyle: SubtitleEdgeStyle
         get() = edgeStyle ?: if (outlineEnabled) SubtitleEdgeStyle.OUTLINE else SubtitleEdgeStyle.NONE
 
@@ -388,12 +423,15 @@ data class PlayerSettings(
     /** Extra wait after a refresh rate change, in seconds; 0 = Auto (two seconds, then until HDMI audio is back). */
     val afrSettleDelaySeconds: Int = 0,
     // Stream selection settings
+    val askPlaybackLanguage: Boolean = false,
+    val preferredSessionLanguage: PlaybackLanguageChoice = PlaybackLanguageChoice.DEFAULT,
+    val previewSessionLanguage: PlaybackLanguageChoice = PlaybackLanguageChoice.DEFAULT,
     val streamAutoPlayMode: StreamAutoPlayMode = StreamAutoPlayMode.MANUAL,
     val streamAutoPlaySource: StreamAutoPlaySource = StreamAutoPlaySource.ALL_SOURCES,
     val streamAutoPlaySelectedAddons: Set<String> = emptySet(),
     val streamAutoPlaySelectedPlugins: Set<String> = emptySet(),
     val streamAutoPlayRegex: String = "",
-    val streamListSort: StreamListSort = StreamListSort.SOURCE_ORDER,
+    val streamListSort: StreamListSort = StreamListSort.BEST_QUALITY_FIRST,
     // Fork: default OFF until validated against the passthrough audio lifecycle.
     val postPlayRecommendationsEnabled: Boolean = false,
     val postPlayMovieThresholdPercent: Int = DEFAULT_POST_PLAY_MOVIE_THRESHOLD_PERCENT,
@@ -566,7 +604,12 @@ enum class StreamAutoPlayMode {
 }
 
 enum class StreamListSort {
-    SOURCE_ORDER, BEST_QUALITY_FIRST
+    SOURCE_ORDER, BEST_QUALITY_FIRST;
+
+    companion object {
+        internal fun fromStoredValue(value: String?): StreamListSort =
+            entries.firstOrNull { it.name == value } ?: BEST_QUALITY_FIRST
+    }
 }
 
 enum class StreamAutoPlaySource {
@@ -886,6 +929,9 @@ class PlayerSettingsDataStore @Inject constructor(
     private val frameRateMatchingModeKey = stringPreferencesKey("frame_rate_matching_mode")
     private val resolutionMatchingEnabledKey = booleanPreferencesKey("resolution_matching_enabled")
     private val afrSettleDelaySecondsKey = intPreferencesKey("afr_settle_delay_seconds")
+    private val askPlaybackLanguageKey = booleanPreferencesKey("ask_playback_language")
+    private val fixedLanguageKey = stringPreferencesKey("preferred_session_language")
+    private val previewLanguageKey = stringPreferencesKey("preview_session_language")
     private val streamAutoPlayModeKey = stringPreferencesKey("stream_auto_play_mode")
     private val streamAutoPlaySourceKey = stringPreferencesKey("stream_auto_play_source")
     private val streamAutoPlaySelectedAddonsKey = stringSetPreferencesKey("stream_auto_play_selected_addons")
@@ -935,6 +981,44 @@ class PlayerSettingsDataStore @Inject constructor(
     private val parallelChunkSizeKbKey = intPreferencesKey("parallel_chunk_size_kb")
     private val enableHttp2Key = booleanPreferencesKey("enable_http2")
     private val lastPlaybackDiagnosticsKey = stringPreferencesKey("last_playback_diagnostics_json")
+    private val diagnosticsMigrationDone = booleanPreferencesKey("migration_playback_diagnostics_local_v1")
+    private val cinemaDeliveryLedgerKey = stringPreferencesKey("cinema_delivery_local_v1")
+    private val cinemaDeliveryConsentKey = booleanPreferencesKey("cinema_delivery_consent_local_v1")
+
+    private fun diagnosticsStore(profileId: Int) = factory.get(profileId, PLAYBACK_DIAGNOSTICS_FEATURE)
+
+    private fun decodeDiagnostics(prefs: Preferences): LastPlaybackDiagnostics =
+        (prefs.asMap()[lastPlaybackDiagnosticsKey] as? String)
+            ?.takeIf { it.isNotBlank() }?.let(LastPlaybackDiagnostics::fromJson) ?: LastPlaybackDiagnostics.EMPTY
+
+    // Called under the restore window lease. Copy first, verify the durable destination,
+    // then remove only the exact legacy value. Interrupted cleanup is safe to retry.
+    private suspend fun migratePlaybackDiagnostics(
+        settings: androidx.datastore.core.DataStore<Preferences>,
+        diagnostics: androidx.datastore.core.DataStore<Preferences>
+    ) {
+        val legacy = settings.data.first().asMap()[lastPlaybackDiagnosticsKey]
+        val initial = diagnostics.data.first()
+        if (initial[diagnosticsMigrationDone] != true) {
+            diagnostics.edit { prefs ->
+                if (prefs[diagnosticsMigrationDone] != true) {
+                    val candidate = (legacy as? String)?.takeIf { it.isNotBlank() }
+                    if (decodeDiagnostics(prefs) == LastPlaybackDiagnostics.EMPTY &&
+                        candidate != null && LastPlaybackDiagnostics.fromJson(candidate) != LastPlaybackDiagnostics.EMPTY) {
+                        prefs[lastPlaybackDiagnosticsKey] = candidate
+                    }
+                    prefs[diagnosticsMigrationDone] = true
+                }
+            }
+        }
+        val verified = diagnostics.data.first()
+        check(verified[diagnosticsMigrationDone] == true) { "Diagnostic migration not committed" }
+        if (legacy != null) {
+            settings.edit { prefs ->
+                if (prefs.asMap()[lastPlaybackDiagnosticsKey] == legacy) prefs.remove(lastPlaybackDiagnosticsKey)
+            }
+        }
+    }
 
     private val enableBufferLogsKey = booleanPreferencesKey("enable_buffer_logs")
     private val resizeModeKey = intPreferencesKey("resize_mode")
@@ -949,6 +1033,10 @@ class PlayerSettingsDataStore @Inject constructor(
     private val subtitlePreferAddonKey = booleanPreferencesKey("subtitle_prefer_addon")
     private val subtitleStripSdhKey = booleanPreferencesKey("subtitle_strip_sdh")
     private val subtitleSizeKey = intPreferencesKey("subtitle_size")
+    private val assSubtitleSizeKey = intPreferencesKey("ass_subtitle_size")
+    private val assSubtitleMpvOverrideKey = booleanPreferencesKey("ass_subtitle_mpv_override")
+    private val assSubtitleOffsetKey = intPreferencesKey("ass_subtitle_offset")
+    private val assSubtitleFontKey = stringPreferencesKey("ass_subtitle_imported_font")
     private val subtitleBitmapSizeKey = intPreferencesKey("subtitle_bitmap_size")
     private val subtitleVerticalOffsetKey = intPreferencesKey("subtitle_vertical_offset")
     private val subtitleBoldKey = booleanPreferencesKey("subtitle_bold")
@@ -979,6 +1067,7 @@ class PlayerSettingsDataStore @Inject constructor(
     private val retainBackBufferFromKeyframeKey = booleanPreferencesKey("retain_back_buffer_from_keyframe")
     private val nuvioPerformanceModeEnabledKey = booleanPreferencesKey("nuvio_performance_mode_enabled")
     private val assessmentRevertSnapshotKey = stringPreferencesKey("assessment_revert_snapshot")
+    private val ciAuraActiveKey = booleanPreferencesKey("ci_aura_active")
 
     private val migrationLoadControlDefaultsAlignedDoneKey = booleanPreferencesKey("migration_load_control_defaults_aligned_done")
     private val migrationLoadControlDefaultsRetunedDoneKey = booleanPreferencesKey("migration_load_control_defaults_retuned_done")
@@ -995,16 +1084,24 @@ class PlayerSettingsDataStore @Inject constructor(
     private val migrationBufferBudgetManagedExoDoneKey = booleanPreferencesKey("migration_buffer_budget_managed_exo_done")
     private val migrationVodCacheBackBufferZeroedDoneKey = booleanPreferencesKey("migration_vod_cache_back_buffer_zeroed_done")
     init {
-        com.nuvio.tv.core.stream.StreamPrefetchCache.bindProfile { profileManager.activeProfileId.value }
+        com.nuvio.tv.core.stream.StreamPrefetchCache.bindProfile {
+            profileManager.activeProfileId.value.takeIf { profileManager.activeProfileReady.value } to
+                profileManager.profileSelectionRevision.value
+        }
         ioScope.launch {
-            profileManager.activeProfileId.flatMapLatest { pid ->
-                com.nuvio.tv.core.stream.StreamPrefetchCache.updatePolicy(pid, false)
-                store(pid).data.map { prefs -> pid to (prefs[speculativeStreamSearchEnabledKey] ?: false) }
-            }.collect { (pid, enabled) ->
-                if (pid == profileManager.activeProfileId.value) {
-                    com.nuvio.tv.core.stream.StreamPrefetchCache.updatePolicy(pid, enabled)
+            kotlinx.coroutines.flow.combine(
+                profileManager.activeProfileId, profileManager.activeProfileReady, profileManager.profileSelectionRevision
+            ) { id, ready, revision -> Triple(id, ready, revision) }
+                .flatMapLatest { (id, ready, revision) ->
+                    com.nuvio.tv.core.stream.StreamPrefetchCache.updatePolicy(id, false, revision)
+                    if (!ready) kotlinx.coroutines.flow.emptyFlow() else store(id).data.map { prefs ->
+                        Triple(id, revision, prefs[speculativeStreamSearchEnabledKey] ?: false)
+                    }
+                }.collect { (id, revision, enabled) ->
+                    if (id == profileManager.activeProfileId.value && revision == profileManager.profileSelectionRevision.value) {
+                        com.nuvio.tv.core.stream.StreamPrefetchCache.updatePolicy(id, enabled, revision)
+                    }
                 }
-            }
         }
         ioScope.launch {
             profileManager.activeProfileId.collect { pid ->
@@ -1406,6 +1503,10 @@ class PlayerSettingsDataStore @Inject constructor(
                 } ?: if (prefs[frameRateMatchingKey] == true) FrameRateMatchingMode.START_STOP else FrameRateMatchingMode.OFF,
                 resolutionMatchingEnabled = prefs[resolutionMatchingEnabledKey] ?: false,
                 afrSettleDelaySeconds = (prefs[afrSettleDelaySecondsKey] ?: 0).coerceIn(0, AFR_SETTLE_DELAY_MAX_SECONDS),
+                askPlaybackLanguage = prefs[askPlaybackLanguageKey] ?: false,
+                preferredSessionLanguage = if (prefs[askPlaybackLanguageKey] == true) PlaybackLanguageChoice.DEFAULT
+                    else PlaybackLanguageChoice.fromRoute(prefs[fixedLanguageKey]) ?: PlaybackLanguageChoice.DEFAULT,
+                previewSessionLanguage = PlaybackLanguageChoice.fromRoute(prefs[previewLanguageKey]) ?: PlaybackLanguageChoice.DEFAULT,
                 streamAutoPlayMode = prefs[streamAutoPlayModeKey]?.let {
                     runCatching { StreamAutoPlayMode.valueOf(it) }.getOrDefault(StreamAutoPlayMode.MANUAL)
                 } ?: StreamAutoPlayMode.MANUAL,
@@ -1415,9 +1516,7 @@ class PlayerSettingsDataStore @Inject constructor(
                 streamAutoPlaySelectedAddons = prefs[streamAutoPlaySelectedAddonsKey] ?: emptySet(),
                 streamAutoPlaySelectedPlugins = prefs[streamAutoPlaySelectedPluginsKey] ?: emptySet(),
                 streamAutoPlayRegex = prefs[streamAutoPlayRegexKey] ?: "",
-                streamListSort = prefs[streamListSortKey]?.let {
-                    runCatching { StreamListSort.valueOf(it) }.getOrNull()
-                } ?: StreamListSort.SOURCE_ORDER,
+                streamListSort = StreamListSort.fromStoredValue(prefs[streamListSortKey]),
                 postPlayRecommendationsEnabled = prefs[postPlayRecommendationsEnabledKey] ?: false,
                 postPlayMovieThresholdPercent = (prefs[postPlayMovieThresholdPercentKey]
                     ?: PlayerSettings.DEFAULT_POST_PLAY_MOVIE_THRESHOLD_PERCENT).coerceIn(
@@ -1532,6 +1631,7 @@ class PlayerSettingsDataStore @Inject constructor(
                         showOnlyPreferredLanguages = prefs[subtitleShowOnlyPreferredLanguagesKey] ?: false,
                         stripSdh = prefs[subtitleStripSdhKey] ?: false,
                         size = prefs[subtitleSizeKey] ?: SubtitleStyleSettings().size,
+                        ass = readAssStyle(prefs),
                         bitmapSize = (prefs[subtitleBitmapSizeKey] ?: 100).coerceIn(50, 200),
                         verticalOffset = prefs[subtitleVerticalOffsetKey] ?: 5,
                         bold = prefs[subtitleBoldKey] ?: false,
@@ -1570,7 +1670,7 @@ class PlayerSettingsDataStore @Inject constructor(
             Log.w("PlayerSettingsDataStore", "Corrupt preference value, using defaults", e)
             PlayerSettings()
         }
-        }
+        }.distinctUntilChanged()
 
     val useLibass: Flow<Boolean> = profileManager.activeProfileId.flatMapLatest { pid ->
         factory.get(pid, FEATURE).data.onStart { migrateProfile(pid) }
@@ -1585,21 +1685,26 @@ class PlayerSettingsDataStore @Inject constructor(
             try { LibassRenderType.valueOf(it) } catch (e: Exception) { LibassRenderType.OVERLAY_OPEN_GL }
         } ?: LibassRenderType.OVERLAY_OPEN_GL
     }
-    // Decode both values from one preference emission; never mix different saved revisions.
+    // Both stores are re-read under the same lease used by settings edits and diagnostic writes.
+    // The combined emissions are wake-up signals, never a pair from two different saved revisions.
     internal fun assessmentInputValuesForProfile(profileId: Int): Flow<Pair<PlayerSettings, LastPlaybackDiagnostics>> =
-        factory.get(profileId, FEATURE).data.map { prefs ->
-            val settings = readPlayerSettings(flowOf(prefs)).first()
-            val json = prefs[lastPlaybackDiagnosticsKey]
-            val source = if (json.isNullOrBlank()) LastPlaybackDiagnostics.EMPTY else LastPlaybackDiagnostics.fromJson(json)
-            settings to source
-        }
+        combine(playerSettingsForProfile(profileId), lastPlaybackDiagnosticsForProfile(profileId)) { _, _ ->
+            OnlineRestoreWindow.edit {
+                val settings = readPlayerSettings(flowOf(store(profileId).data.first())).first()
+                val source = try { decodeDiagnostics(diagnosticsStore(profileId).data.first()) }
+                catch (_: IOException) { LastPlaybackDiagnostics.EMPTY }
+                settings to source
+            }
+        }.distinctUntilChanged()
 
-    internal fun lastPlaybackDiagnosticsForProfile(profileId: Int): Flow<LastPlaybackDiagnostics> =
-        factory.get(profileId, FEATURE).data.map { prefs ->
-            val json = prefs[lastPlaybackDiagnosticsKey]
-            if (json.isNullOrBlank()) LastPlaybackDiagnostics.EMPTY
-            else LastPlaybackDiagnostics.fromJson(json)
-        }
+    internal fun lastPlaybackDiagnosticsForProfile(profileId: Int): Flow<LastPlaybackDiagnostics> = flow {
+        val settings = store(profileId)
+        val diagnostics = diagnosticsStore(profileId)
+        OnlineRestoreWindow.edit { migratePlaybackDiagnostics(settings, diagnostics) }
+        emitAll(diagnostics.data.map(::decodeDiagnostics).distinctUntilChanged())
+    }.catch { error ->
+        if (error is IOException) emit(LastPlaybackDiagnostics.EMPTY) else throw error
+    }
     val lastPlaybackDiagnostics: Flow<LastPlaybackDiagnostics> = profileManager.activeProfileId.flatMapLatest {
         lastPlaybackDiagnosticsForProfile(it)
     }
@@ -1712,6 +1817,26 @@ class PlayerSettingsDataStore @Inject constructor(
     internal suspend fun setForceOpticalPassthrough(enabled: Boolean, profileId: Int) {
         store(profileId).edit { prefs ->
             prefs[forceOpticalPassthroughKey] = enabled
+        }
+    }
+
+    /** Single profile-scoped transaction: no intermediate mixed surround state. */
+    internal suspend fun setAssessmentAudioPreset(
+        preset: com.nuvio.tv.core.assessment.AssessmentAudioPreset, profileId: Int
+    ) {
+        store(profileId).edit { prefs ->
+            prefs[surroundFormatModeKey] = preset.mode.name
+            prefs[surroundChannelTargetKey] = preset.channels.name
+            prefs[deniedCodecHandlingKey] = preset.handling.name
+            prefs[useSystemPassthroughKey] = preset.systemPassthrough
+            prefs[dtsHdTvPassthroughKey] = preset.dtsHdTv
+            prefs[surroundTvArcSoundbarKey] = preset.arcSoundbar
+            prefs[allowAc3PassthroughKey] = preset.ac3
+            prefs[allowEac3PassthroughKey] = preset.eac3
+            prefs[allowTruehdPassthroughKey] = preset.trueHd
+            prefs[allowDtsPassthroughKey] = preset.dts
+            prefs[allowDtshdPassthroughKey] = preset.dtsHd
+            prefs.remove(allowDtshdPassthroughLegacyKey)
         }
     }
 
@@ -2039,6 +2164,59 @@ class PlayerSettingsDataStore @Inject constructor(
         setFrameRateMatchingMode(
             if (enabled) FrameRateMatchingMode.START_STOP else FrameRateMatchingMode.OFF
         )
+    }
+
+    suspend fun setAskPlaybackLanguage(enabled: Boolean) {
+        val profileId = activeProfileId
+        store(profileId).edit { prefs ->
+            prefs[askPlaybackLanguageKey] = enabled
+            prefs.remove(fixedLanguageKey)
+        }
+    }
+
+    internal data class LanguageEditor(val profile: Int, val revision: Long, val ask: Boolean?, val fixed: String?, val preview: String? = null) {
+        val value: String get() = if (ask == true) "ASK"
+            else (PlaybackLanguageChoice.fromRoute(fixed) ?: PlaybackLanguageChoice.DEFAULT).name
+    }
+
+    internal fun languageEditors(): Flow<LanguageEditor?> = combine(profileManager.activeProfileId,
+        profileManager.activeProfileReady, profileManager.profileSelectionRevision) { id, ready, revision ->
+        (id to revision).takeIf { ready && id > 0 }
+    }.flatMapLatest { owner ->
+        if (owner == null) flowOf(null) else store(owner.first).data.map { prefs ->
+            LanguageEditor(owner.first, owner.second, prefs[askPlaybackLanguageKey], prefs[fixedLanguageKey], prefs[previewLanguageKey])
+        }
+    }
+
+    internal suspend fun saveLanguage(editor: LanguageEditor, value: String): Boolean {
+        val choice = PlaybackLanguageChoice.fromRoute(value)
+        if (choice == null && value != "ASK") return false
+        fun current() = profileManager.activeProfileReady.value && activeProfileId == editor.profile &&
+            profileManager.profileSelectionRevision.value == editor.revision
+        if (!current()) return false
+        var saved = false
+        store(editor.profile).edit { prefs ->
+            if (!current() || editor.ask != prefs[askPlaybackLanguageKey] || editor.fixed != prefs[fixedLanguageKey]) return@edit
+            prefs[askPlaybackLanguageKey] = value == "ASK"
+            if (choice?.usesSessionTracks == true) prefs[fixedLanguageKey] = choice.name
+            else prefs.remove(fixedLanguageKey)
+            saved = true
+        }
+        return saved
+    }
+
+    internal suspend fun savePreviewLanguage(editor: LanguageEditor, value: String): Boolean {
+        val choice = PlaybackLanguageChoice.fromRoute(value)?.takeIf { it.usesSessionTracks } ?: return false
+        fun current() = profileManager.activeProfileReady.value && activeProfileId == editor.profile &&
+            profileManager.profileSelectionRevision.value == editor.revision
+        if (!current()) return false
+        var saved = false
+        store(editor.profile).edit { prefs ->
+            if (!current() || editor.preview != prefs[previewLanguageKey]) return@edit
+            prefs[previewLanguageKey] = choice.name
+            saved = true
+        }
+        return saved
     }
 
     suspend fun setStreamAutoPlayMode(mode: StreamAutoPlayMode) {
@@ -2507,6 +2685,32 @@ class PlayerSettingsDataStore @Inject constructor(
     }
     suspend fun setSubtitleBitmapSize(size: Int) { store().edit { it[subtitleBitmapSizeKey] = size.coerceIn(50, 200) } }
     suspend fun setSubtitleSize(size: Int) { store().edit { it[subtitleSizeKey] = size.coerceIn(50, 200) } }
+
+    internal fun assStyleOwner() =
+        profileManager.activeProfileId.value to profileManager.profileSelectionRevision.value
+
+    internal suspend fun readAssStyle(profileId: Int): AssSubtitleStyleSettings =
+        readAssStyle(store(profileId).data.first())
+
+    private fun readAssStyle(prefs: Preferences) = AssSubtitleStyleSettings(
+        size = prefs[assSubtitleSizeKey] ?: 100,
+        customizeInMpv = prefs[assSubtitleMpvOverrideKey] ?: false,
+        verticalOffset = prefs[assSubtitleOffsetKey] ?: 5,
+        importedFontId = prefs[assSubtitleFontKey]
+    ).normalized()
+
+    suspend fun setAssSubtitleStyle(profileId: Int, style: AssSubtitleStyleSettings, revision: Long? = null) {
+        val normalized = style.normalized()
+        store(profileId).edit { prefs ->
+            if (profileManager.activeProfileId.value != profileId) return@edit
+            if (revision != null && profileManager.profileSelectionRevision.value != revision) return@edit
+            prefs[assSubtitleSizeKey] = normalized.size
+            prefs[assSubtitleMpvOverrideKey] = normalized.customizeInMpv
+            prefs[assSubtitleOffsetKey] = normalized.verticalOffset
+            val imported = normalized.importedFontId
+            if (imported == null) prefs.remove(assSubtitleFontKey) else prefs[assSubtitleFontKey] = imported
+        }
+    }
     suspend fun setSubtitleVerticalOffset(offset: Int) { store().edit { it[subtitleVerticalOffsetKey] = offset.coerceIn(-20, 50) } }
     suspend fun setSubtitleBold(bold: Boolean) { store().edit { it[subtitleBoldKey] = bold } }
     suspend fun setSubtitleTextColor(color: Int) { store().edit { it[subtitleTextColorKey] = color } }
@@ -2779,9 +2983,98 @@ class PlayerSettingsDataStore @Inject constructor(
     internal suspend fun setBufferBudgetManaged(enabled: Boolean, profileId: Int) {
         store(profileId).edit { it[bufferBudgetManagedKey] = enabled }
     }
-    suspend fun setLastPlaybackDiagnostics(diagnostics: LastPlaybackDiagnostics) {
-        if (com.nuvio.tv.core.formatcheck.FormatCheckSession.active) return
-        store().edit { it[lastPlaybackDiagnosticsKey] = diagnostics.toJson() }
+    internal fun cinemaDeliveryConsent(profileId: Int): Flow<Boolean> =
+        diagnosticsStore(profileId).data.map { it[cinemaDeliveryConsentKey] == true }
+            .catch { error -> if (error is IOException) emit(false) else throw error }.distinctUntilChanged()
+
+    /** Explicit device-local consent; revocation atomically discards observations. */
+    internal suspend fun setCinemaDeliveryConsent(profileId: Int, expected: Boolean, enabled: Boolean,
+        ownerCurrent: () -> Boolean, homologated: Boolean = com.nuvio.tv.core.player.CINEMA_AUTOMATIC_HOMOLOGATED): Boolean {
+        fun current() = homologated && profileId > 0 && profileManager.activeProfileId.value == profileId && ownerCurrent()
+        if (!current()) return false
+        return try {
+            OnlineRestoreWindow.edit lease@{
+                if (!current()) return@lease false
+                val target = diagnosticsStore(profileId)
+                var changed = false
+                target.edit write@{ prefs ->
+                    if (!current() || (prefs[cinemaDeliveryConsentKey] == true) != expected) return@write
+                    if (enabled) prefs[cinemaDeliveryConsentKey] = true
+                    else {
+                        prefs.remove(cinemaDeliveryConsentKey)
+                        prefs.remove(cinemaDeliveryLedgerKey)
+                    }
+                    changed = true
+                }
+                val committed = target.data.first()
+                changed && current() && (committed[cinemaDeliveryConsentKey] == true) == enabled &&
+                    (enabled || committed[cinemaDeliveryLedgerKey] == null)
+            }
+        } catch (_: IOException) { false }
+    }
+
+    // No default authorization: automatic selection is not consent to retain learning.
+    internal suspend fun readCinemaDelivery(scope: CinemaDeliveryScope, nowMs: () -> Long,
+        authorizedAndCurrent: () -> Boolean): CinemaDeliveryObservation? {
+        fun current() = scope.valid() && profileManager.activeProfileId.value == scope.profileId &&
+            !com.nuvio.tv.core.formatcheck.FormatCheckSession.active && authorizedAndCurrent()
+        if (!current()) return null
+        return try {
+            OnlineRestoreWindow.edit {
+                if (!current()) return@edit null
+                val prefs = diagnosticsStore(scope.profileId).data.first()
+                if (prefs[cinemaDeliveryConsentKey] != true) return@edit null
+                val raw = prefs.asMap()[cinemaDeliveryLedgerKey] as? String
+                CinemaDeliveryLedger.find(raw,scope,nowMs())?.takeIf { current() }
+            }
+        } catch (_: IOException) { null }
+    }
+
+    internal suspend fun saveCinemaDelivery(value: CinemaDeliveryObservation, nowMs: () -> Long,
+        authorizedAndCurrent: () -> Boolean): Boolean {
+        val scope = value.scope
+        fun current() = scope.valid() && profileManager.activeProfileId.value == scope.profileId &&
+            !com.nuvio.tv.core.formatcheck.FormatCheckSession.active && authorizedAndCurrent()
+        if (!current() || !value.validAt(nowMs())) return false
+        return try {
+            OnlineRestoreWindow.edit lease@{
+                if (!current()) return@lease false
+                val target = diagnosticsStore(scope.profileId)
+                var wrote = false
+                target.edit write@{ prefs ->
+                    if (!current() || prefs[cinemaDeliveryConsentKey] != true) return@write
+                    val raw = prefs.asMap()[cinemaDeliveryLedgerKey] as? String
+                    val merged = CinemaDeliveryLedger.merge(raw,value,nowMs()) ?: return@write
+                    prefs[cinemaDeliveryLedgerKey] = merged
+                    wrote = true
+                }
+                val committed = target.data.first()
+                val raw = committed.asMap()[cinemaDeliveryLedgerKey] as? String
+                wrote && current() && committed[cinemaDeliveryConsentKey] == true &&
+                    CinemaDeliveryLedger.find(raw,scope,nowMs()) == value
+            }
+        } catch (_: IOException) { false }
+    }
+
+    suspend fun setLastPlaybackDiagnostics(
+        diagnostics: LastPlaybackDiagnostics,
+        profileId: Int = profileManager.activeProfileId.value,
+        isCurrent: () -> Boolean = { profileManager.activeProfileId.value == profileId }
+    ) {
+        if (com.nuvio.tv.core.formatcheck.FormatCheckSession.active || !isCurrent()) return
+        OnlineRestoreWindow.edit {
+            if (!isCurrent()) return@edit
+            val settings = store(profileId)
+            val target = diagnosticsStore(profileId)
+            migratePlaybackDiagnostics(settings, target)
+            if (!isCurrent()) return@edit
+            target.edit { prefs ->
+                if (isCurrent() && !com.nuvio.tv.core.formatcheck.FormatCheckSession.active &&
+                    diagnostics.timestampMs >= decodeDiagnostics(prefs).timestampMs) {
+                    prefs[lastPlaybackDiagnosticsKey] = diagnostics.toJson()
+                }
+            }
+        }
     }
     suspend fun setParallelConnectionCount(count: Int) = setParallelConnectionCount(count, profileManager.activeProfileId.value)
 
@@ -2845,6 +3138,23 @@ class PlayerSettingsDataStore @Inject constructor(
         store(profileId).edit { prefs ->
             if (json == null) prefs.remove(assessmentRevertSnapshotKey)
             else prefs[assessmentRevertSnapshotKey] = json
+        }
+    }
+
+    /** Tracks per profile whether CI-AURA recommendations are currently active (false = manual mode). */
+    val ciAuraActive: Flow<Boolean> = profileManager.activeProfileId.flatMapLatest { pid ->
+        ciAuraActiveForProfile(pid)
+    }
+
+    internal fun ciAuraActiveForProfile(profileId: Int): Flow<Boolean> =
+        store(profileId).data.map { prefs -> prefs[ciAuraActiveKey] ?: false }
+
+    suspend fun setCiAuraActive(enabled: Boolean) = setCiAuraActive(enabled, profileManager.activeProfileId.value)
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    internal suspend fun setCiAuraActive(enabled: Boolean, profileId: Int) {
+        store(profileId).edit { prefs ->
+            prefs[ciAuraActiveKey] = enabled
         }
     }
 

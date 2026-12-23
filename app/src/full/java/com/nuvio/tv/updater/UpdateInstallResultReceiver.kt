@@ -28,12 +28,19 @@ class UpdateInstallResultReceiver : BroadcastReceiver() {
         Log.i(TAG, "Session $sessionId status=$status background=$background dm=$withDexMetadata message=$message")
 
         when (status) {
-            PackageInstaller.STATUS_SUCCESS -> Unit
+            PackageInstaller.STATUS_SUCCESS -> if (!background) ManualInstallFeedback.set(ManualInstallPhase.SUCCESS) else Unit
+            PackageInstaller.STATUS_FAILURE_ABORTED -> if (!background) ManualInstallFeedback.set(ManualInstallPhase.IDLE) else Unit
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 if (background) {
                     runCatching { context.packageManager.packageInstaller.abandonSession(sessionId) }
                 } else {
-                    confirmationIntent(intent)?.let { confirm ->
+                    ManualInstallFeedback.set(ManualInstallPhase.CONFIRMATION)
+                    val confirmation = confirmationIntent(intent)
+                    if (confirmation == null) {
+                        runCatching { context.packageManager.packageInstaller.abandonSession(sessionId) }
+                        retryAfterFailure(context, apkFile, background = false, withDexMetadata = false)
+                    }
+                    confirmation?.let { confirm ->
                         runCatching { context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
                             .onFailure {
                                 Log.w(TAG, "Install confirmation screen unavailable", it)
@@ -48,13 +55,20 @@ class UpdateInstallResultReceiver : BroadcastReceiver() {
     }
 
     private fun retryAfterFailure(context: Context, apkFile: File?, background: Boolean, withDexMetadata: Boolean) {
-        if (apkFile == null || !apkFile.exists()) return
+        if (apkFile == null || !apkFile.exists()) {
+            if (!background) ManualInstallFeedback.set(ManualInstallPhase.FAILED)
+            return
+        }
+        if (!background) ManualInstallFeedback.set(ManualInstallPhase.INSTALLING)
         runCatching {
             when {
                 withDexMetadata -> ApkInstaller.install(context, apkFile, background, withDexMetadata = false)
                 !background -> ApkInstaller.launchSystemInstaller(context, apkFile)
             }
-        }.onFailure { Log.w(TAG, "Update install retry failed", it) }
+        }.onFailure {
+            if (!background) ManualInstallFeedback.set(ManualInstallPhase.FAILED)
+            Log.w(TAG, "Update install retry failed", it)
+        }
     }
 
     private fun confirmationIntent(intent: Intent): Intent? =

@@ -8,6 +8,19 @@ class ProfileRecommendationRulesTest {
     private fun row(key: String, from: Int, to: Int, id: String = "film") =
         ProfileRecommendation(key, from, to, id, "movie", "Filme", null, 1L)
 
+    @Test fun titleIndicatorsUseStableViewerAndTitleIdentityOnly() {
+        val outgoing = row("sent", 1, 2).copy(fromServerId = "active", toServerId = "other")
+        val incoming = row("received", 2, 1, "tt123").copy(fromServerId = "other", toServerId = "active")
+        val staleSlot = outgoing.copy(key = "stale", fromServerId = "old")
+        val unrelated = outgoing.copy(key = "different", contentId = "other-film")
+        val series = outgoing.copy(key = "series", type = "series")
+        val dismissed = incoming.copy(key = "dismissed", remoteChange = "dismiss")
+        assertEquals(listOf("sent", "received"), ProfileRecommendationRules.titleRows(
+            listOf(outgoing, incoming, staleSlot, unrelated, series, dismissed), "active", "film", "tt123", "movie"
+        ).map { it.key })
+        assertTrue(ProfileRecommendationRules.titleRows(listOf(outgoing, incoming), "", "film", "tt123", "movie").isEmpty())
+    }
+
     @Test fun receivingProfileSeesOnlyItsOwnRecommendations() {
         val rows = listOf(row("a", 1, 2), row("b", 3, 2), row("c", 1, 3))
         assertEquals(listOf("a", "b"), ProfileRecommendationRules.inbox(rows, 2, false, null).map { it.key })
@@ -95,4 +108,15 @@ class ProfileRecommendationRulesTest {
         episode = episode,
         watchedAt = 1L
     )
+    @Test fun unsupportedTypesCannotMasqueradeAsMoviesOrReplaceExistingRows() {
+        val movie = row("movie",1,2)
+        val unknown = row("unknown",1,2).copy(type="channel")
+        assertEquals(listOf(movie),ProfileRecommendationRules.deliver(listOf(movie),unknown))
+        assertEquals(listOf(movie,unknown),ProfileRecommendationRules.deliver(listOf(unknown),movie))
+        val nonMovie = watched("film").copy(contentType="channel")
+        assertFalse(ProfileRecommendationRules.isWatched(listOf(nonMovie),"film","movie",emptySet()))
+        assertFalse(ProfileRecommendationRules.isWatched(listOf(watched("film")),"film","channel",emptySet()))
+        assertFalse(ProfileRecommendationRules.isWatched(listOf(nonMovie),"film","channel",emptySet()))
+        assertTrue(ProfileRecommendationRules.isWatched(listOf(watched("film")),"film","movie",emptySet()))
+    }
 }

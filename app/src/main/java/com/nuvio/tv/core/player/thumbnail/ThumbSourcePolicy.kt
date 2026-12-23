@@ -18,7 +18,7 @@ private val ADAPTIVE_PATH_SUFFIXES = listOf(".m3u8", ".m3u", ".mpd", ".ism", ".i
 internal fun isThumbnailSource(url: String?, mimeType: String? = null): Boolean {
     if (url.isNullOrBlank()) return false
     if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) return false
-    if (mimeType != null && mimeType.trim().lowercase() in ADAPTIVE_MIME_TYPES) return false
+    if (mimeType != null && mimeType.substringBefore(';').trim().lowercase() in ADAPTIVE_MIME_TYPES) return false
     val path = url.substringBefore('#').substringBefore('?').trimEnd('/').lowercase()
     return ADAPTIVE_PATH_SUFFIXES.none { path.endsWith(it) }
 }

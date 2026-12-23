@@ -75,6 +75,7 @@ data class CatalogSourceInfo(
 
 data class CollectionSourceInfo(
     val provider: String = "addon",
+    val scoutThemeId: String? = null,
     val addonId: String? = null,
     val type: String? = null,
     val catalogId: String? = null,

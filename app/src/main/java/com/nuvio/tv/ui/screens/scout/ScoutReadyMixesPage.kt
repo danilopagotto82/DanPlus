@@ -198,9 +198,9 @@ class ScoutReadyMixesViewModel @Inject constructor(
     private suspend fun tileFor(mix: ScoutReadyMix): ScoutReadyTileState {
         val occasion = mix.occasion
         if (occasion != null) {
-            val episodes = builder.occasionEpisodes(occasion).filter { !family || it.suitsFamily() }
-            if (episodes.size < com.nuvio.tv.core.scout.SCOUT_OCCASION_FEWEST) return ScoutReadyTileState(mix, loaded = true, hidden = true)
-            val chosen = com.nuvio.tv.core.scout.scoutOccasionChoice(episodes, family, com.nuvio.tv.core.scout.scoutReadyWeekSeed())
+            val episodes = builder.occasionEpisodes(occasion)
+            val chosen = com.nuvio.tv.core.scout.scoutOccasionSelection(occasion, episodes, family,
+                com.nuvio.tv.core.scout.scoutReadyWeekSeed()) ?: return ScoutReadyTileState(mix, loaded = true, hidden = true)
             val first = chosen.values.map { it.first() }
             val arts = first.mapNotNull { it.backdrop }.distinct()
             return ScoutReadyTileState(mix, arts.firstOrNull(), scoutDistinctNames(first.map { it.name }).take(NAMES_SHOWN), true, arts = arts)
@@ -234,7 +234,9 @@ private fun readyWhy(mix: ScoutReadyMix): String {
     val decade = mix.recipe?.decade?.takeIf { it != ScoutMixDecade.ANY && mix.tab == ScoutReadyTab.DECADES }
     return if (decade != null) {
         stringResource(mix.whyRes, decade.from ?: 0, decade.to ?: LocalDate.now().year)
-    } else stringResource(mix.whyRes)
+    } else if (mix.occasion == com.nuvio.tv.core.scout.ScoutOccasion.EASTER)
+        stringResource(R.string.scout_premix_easter_short_why)
+    else stringResource(mix.whyRes)
 }
 
 @Composable

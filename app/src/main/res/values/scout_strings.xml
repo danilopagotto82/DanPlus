@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="scout_show_in_menu">Show For You in the menu</string>
     <string name="scout_title">For You</string>
     <string name="scout_rate">Rate</string>
     <string name="scout_rate_not_for_me">Not for me</string>
@@ -19,7 +20,7 @@
     <string name="scout_row_because_sub">Follows the last things you finished</string>
     <string name="scout_row_gems">Hidden gems</string>
     <string name="scout_row_gems_sub">Well rated titles few people have seen</string>
-    <string name="scout_row_tiles">Scout tiles</string>
+    <string name="scout_row_tiles">DanPlus tiles</string>
     <string name="scout_row_tiles_sub">Surprise me, moods, decades</string>
     <string name="scout_ratings_enabled">Rate titles</string>
     <string name="scout_ratings_enabled_sub">Shows the Rate button, the thumbs in the long-press menu and the question after a film</string>
@@ -30,7 +31,7 @@
     <string name="scout_send_ratings_sub">Not for me, like and love go to Trakt, Simkl, MDBList and WeTrakr as 3, 7 and 10 out of 10. A rating you gave on a tracker yourself is never changed. Simkl only gets titles you\'ve watched.</string>
     <string name="scout_send_ratings_none">No tracker is signed in on this profile, so nothing is sent yet.</string>
     <string name="scout_use_ratings">Use my tracker ratings</string>
-    <string name="scout_use_ratings_sub">Ratings you gave on your trackers become thumbs here: 9 or 10 is love, 6 to 8 like, 1 to 4 not for me. A thumb you press in Arc always wins.</string>
+    <string name="scout_use_ratings_sub">Ratings you gave on your trackers become thumbs here: 9 or 10 is love, 6 to 8 like, 1 to 4 not for me. A thumb you press in DanPlus always wins.</string>
     <string name="scout_thumb_from">From %1$s</string>
     <string name="scout_your_thumbs">Your thumbs</string>
     <plurals name="scout_your_thumbs_sub">

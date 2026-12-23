@@ -19,6 +19,7 @@ internal enum class SettingsCategory(val group: SettingsRailGroup) {
     PLAYBACK(SettingsRailGroup.WATCH),
     SCOUT(SettingsRailGroup.WATCH),
     INTEGRATION(SettingsRailGroup.SERVICES),
+    ORDEM_CERTA(SettingsRailGroup.SERVICES),
     TRACKING(SettingsRailGroup.SERVICES),
     ADVANCED(SettingsRailGroup.SYSTEM),
     BACKUP(SettingsRailGroup.SYSTEM),
@@ -48,3 +49,7 @@ internal fun visibleSettingsCategories(
 
 internal fun List<SettingsCategory>.startsNewGroup(index: Int): Boolean =
     index > 0 && this[index - 1].group != this[index].group
+
+/** The organization hub never reveals a settings category hidden by the existing profile policy. */
+internal fun organizationSettingsCategories(visible: List<SettingsCategory>): List<SettingsCategory> =
+    listOf(SettingsCategory.LAYOUT, SettingsCategory.BACKUP).filter { it in visible }

@@ -101,6 +101,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.Text
+import androidx.tv.material3.MaterialTheme
 import com.nuvio.tv.BuildConfig
 import com.nuvio.tv.R
 import com.nuvio.tv.core.build.AppFeaturePolicy
@@ -191,6 +193,7 @@ private fun settingsSectionSpec(category: SettingsCategory): SettingsSectionSpec
     SettingsCategory.CONTENT_DISCOVERY -> SettingsSectionSpec(category, stringResource(R.string.settings_content_discovery), Icons.Default.Explore, destination = SettingsSectionDestination.Inline)
     SettingsCategory.PLAYBACK -> SettingsSectionSpec(category, stringResource(R.string.settings_playback), Icons.Rounded.PlayArrow, destination = SettingsSectionDestination.Inline)
     SettingsCategory.SCOUT -> SettingsSectionSpec(category, stringResource(R.string.scout_title), rawIconRes = R.raw.sidebar_scout, destination = SettingsSectionDestination.Inline)
+    SettingsCategory.ORDEM_CERTA -> SettingsSectionSpec(category, stringResource(R.string.oc_addon_settings_title), Icons.Default.Explore, destination = SettingsSectionDestination.Inline)
     SettingsCategory.INTEGRATION -> SettingsSectionSpec(category, stringResource(R.string.settings_integration), Icons.Default.Link, destination = SettingsSectionDestination.Inline)
     SettingsCategory.TRACKING -> SettingsSectionSpec(category, stringResource(R.string.settings_tracking_title), Icons.Default.Sync, destination = SettingsSectionDestination.Inline)
     SettingsCategory.ADVANCED -> SettingsSectionSpec(category, stringResource(R.string.settings_advanced), Icons.Default.Build, destination = SettingsSectionDestination.Inline)
@@ -270,6 +273,7 @@ fun SettingsScreen(
             SettingsCategory.LAYOUT to FocusRequester(),
             SettingsCategory.CONTENT_DISCOVERY to FocusRequester(),
             SettingsCategory.INTEGRATION to FocusRequester(),
+            SettingsCategory.ORDEM_CERTA to FocusRequester(),
             SettingsCategory.PLAYBACK to FocusRequester(),
             SettingsCategory.SCOUT to FocusRequester(),
             SettingsCategory.TRACKING to FocusRequester(),
@@ -842,6 +846,10 @@ fun SettingsScreen(
                                 onNavigateToPlugins = onNavigateToPlugins,
                                 onNavigateToScoutTaste = onNavigateToScoutTaste,
                                 onNavigateToScoutRoute = onNavigateToScoutRoute,
+                                organizationCategories = organizationSettingsCategories(visibleCategories),
+                                onOpenOrganizationCategory = { category ->
+                                    visibleSections.firstOrNull { it.category == category }?.let(onSectionClick)
+                                },
                                 onNavigateToWatchParty = onNavigateToWatchParty,
                                 onNavigateToAuthQrSignIn = onNavigateToAuthQrSignIn,
                                 onNavigateToSupportersContributors = onNavigateToSupportersContributors,
@@ -918,6 +926,16 @@ fun SettingsScreen(
                             Column {
                                 if (visibleCategories.startsNewGroup(index)) {
                                     SettingsRailDivider()
+                                    val groupTitle = when (section.category.group) {
+                                        SettingsRailGroup.FIND -> R.string.settings_search_rail
+                                        SettingsRailGroup.YOU -> R.string.fb09_personal
+                                        SettingsRailGroup.LOOK -> R.string.fb09_personalize
+                                        SettingsRailGroup.WATCH -> R.string.fb09_entertainment
+                                        SettingsRailGroup.SERVICES -> R.string.fb09_services
+                                        SettingsRailGroup.SYSTEM -> R.string.fb09_system
+                                    }
+                                    Text(stringResource(groupTitle), style = MaterialTheme.typography.labelMedium,
+                                        color = NuvioTheme.colors.TextSecondary, modifier = Modifier.padding(start = 18.dp, bottom = 3.dp))
                                 }
                                 SettingsRailButton(
                                     onFocused = { onSectionFocused(section) },
@@ -982,6 +1000,10 @@ fun SettingsScreen(
                         onNavigateToPlugins = onNavigateToPlugins,
                         onNavigateToScoutTaste = onNavigateToScoutTaste,
                         onNavigateToScoutRoute = onNavigateToScoutRoute,
+                                organizationCategories = organizationSettingsCategories(visibleCategories),
+                                onOpenOrganizationCategory = { category ->
+                                    visibleSections.firstOrNull { it.category == category }?.let(onSectionClick)
+                                },
                         onNavigateToWatchParty = onNavigateToWatchParty,
                         onNavigateToAuthQrSignIn = onNavigateToAuthQrSignIn,
                         onNavigateToSupportersContributors = onNavigateToSupportersContributors,
@@ -1036,6 +1058,8 @@ private fun SettingsDetailPane(
     onNavigateToPlugins: () -> Unit,
     onNavigateToScoutTaste: () -> Unit,
     onNavigateToScoutRoute: (String) -> Unit,
+    organizationCategories: List<SettingsCategory>,
+    onOpenOrganizationCategory: (SettingsCategory) -> Unit,
     onNavigateToWatchParty: () -> Unit,
     onNavigateToAuthQrSignIn: () -> Unit,
     onNavigateToSupportersContributors: () -> Unit,
@@ -1129,6 +1153,14 @@ private fun SettingsDetailPane(
         }
         SettingsCategory.INTEGRATION -> IntegrationSettingsContent(
             selectedSection = integrationSection,
+            onOpenTracking = { onOpenOrganizationCategory(SettingsCategory.TRACKING) },
+            onOpenAi = if (com.nuvio.tv.domain.model.ScoutFeature.available) {
+                { onNavigateToScoutRoute(com.nuvio.tv.ui.navigation.Screen.ScoutAsk.route) }
+            } else null,
+            onOpenBackup = if (SettingsCategory.BACKUP in organizationCategories) {
+                { onOpenOrganizationCategory(SettingsCategory.BACKUP) }
+            } else null,
+            onManageProfiles = onNavigateToManageProfiles,
             onSelectSection = onSelectIntegrationSection,
             onBackFromSection = onIntegrationSectionBack,
             hubReturnSection = integrationHubReturnSection,
@@ -1145,6 +1177,7 @@ private fun SettingsDetailPane(
             autoFocusEnabled = allowDetailAutofocus,
             backEnabled = isCurrent && !returnToSearch
         )
+        SettingsCategory.ORDEM_CERTA -> OcAddonSettingsContent(if (allowDetailAutofocus) contentFocusRequesters[SettingsCategory.ORDEM_CERTA] else null)
         SettingsCategory.BACKUP -> BackupSettingsContent(
             initialFocusRequester = if (allowDetailAutofocus) {
                 contentFocusRequesters[SettingsCategory.BACKUP]
@@ -1168,14 +1201,16 @@ private fun SettingsDetailPane(
                 null
             }
         )
-        SettingsCategory.SCOUT -> ScoutSettingsContent(
+        SettingsCategory.SCOUT -> if (com.nuvio.tv.domain.model.ScoutFeature.available) ScoutSettingsContent(
             initialFocusRequester = if (allowDetailAutofocus) {
                 contentFocusRequesters[SettingsCategory.SCOUT]
             } else {
                 null
             },
             onOpenTaste = onNavigateToScoutTaste,
-            onOpenRoute = onNavigateToScoutRoute
+            onOpenRoute = onNavigateToScoutRoute,
+            organizationCategories = if (isCurrent) organizationCategories else emptyList(),
+            onOpenOrganizationCategory = onOpenOrganizationCategory
         )
         SettingsCategory.CONTENT_DISCOVERY -> ContentDiscoverySettingsContent(
             onNavigateToAddons = onNavigateToAddons,
@@ -1277,9 +1312,31 @@ private fun AccountSettingsInline(
     }
 }
 
+@dagger.hilt.EntryPoint
+@dagger.hilt.InstallIn(dagger.hilt.components.SingletonComponent::class)
+internal interface TvdbSettingsEntryPoint {
+    fun tvdbCalendarClient(): com.nuvio.tv.core.calendar.TvdbCalendarClient
+    fun profileManager(): com.nuvio.tv.core.profile.ProfileManager
+}
+
+private fun tvdbConnectionText(status: com.nuvio.tv.core.calendar.TvdbConnectionStatus): Int = when (status) {
+    com.nuvio.tv.core.calendar.TvdbConnectionStatus.NOT_CONFIGURED -> R.string.signature_tvdb_missing
+    com.nuvio.tv.core.calendar.TvdbConnectionStatus.VERIFIED -> R.string.signature_tvdb_verified
+    com.nuvio.tv.core.calendar.TvdbConnectionStatus.VERIFIED_NO_AIR_TIME -> R.string.signature_tvdb_verified_no_time
+    com.nuvio.tv.core.calendar.TvdbConnectionStatus.DENIED -> R.string.signature_tvdb_denied
+    com.nuvio.tv.core.calendar.TvdbConnectionStatus.RATE_LIMITED -> R.string.signature_tvdb_rate_limit
+    com.nuvio.tv.core.calendar.TvdbConnectionStatus.PAUSED -> R.string.signature_tvdb_paused
+    com.nuvio.tv.core.calendar.TvdbConnectionStatus.INVALID_RESPONSE -> R.string.signature_tvdb_invalid_response
+    com.nuvio.tv.core.calendar.TvdbConnectionStatus.UNAVAILABLE -> R.string.signature_tvdb_unavailable
+}
+
 @Composable
 private fun IntegrationSettingsContent(
     selectedSection: IntegrationSettingsSection,
+    onOpenTracking: () -> Unit,
+    onOpenAi: (() -> Unit)?,
+    onOpenBackup: (() -> Unit)?,
+    onManageProfiles: () -> Unit,
     onSelectSection: (IntegrationSettingsSection) -> Unit,
     onBackFromSection: () -> Unit,
     hubReturnSection: IntegrationSettingsSection,
@@ -1292,6 +1349,88 @@ private fun IntegrationSettingsContent(
     autoFocusEnabled: Boolean,
     backEnabled: Boolean = true
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val tvdbEntry = remember(context) {
+        dagger.hilt.android.EntryPointAccessors.fromApplication(context, TvdbSettingsEntryPoint::class.java)
+    }
+    val tvdbClient = remember(tvdbEntry) { tvdbEntry.tvdbCalendarClient() }
+    val tvdbProfiles = remember(tvdbEntry) { tvdbEntry.profileManager() }
+    val tvdbConfigured by tvdbClient.configured.collectAsStateWithLifecycle()
+    val tvdbReady by tvdbProfiles.activeProfileReady.collectAsStateWithLifecycle()
+    val tvdbProfileId by tvdbProfiles.activeProfileId.collectAsStateWithLifecycle()
+    val tvdbRevision by tvdbProfiles.profileSelectionRevision.collectAsStateWithLifecycle()
+    var showTvdbInfo by remember(tvdbRevision) { mutableStateOf(false) }
+    var tvdbResult by remember(tvdbRevision) { mutableStateOf<com.nuvio.tv.core.calendar.TvdbConnectionStatus?>(null) }
+    if (showTvdbInfo) {
+        val client = tvdbClient
+        val scope = rememberCoroutineScope()
+        var draft by remember(tvdbRevision) { mutableStateOf("") }
+        var saving by remember { mutableStateOf(false) }
+        var saveStatus by remember { mutableStateOf<Int?>(null) }
+        var testing by remember { mutableStateOf(false) }
+        com.nuvio.tv.ui.components.NuvioDialog(
+            title = "TheTVDB", subtitle = stringResource(R.string.signature_tvdb_purpose),
+            onDismiss = { showTvdbInfo = false }) {
+            Text(stringResource(when {
+                testing -> R.string.signature_tvdb_testing
+                tvdbResult != null -> tvdbConnectionText(checkNotNull(tvdbResult))
+                tvdbConfigured -> R.string.signature_tvdb_configured
+                else -> R.string.signature_tvdb_missing
+            }))
+            Text(stringResource(R.string.signature_tvdb_test_description),
+                style = MaterialTheme.typography.bodySmall, color = NuvioTheme.colors.TextSecondary)
+            com.nuvio.tv.ui.components.TvdbCreditLine()
+            if (tvdbReady && tvdbProfileId == 1) {
+                com.nuvio.tv.ui.screens.account.InputField(
+                    value = draft, onValueChange = { draft = it.take(256); saveStatus = null },
+                    placeholder = stringResource(R.string.signature_tvdb_key_input),
+                    isPassword = true,
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Password
+                )
+                saveStatus?.let { Text(stringResource(it)) }
+                SettingsDialogActionButton(
+                    text = stringResource(R.string.signature_tvdb_key_save),
+                    enabled = !saving && !testing && com.nuvio.tv.core.calendar.normalizedTvdbUserKey(draft) != null,
+                    onClick = {
+                        if (!saving) {
+                            saving = true
+                            val submitted = draft
+                            draft = ""
+                            scope.launch {
+                                try {
+                                    saveStatus = if (client.saveUserKey(submitted, tvdbProfiles, tvdbRevision))
+                                        R.string.signature_tvdb_key_saved else R.string.signature_tvdb_key_failed
+                                    tvdbResult = null
+                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    saveStatus = R.string.signature_tvdb_key_failed
+                                } finally {
+                                    saving = false
+                                }
+                            }
+                        }
+                    })
+            } else {
+                Text(stringResource(R.string.signature_tvdb_key_primary_only))
+            }
+            SettingsDialogActionButton(text = stringResource(R.string.signature_tvdb_test), enabled = tvdbConfigured && !testing && !saving,
+                onClick = {
+                    if (!testing && client.enabled) {
+                        testing = true
+                        scope.launch {
+                            try {
+                                tvdbResult = kotlinx.coroutines.withTimeoutOrNull(20_000L) { client.testConnection() }
+                                    ?: com.nuvio.tv.core.calendar.TvdbConnectionStatus.UNAVAILABLE
+                            } finally {
+                                testing = false
+                            }
+                        }
+                    }
+                })
+            SettingsDialogActionButton(text = stringResource(R.string.action_close), onClick = { showTvdbInfo = false })
+        }
+    }
     BackHandler(enabled = backEnabled && selectedSection != IntegrationSettingsSection.Hub) {
         onBackFromSection()
     }
@@ -1346,11 +1485,15 @@ private fun IntegrationSettingsContent(
                             state = integrationHubState,
                             verticalArrangement = Arrangement.spacedBy(if (isV2Settings()) 4.dp else 10.dp)
                         ) {
+                            item(key = "signature_settings_sources") {
+                                SettingsSignatureHeading(stringResource(R.string.signature_settings_sources))
+                            }
                             item(key = "integration_hub_debrid") {
                                 SettingsActionRow(
                                     title = stringResource(R.string.debrid_title),
                                     subtitle = stringResource(R.string.settings_debrid_subtitle),
                                     leadingIcon = Icons.Default.CloudDownload,
+                                    signatureAccent = Color(0xFF77B9FF), shape = RoundedCornerShape(12.dp),
                                     onClick = { onSelectSection(IntegrationSettingsSection.Debrid) },
                                     modifier = if (hubEntryTargetSection == IntegrationSettingsSection.Debrid) {
                                         Modifier.focusRequester(hubEntryFocusRequester)
@@ -1359,11 +1502,18 @@ private fun IntegrationSettingsContent(
                                     }
                                 )
                             }
+                            item(key = "integration_hub_seekr") {
+                                SeekrSettingsRow(enabled = true, signatureAccent = Color(0xFF77B9FF))
+                            }
+                            item(key = "signature_settings_metadata") {
+                                SettingsSignatureHeading(stringResource(R.string.signature_settings_metadata))
+                            }
                             item(key = "integration_hub_tmdb") {
                                 SettingsActionRow(
                                     title = "TMDB",
                                     subtitle = stringResource(R.string.settings_tmdb_subtitle),
                                     leadingRawIconRes = R.raw.mdblist_tmdb,
+                                    signatureAccent = Color(0xFF72DCC0), shape = RoundedCornerShape(12.dp),
                                     onClick = { onSelectSection(IntegrationSettingsSection.Tmdb) },
                                     modifier = if (hubEntryTargetSection == IntegrationSettingsSection.Tmdb) {
                                         Modifier.focusRequester(hubEntryFocusRequester)
@@ -1372,11 +1522,26 @@ private fun IntegrationSettingsContent(
                                     }
                                 )
                             }
+                            if (com.nuvio.tv.data.trailer.OFFICIAL_TRAILER_DETAILS_ENABLED) {
+                                item(key = "integration_hub_youtube_trailers") {
+                                    OfficialTrailerCredentialSettings(onManageProfiles = onManageProfiles)
+                                }
+                            }
+                            item(key = "integration_hub_tvdb") {
+                                SettingsActionRow(title = "TheTVDB",
+                                    subtitle = stringResource(R.string.signature_tvdb_purpose),
+                                    value = stringResource(if (tvdbConfigured)
+                                        R.string.signature_tvdb_present else R.string.signature_tvdb_not_present),
+                                    leadingDrawableRes = R.drawable.tvdb_logo,
+                                    signatureAccent = Color(0xFF72DCC0), shape = RoundedCornerShape(12.dp),
+                                    onClick = { showTvdbInfo = true })
+                            }
                             item(key = "integration_hub_mdblist") {
                                 SettingsActionRow(
                                     title = stringResource(R.string.mdblist_title),
                                     subtitle = stringResource(R.string.settings_mdblist_subtitle),
                                     leadingRawIconRes = R.raw.mdblist_logo,
+                                    signatureAccent = Color(0xFF72DCC0), shape = RoundedCornerShape(12.dp),
                                     onClick = { onSelectSection(IntegrationSettingsSection.MdbList) },
                                     modifier = if (hubEntryTargetSection == IntegrationSettingsSection.MdbList) {
                                         Modifier.focusRequester(hubEntryFocusRequester)
@@ -1385,11 +1550,33 @@ private fun IntegrationSettingsContent(
                                     }
                                 )
                             }
+                            item(key = "fb09_integrations_sync") {
+                                SettingsSignatureHeading(stringResource(R.string.fb09_sync_automation))
+                            }
+                            item(key = "integration_hub_tracking") {
+                                SettingsActionRow(title = stringResource(R.string.settings_tracking_title),
+                                    subtitle = "Trakt / WeTrakr / SIMKL",
+                                    leadingIcon = Icons.Default.Sync,
+                                    signatureAccent = Color(0xFF77B9FF), shape = RoundedCornerShape(12.dp), onClick = onOpenTracking)
+                            }
+                            if (onOpenAi != null) item(key = "integration_hub_ai") {
+                                SettingsActionRow(title = stringResource(R.string.scout_ai_key_local_label),
+                                    subtitle = stringResource(R.string.scout_question_settings_sub),
+                                    leadingIcon = Icons.Default.Link,
+                                    signatureAccent = Color(0xFF77B9FF), shape = RoundedCornerShape(12.dp), onClick = onOpenAi)
+                            }
+                            if (onOpenBackup != null) item(key = "integration_hub_backup") {
+                                SettingsActionRow(title = stringResource(R.string.backup_title),
+                                    subtitle = stringResource(R.string.backup_subtitle),
+                                    leadingIcon = Icons.Default.SettingsBackupRestore,
+                                    signatureAccent = Color(0xFF77B9FF), shape = RoundedCornerShape(12.dp), onClick = onOpenBackup)
+                            }
                             item(key = "integration_hub_animeskip") {
                                 SettingsActionRow(
                                     title = "Anime-Skip",
                                     subtitle = stringResource(R.string.settings_animeskip_subtitle),
                                     leadingIcon = Icons.Default.FastForward,
+                                    signatureAccent = Color(0xFF77B9FF), shape = RoundedCornerShape(12.dp),
                                     onClick = { onSelectSection(IntegrationSettingsSection.AnimeSkip) },
                                     modifier = if (hubEntryTargetSection == IntegrationSettingsSection.AnimeSkip) {
                                         Modifier.focusRequester(hubEntryFocusRequester)
@@ -1413,7 +1600,8 @@ private fun IntegrationSettingsContent(
 
         IntegrationSettingsSection.Tmdb -> {
             TmdbSettingsContent(
-                initialFocusRequester = tmdbFocusRequester
+                initialFocusRequester = tmdbFocusRequester,
+                onManageProfiles = onManageProfiles
             )
         }
 

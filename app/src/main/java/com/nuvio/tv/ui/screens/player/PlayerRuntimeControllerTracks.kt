@@ -1,5 +1,6 @@
 package com.nuvio.tv.ui.screens.player
 
+import com.nuvio.tv.core.player.PlaybackLanguageChoice
 import android.net.Uri
 import android.util.Log
 import com.nuvio.tv.core.logging.redactedUrlForLog
@@ -1715,6 +1716,7 @@ internal fun PlayerRuntimeController.tryAutoSelectPreferredSubtitleFromAvailable
     val state = _uiState.value
     val preferredTargets = subtitleLanguageTargets()
     val primaryTarget = preferredTargets.firstOrNull()
+    val embeddedFirst = languageChoice == PlaybackLanguageChoice.SUBTITLED
 
     if (autoSubtitleSelected) {
         val currentSelectedLang = when {
@@ -1724,7 +1726,8 @@ internal fun PlayerRuntimeController.tryAutoSelectPreferredSubtitleFromAvailable
         }
         val isPrimarySatisfied = primaryTarget != null && currentSelectedLang != null &&
             PlayerSubtitleUtils.matchesLanguageCode(currentSelectedLang, primaryTarget)
-        val hasBetterAddonMatch = !isPrimarySatisfied && primaryTarget != null &&
+        val hasBetterAddonMatch = (!embeddedFirst || state.selectedSubtitleTrackIndex < 0) &&
+            !isPrimarySatisfied && primaryTarget != null &&
             state.addonSubtitles.any { PlayerSubtitleUtils.matchesLanguageCode(it.lang, primaryTarget) }
         val addonFirstSwitch = state.subtitleStyle.preferAddonSubtitles &&
             state.selectedAddonSubtitle == null && state.selectedSubtitleTrackIndex >= 0 &&
@@ -1793,7 +1796,7 @@ internal fun PlayerRuntimeController.tryAutoSelectPreferredSubtitleFromAvailable
                     PlayerSubtitleUtils.matchesLanguageCode(trackVariant, target)
         }
         val addonSubtitlesLoaded = !state.isLoadingAddonSubtitles
-        if (matchedTargetPosition > 0 && !addonSubtitlesLoaded) {
+        if (!embeddedFirst && matchedTargetPosition > 0 && !addonSubtitlesLoaded) {
             Log.d(
                 PlayerRuntimeController.TAG,
                 "AUTO_SUB defer: internal match is secondary target pos=$matchedTargetPosition, addons still loading"
@@ -1801,7 +1804,7 @@ internal fun PlayerRuntimeController.tryAutoSelectPreferredSubtitleFromAvailable
             return
         }
         // If an addon matches a language ranked above the internal match, prefer the addon.
-        if (matchedTargetPosition > 0 && addonSubtitlesLoaded) {
+        if (!embeddedFirst && matchedTargetPosition > 0 && addonSubtitlesLoaded) {
             val primaryAddonMatch = targets.take(matchedTargetPosition).firstNotNullOfOrNull { higherTarget ->
                 state.addonSubtitles.firstOrNull { subtitle ->
                     PlayerSubtitleUtils.matchesLanguageCode(subtitle.lang, higherTarget)

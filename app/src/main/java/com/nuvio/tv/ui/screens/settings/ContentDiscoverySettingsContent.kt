@@ -3,6 +3,8 @@
 package com.nuvio.tv.ui.screens.settings
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -127,7 +129,7 @@ private fun ContentDiscoveryHub(
         if (initialFocusRequester != null && row == initialFocusRow) focusRequester(initialFocusRequester) else this
 
     Column(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.md)
     ) {
         SettingsDetailHeader(
@@ -166,6 +168,7 @@ private fun ContentDiscoveryHub(
                 modifier = Modifier.initialFocus(ContentDiscoveryRow.WATCH_PARTY)
             )
         }
+        SearchSourceSettingsContent()
     }
 }
 

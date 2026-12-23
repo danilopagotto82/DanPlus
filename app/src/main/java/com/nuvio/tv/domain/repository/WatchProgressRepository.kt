@@ -157,6 +157,13 @@ interface WatchProgressRepository {
     )
 
     /**
+     * An explicit profile-owned movie removal. Unsupported implementations fail closed.
+     * The caller supplies the admission revision and history generation.
+     */
+    suspend fun removeMovieFromHistoryOwned(contentId: String, videoId: String?,
+        profileId: Int, revision: Long, generation: Long): Boolean = false
+
+    /**
      * Mark content as completed
      */
     suspend fun markAsCompleted(progress: WatchProgress, broadcastTrackingHistory: Boolean = true)
@@ -166,6 +173,12 @@ interface WatchProgressRepository {
         profileId: Int,
         broadcastTrackingHistory: Boolean = true
     ) = markAsCompleted(progress, broadcastTrackingHistory)
+
+    suspend fun markAsCompletedAt(progress: WatchProgress, profileId: Int, watchedAt: Long) {
+        markAsCompleted(progress.copy(lastWatched = watchedAt), profileId)
+    }
+
+    suspend fun removePartialProgress(progress: WatchProgress, profileId: Int) = Unit
 
     /**
      * Mark multiple episodes as completed in a single batch operation.

@@ -8,6 +8,7 @@ import com.nuvio.tv.ui.v2.components.nuvioV2Focus
 import com.nuvio.tv.ui.v2.components.GlassRole
 import com.nuvio.tv.ui.theme.NuvioTheme
 import com.nuvio.tv.ui.screens.home.HeroBackdropState
+import com.nuvio.tv.ui.components.rememberBrowseArtwork
 
 import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.BorderStroke
@@ -118,7 +119,11 @@ internal fun DiscoverSection(
     onLoadMore: () -> Unit,
     onItemLongPress: (MetaPreview, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
-    showFocusDock: Boolean = false
+    showFocusDock: Boolean = false,
+    onCinemaThemes: (() -> Unit)? = null,
+    cinemaThemesFocusRequester: FocusRequester = FocusRequester.Default,
+    onOrdemCerta: (() -> Unit)? = null,
+    ordemCertaFocusRequester: FocusRequester = FocusRequester.Default
 ) {
     val selectedCatalog = uiState.discoverCatalogs.firstOrNull { it.key == uiState.selectedDiscoverCatalogKey }
     val filteredCatalogs = uiState.discoverCatalogs.filter { it.type == uiState.selectedDiscoverType }
@@ -160,11 +165,22 @@ internal fun DiscoverSection(
             .padding(horizontal = NuvioTheme.spacing.xxxl),
         verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.md)
     ) {
-        Text(
-            text = stringResource(R.string.discover_title),
-            style = MaterialTheme.typography.headlineMedium,
-            color = if (showBuiltInHeader) NuvioTheme.colors.TextPrimary else Color.Transparent
-        )
+        if (showBuiltInHeader) {
+            Text(stringResource(R.string.discover_title),
+                style = MaterialTheme.typography.headlineMedium, color = NuvioTheme.colors.TextPrimary)
+        }
+        if (onCinemaThemes != null || onOrdemCerta != null) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (onCinemaThemes != null) EditorialDiscoverCard(
+                    stringResource(R.string.danplus_cinema_themes), "Histórias para cada momento",
+                    "file:///android_asset/scout_art/cinema_por_temas_card.webp",
+                    Modifier.weight(1f).focusRequester(cinemaThemesFocusRequester), onCinemaThemes)
+                if (onOrdemCerta != null) EditorialDiscoverCard(
+                    "Ordem Certa", "Universos e grandes jornadas",
+                    "file:///android_asset/scout_art/ordem_certa_card.webp",
+                    Modifier.weight(1f).focusRequester(ordemCertaFocusRequester), onOrdemCerta)
+            }
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -315,6 +331,18 @@ internal fun DiscoverSection(
 
             visibleResults.isNotEmpty() || (hasFilters && selectedCatalog != null &&
                 (uiState.discoverHasMore || uiState.pendingDiscoverResults.isNotEmpty())) -> {
+                val focusedItem = visibleResults.getOrNull(focusedItemIndex) ?: visibleResults.firstOrNull()
+                val artwork = focusedItem?.let {
+                    rememberBrowseArtwork(
+                        it.id, it.apiType, it.background ?: it.landscapePoster, it.imdbId, withLogo = showFocusDock,
+                        sourceDescription = it.description.takeIf { showFocusDock }
+                    )
+                }
+                LaunchedEffect(focusedItem?.id, focusedItem?.apiType, artwork?.backdrop) {
+                    focusedItem?.let { item ->
+                        HeroBackdropState.selectPageArtwork("${item.apiType}:${item.id}", artwork?.backdrop ?: item.poster)
+                    }
+                }
                 Box(modifier = (if (showFocusDock) Modifier.weight(1f) else Modifier)
                     .onFocusChanged { gridHasFocus = it.hasFocus }) {
                 DiscoverGrid(
@@ -338,7 +366,9 @@ internal fun DiscoverSection(
                     isLoadingMore = uiState.discoverLoadingMore,
                     onLoadMore = onLoadMore,
                     onItemClick = { _, item ->
-                        HeroBackdropState.update(item.backdropUrl)
+                        HeroBackdropState.updateForTitle(
+                            item.id, item.apiType, artwork?.backdrop?.takeIf { focusedItem == item } ?: item.backdropUrl
+                        )
                         onNavigateToDetail(
                             item.id,
                             item.apiType,
@@ -352,10 +382,8 @@ internal fun DiscoverSection(
                         "${uiState.selectedDiscoverLetter}|${uiState.discoverYear}|${uiState.discoverWatchFilter}"
                 )
                 }
-                if (showFocusDock) {
-                    (visibleResults.getOrNull(focusedItemIndex) ?: visibleResults.firstOrNull())?.let { item ->
-                        com.nuvio.tv.ui.components.DanPlusFocusDock(item)
-                    }
+                if (showFocusDock && focusedItem != null && artwork != null) {
+                    com.nuvio.tv.ui.components.DanPlusFocusDock(focusedItem, artwork)
                 }
             }
 
@@ -380,7 +408,7 @@ internal fun DiscoverSection(
 
 @OptIn(ExperimentalTvMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-private fun DiscoverDropdownPicker(
+internal fun DiscoverDropdownPicker(
     modifier: Modifier = Modifier,
     title: String,
     value: String,
@@ -568,7 +596,7 @@ private fun DiscoverDropdownPicker(
     }
 }
 
-private data class DiscoverOption(
+internal data class DiscoverOption(
     val label: String,
     val value: String
 )
@@ -908,5 +936,31 @@ private fun DiscoverActionCard(
                 .padding(top = NuvioTheme.spacing.sm)
                 .height(MaterialTheme.typography.titleMedium.lineHeight.value.dp)
         )
+    }
+}
+
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun EditorialDiscoverCard(title: String, subtitle: String, art: String, modifier: Modifier, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(12.dp)
+    Card(onClick = onClick, modifier = modifier.height(82.dp),
+        shape = CardDefaults.shape(shape),
+        colors = CardDefaults.colors(containerColor = Color(0xFF121B33), focusedContainerColor = Color(0xFF121B33)),
+        border = CardDefaults.border(
+            border = Border(BorderStroke(1.dp, Color(0xFF394359)), shape = shape),
+            focusedBorder = Border(BorderStroke(2.dp, Color(0xFFD4AF37)), shape = shape)),
+        scale = CardDefaults.scale(focusedScale = 1f, pressedScale = 1f)
+    ) {
+        Row(Modifier.fillMaxSize().clip(shape), verticalAlignment = Alignment.CenterVertically) {
+            // Both approved artworks are 640 x 360. Keep the entire image flush to the leading edge.
+            coil3.compose.AsyncImage(model = art, contentDescription = null,
+                modifier = Modifier.height(82.dp).aspectRatio(16f / 9f),
+                contentScale = androidx.compose.ui.layout.ContentScale.Fit)
+            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, color = Color(0xFFF3E5AB), maxLines = 1)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Color.White, maxLines = 1)
+            }
+        }
     }
 }

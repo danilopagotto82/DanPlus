@@ -9,31 +9,37 @@ class SimklSyncEngine internal constructor(
     @Inject
     constructor(remote: SimklSyncRemote) : this(remote, System::currentTimeMillis)
 
-    suspend fun synchronize(current: SimklSyncSnapshot): SimklSyncSnapshot {
-        if (!current.isInitialized) return initialSync()
+    suspend fun synchronize(
+        current: SimklSyncSnapshot,
+        owner: SimklAuthScope? = null,
+        isOwnerCurrent: () -> Boolean = { true }
+    ): SimklSyncSnapshot {
+        if (!current.isInitialized) return initialSync(owner, isOwnerCurrent)
 
-        val activities = remote.fetchActivities()
+        val activities = fetchForOwner(isOwnerCurrent) { remote.fetchActivities(owner) }
         if (activities.all == current.watermark) {
             return current.copy(
                 activities = activities,
                 lastCheckedAtEpochMs = nowEpochMs()
             )
         }
-        if (current.watermark == null) return initialSync()
+        if (current.watermark == null) return initialSync(owner, isOwnerCurrent)
 
         var entries = current.entries
         if (hasAllItemsActivityChanged(current.activities, activities)) {
-            val delta = remote.fetchAllItems(SimklAllItemsRequest.Changes(current.watermark))
+            val delta = fetchForOwner(isOwnerCurrent) {
+                remote.fetchAllItems(SimklAllItemsRequest.Changes(current.watermark), owner)
+            }
             entries = mergeSimklDelta(entries, delta)
         }
         if (hasRemovalActivityChanged(current.activities, activities)) {
             entries = reconcileRemovedSimklEntries(
                 entries,
-                remote.fetchAllItems(SimklAllItemsRequest.CurrentIds)
+                fetchForOwner(isOwnerCurrent) { remote.fetchAllItems(SimklAllItemsRequest.CurrentIds, owner) }
             )
         }
         val playback = if (hasPlaybackActivityChanged(current.activities, activities)) {
-            remote.fetchPlayback()
+            fetchForOwner(isOwnerCurrent) { remote.fetchPlayback(owner) }
         } else {
             current.playback
         }
@@ -48,14 +54,20 @@ class SimklSyncEngine internal constructor(
         ).reconcileWatchedPlayback()
     }
 
-    private suspend fun initialSync(): SimklSyncSnapshot {
+    private suspend fun initialSync(
+        owner: SimklAuthScope?,
+        isOwnerCurrent: () -> Boolean
+    ): SimklSyncSnapshot {
         val entries = buildList {
             SimklMediaType.entries.forEach { type ->
-                addAll(remote.fetchAllItems(SimklAllItemsRequest.Bootstrap(type)).entriesFor(type))
+                val response = fetchForOwner(isOwnerCurrent) {
+                    remote.fetchAllItems(SimklAllItemsRequest.Bootstrap(type), owner)
+                }
+                addAll(response.entriesFor(type))
             }
         }
-        val playback = remote.fetchPlayback()
-        val activities = remote.fetchActivities()
+        val playback = fetchForOwner(isOwnerCurrent) { remote.fetchPlayback(owner) }
+        val activities = fetchForOwner(isOwnerCurrent) { remote.fetchActivities(owner) }
         val now = nowEpochMs()
         return SimklSyncSnapshot(
             isInitialized = true,
@@ -66,6 +78,19 @@ class SimklSyncEngine internal constructor(
             lastSyncedAtEpochMs = now,
             lastCheckedAtEpochMs = now
         ).reconcileWatchedPlayback()
+    }
+
+    private suspend fun <T> fetchForOwner(isOwnerCurrent: () -> Boolean, fetch: suspend () -> T): T {
+        requireCurrentOwner(isOwnerCurrent)
+        val result = fetch()
+        requireCurrentOwner(isOwnerCurrent)
+        return result
+    }
+
+    private fun requireCurrentOwner(isOwnerCurrent: () -> Boolean) {
+        if (!isOwnerCurrent()) {
+            throw SimklApiException(409, "auth_scope_changed", "Simkl authentication scope changed")
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 package com.nuvio.tv.data.mediaserver.silo
 
+import com.nuvio.tv.data.simkl.SIMKL_RELEASE_ENABLED
 import com.nuvio.tv.core.tracking.TrackingExternalIds
 import com.nuvio.tv.data.mediaserver.DrawnArtworkWidths
 import com.nuvio.tv.data.mediaserver.ServerCandidate
@@ -809,17 +810,27 @@ class SiloNativeProvider internal constructor(
         !timeline.canSeekAnywhere && delivery.startsWith("server_remux") && (source.durationSeconds ?: 0.0) > 0.0 &&
             planId.isNotBlank() && planAttemptKey.isNotBlank()
 
+    override suspend fun discardPreparedPlayback(session: ServerSession, playback: ServerPlaybackSession) {
+        val sessionId = playback.playSessionId ?: return
+        val state = playStates[sessionId]?.takeUnless { it.started } ?: return
+        // The known remote stop contract submits a watch position. Discard the local state without writing one.
+        playStates.remove(sessionId, state)
+    }
+
     override suspend fun report(session: ServerSession, playback: ServerPlaybackSession, event: ServerPlaybackEvent) {
         val sessionId = playback.playSessionId ?: return
         val state = playStates[sessionId] ?: return
-        if (event.type != ServerPlaybackEventType.STOP) state.started = true
+        if (event.type == ServerPlaybackEventType.STOP) {
+            if (!playStates.remove(sessionId, state) || (!state.started && event.positionMs <= 0L)) return
+        } else {
+            state.started = true
+        }
         val position = event.positionMs.coerceAtLeast(0L) / 1_000.0 + state.timelineOffsetSeconds
         val path = "$PLAYBACK_PATH/${pathSegment(sessionId)}"
         try {
             when (event.type) {
                 ServerPlaybackEventType.START -> Unit
                 ServerPlaybackEventType.STOP -> {
-                    playStates.remove(sessionId)
                     if (state.durationSeconds > 0.0 && position >= state.durationSeconds * WatchProgress.COMPLETED_THRESHOLD) {
                         recentlyPlayed[state.itemId] = now()
                     }
@@ -1267,7 +1278,7 @@ class SiloNativeProvider internal constructor(
         const val TRICKPLAY_MANIFESTS = 16
         const val STOP_RETRY_MS = 250L
         const val CATALOG_MAX = 200
-        val SCROBBLE_SERVICES = listOf("trakt", "simkl", "mdblist")
+        val SCROBBLE_SERVICES = if (SIMKL_RELEASE_ENABLED) listOf("trakt", "simkl", "mdblist") else listOf("trakt", "mdblist")
         const val SEARCH_MAX = 100
         const val TITLE_SEARCH_LIMIT = 10
         const val SEASONS_AT_ONCE = 4

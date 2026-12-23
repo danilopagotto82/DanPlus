@@ -29,6 +29,8 @@ fun Modifier.nuvioV2Focus(focused: Boolean, shape: Shape, accentOverride: Color?
     val appearance = LocalV2Appearance.current ?: return this
     val clearGlass = usesClearGlassTheme() || (NuvioTheme.currentTheme == com.nuvio.tv.domain.model.AppTheme.GLASS &&
         appearance.focusStyle == com.nuvio.tv.domain.model.FocusStyle.CINEMATIC_FOCUS)
+    val signatureLiquid = appearance.visualStyle == com.nuvio.tv.domain.model.VisualStyle.PURE_LIQUID_DARK &&
+        com.nuvio.tv.ui.v2.appearance.LocalResolvedAppearance.current?.playbackActive != true && accentOverride == null
     val transform = FocusTransform.forStyle(appearance.focusStyle)
     val tokens = LocalGlassTokens.current
     val cinematic = appearance.focusStyle == com.nuvio.tv.domain.model.FocusStyle.CINEMATIC_FOCUS
@@ -77,6 +79,7 @@ fun Modifier.nuvioV2Focus(focused: Boolean, shape: Shape, accentOverride: Color?
         val contrastStroke = Stroke(3.dp.toPx())
         // Closely spaced, low-alpha layers avoid visible concentric bands on TV panels.
         val bloomWidths = when {
+            signatureLiquid -> listOf(7, 4, 3)
             clearGlass && cinematic -> listOf(16, 11, 7, 4)
             clearGlass -> emptyList()
             !cinematic -> listOf(3)
@@ -90,10 +93,14 @@ fun Modifier.nuvioV2Focus(focused: Boolean, shape: Shape, accentOverride: Color?
             val bloomAlpha = if (clearGlass) .16f else if (maximumFocus) .16f else tokens.focusBloomAlpha.coerceAtLeast(.10f)
             Stroke(width.dp.toPx()) to (if (!cinematic) .10f else (.015f + .16f * falloff * falloff) * (bloomAlpha / .10f))
         }
-        val bloomBrush = if (clearGlass) androidx.compose.ui.graphics.Brush.linearGradient(listOf(
+        val bloomBrush = if (signatureLiquid) androidx.compose.ui.graphics.Brush.linearGradient(listOf(
+            Color(0xFF7899AA), Color(0xFFDCEAF2), Color(0xFF9CD8F0)
+        )) else if (clearGlass) androidx.compose.ui.graphics.Brush.linearGradient(listOf(
             Color(0xFFDBF3FF), Color.White, Color(0xFFC6D6EE)
         )) else com.nuvio.tv.ui.theme.createThemeBrush(focusColors)
-        val edgeBrush = if (clearGlass) androidx.compose.ui.graphics.Brush.verticalGradient(if (cinematic) listOf(
+        val edgeBrush = if (signatureLiquid) androidx.compose.ui.graphics.Brush.verticalGradient(listOf(
+            Color(0xFFE3F5FF), Color(0xFFA3D6EC), Color(0xFFDCEAF2)
+        )) else if (clearGlass) androidx.compose.ui.graphics.Brush.verticalGradient(if (cinematic) listOf(
             Color.White, Color(0xFFB7E8FF).copy(alpha = .85f), Color.White.copy(alpha = .96f)
         ) else listOf(Color.White.copy(alpha = .90f), Color.White.copy(alpha = .48f), Color.White.copy(alpha = .72f)))
         else com.nuvio.tv.ui.theme.createThemeBrush(focusColors.map {

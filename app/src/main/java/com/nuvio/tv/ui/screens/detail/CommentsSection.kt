@@ -215,9 +215,11 @@ private fun CommentCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var readingFocused by remember(review.id) { mutableStateOf(false) }
     Card(
         onClick = onClick,
         modifier = modifier
+            .onFocusChanged { readingFocused = it.isFocused }
             .width(360.dp)
             .height(230.dp),
         colors = CardDefaults.colors(
@@ -239,23 +241,22 @@ private fun CommentCard(
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
+            com.nuvio.tv.ui.components.FocusMarqueeText(
                 text = review.authorDisplayName,
+                focused = readingFocused,
                 style = MaterialTheme.typography.titleMedium,
                 color = NuvioTheme.colors.TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
             )
 
-            Text(
+            com.nuvio.tv.ui.components.AutoScrollingText(
                 text = review.comment,
+                autoScrollEnabled = readingFocused,
                 style = MaterialTheme.typography.bodyMedium.copy(
                     lineHeight = 20.sp,
                     textDirection = review.comment.contentTextDirection()
                 ),
                 color = NuvioTheme.colors.TextSecondary,
                 maxLines = 5,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
             )
 

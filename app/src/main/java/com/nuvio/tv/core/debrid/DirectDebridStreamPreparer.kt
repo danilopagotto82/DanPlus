@@ -1,5 +1,6 @@
 package com.nuvio.tv.core.debrid
 
+import com.nuvio.tv.core.player.PlaybackLanguageChoice
 import com.nuvio.tv.core.player.AutoPlaySelection
 import com.nuvio.tv.data.local.DebridSettingsDataStore
 import com.nuvio.tv.data.local.PlayerSettings
@@ -24,8 +25,14 @@ class DirectDebridStreamPreparer @Inject constructor(
         episode: Int?,
         playerSettings: PlayerSettings,
         installedAddonNames: Set<String>,
+        languageChoice: PlaybackLanguageChoice = PlaybackLanguageChoice.DEFAULT,
+        contentName: String? = null,
+        selectedFilmCut: String? = null,
         onPrepared: (original: Stream, prepared: Stream) -> Unit
     ) {
+        // Shared prepared-link records do not attest the cut/session. Resolve only
+        // the admitted, explicitly selected candidate in a restricted session.
+        if (selectedFilmCut != null) return
         val settings = dataStore.settings.first()
         val limit = settings.instantPlaybackPreparationLimit
         val debridStreamPreferences = settings.streamPreferences
@@ -36,7 +43,9 @@ class DirectDebridStreamPreparer @Inject constructor(
             limit = limit,
             playerSettings = playerSettings,
             installedAddonNames = installedAddonNames,
-            debridStreamPreferences = debridStreamPreferences
+            debridStreamPreferences = debridStreamPreferences,
+            languageChoice = languageChoice,
+            contentName = contentName
         )
         for (stream in candidates) {
             if (!resolver.shouldResolveToPlayableStream(stream)) continue
@@ -53,7 +62,9 @@ class DirectDebridStreamPreparer @Inject constructor(
         limit: Int,
         playerSettings: PlayerSettings,
         installedAddonNames: Set<String>,
-        debridStreamPreferences: DebridStreamPreferences? = null
+        debridStreamPreferences: DebridStreamPreferences? = null,
+        languageChoice: PlaybackLanguageChoice = PlaybackLanguageChoice.DEFAULT,
+        contentName: String? = null
     ): List<Stream> {
         if (limit <= 0) return emptyList()
         val candidates = streams
@@ -74,7 +85,9 @@ class DirectDebridStreamPreparer @Inject constructor(
                 installedAddonNames = installedAddonNames,
                 selectedAddons = playerSettings.streamAutoPlaySelectedAddons,
                 selectedPlugins = playerSettings.streamAutoPlaySelectedPlugins,
-                preferredBingeGroup = null
+                preferredBingeGroup = null,
+                languageChoice = languageChoice,
+                contentName = contentName
             ),
             debridStreamPreferences = debridStreamPreferences
         )

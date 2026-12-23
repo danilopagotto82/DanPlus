@@ -15,6 +15,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import com.nuvio.tv.ui.v2.appearance.signatureLiquidReflection
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
@@ -92,12 +93,14 @@ private fun <T> V2OptionPreview(value: T, accent: Color, modifier: Modifier) {
         contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.matchParentSize())
     Canvas(Modifier.matchParentSize()) {
         val w=size.width; val h=size.height
-        val dark=value == VisualStyle.PURE_LIQUID_DARK || value == SettingsPresentation.MINIMAL
+        val dark=(value as? VisualStyle)?.isSolidDark == true || value == SettingsPresentation.MINIMAL
         val sidebar=value == NavigationStyle.FLOATING_SIDEBAR
         val settings=value is SettingsPresentation
         val player=value is PlayerChromeStyle
         val focus=value is FocusStyle
-        drawRoundRect(Brush.linearGradient(if (dark) listOf(Color(0xFF07111A),Color(0xFF203544),Color(0xFF03080D))
+        drawRoundRect(Brush.linearGradient(if (value == VisualStyle.OBSIDIANA_STATIC) listOf(Color(0xFF070B19),Color(0xFF111827),Color(0xFF121B33))
+            else if (value == VisualStyle.PURE_LIQUID_DARK) listOf(Color.Black,Color(0xFF304956),Color.Black)
+            else if (dark) listOf(Color(0xFF07111A),Color(0xFF203544),Color(0xFF03080D))
             else listOf(Color(0xDD08121D),Color(0x66594738),Color(0x44BA8652))), cornerRadius=CornerRadius(8.dp.toPx()))
         if (settings) {
             drawRoundRect(Color(0x9908121E), Offset(w*.03f,h*.06f), Size(w*.23f,h*.88f),CornerRadius(5.dp.toPx()))
@@ -128,5 +131,6 @@ private fun <T> V2OptionPreview(value: T, accent: Color, modifier: Modifier) {
             }
         }
     }
+    if (value == VisualStyle.PURE_LIQUID_DARK) Box(Modifier.matchParentSize().signatureLiquidReflection(.85f))
     }
 }

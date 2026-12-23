@@ -1,0 +1,5 @@
+<restrictions xmlns:android="http://schemas.android.com/apk/res/android">
+    <restriction android:key="oc_installation" android:title="@string/oc_provision_installation" android:restrictionType="string" />
+    <restriction android:key="oc_edition_channel" android:title="@string/oc_provision_edition_channel" android:restrictionType="string" />
+    <restriction android:key="oc_edition_public_spki" android:title="@string/oc_provision_edition_public_spki" android:restrictionType="string" />
+</restrictions>

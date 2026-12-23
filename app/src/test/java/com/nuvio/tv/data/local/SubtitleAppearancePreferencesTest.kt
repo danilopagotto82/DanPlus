@@ -30,7 +30,7 @@ class SubtitleAppearancePreferencesTest {
     private val shadowOpacityKey = intPreferencesKey("subtitle_shadow_opacity")
     private fun settings(initial: List<Preferences>, block: suspend (PlayerSettingsDataStore, ThemeDataStore, MutableStateFlow<Int>, List<MemoryStore>) -> Unit) = runBlocking {
         val active = MutableStateFlow(0)
-        val manager = mockk<ProfileManager> { every { activeProfileId } returns active }
+        val manager = mockk<ProfileManager> { every { activeProfileId } returns active; every { activeProfileReady } returns MutableStateFlow(true); every { profileSelectionRevision } returns MutableStateFlow(0L) }
         val stores = initial.map { MemoryStore(it) }
         val themeStores = initial.map { MemoryStore(emptyPreferences()) }
         val factory = mockk<ProfileDataStoreFactory>()

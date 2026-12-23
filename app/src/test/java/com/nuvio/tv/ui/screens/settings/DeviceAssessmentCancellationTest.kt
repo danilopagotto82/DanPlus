@@ -23,10 +23,15 @@ class DeviceAssessmentCancellationTest {
         mockkObject(DeviceAssessmentEngine)
         val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
         try {
-            coEvery { DeviceAssessmentEngine.run(any(), any(), any(), any(), any(), any(), any()) } coAnswers { awaitCancellation() }
-            val state = DeviceAssessmentState()
-            runDeviceAssessment(scope, mockk<Context>(), state, mockk<PlayerSettings>(), mockk<LastPlaybackDiagnostics>())
+            coEvery { DeviceAssessmentEngine.run(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } coAnswers { awaitCancellation() }
+            val state = DeviceAssessmentState().apply {
+                cinemaPreview = mockk<com.nuvio.tv.core.player.CinemaPresetProposal>()
+                cinemaNotice = "previous"
+            }
+            runDeviceAssessment(scope, mockk<Context> { every { getSystemService(Context.AUDIO_SERVICE) } returns null }, state, mockk<PlayerSettings>(), mockk<LastPlaybackDiagnostics>())
             runCurrent(); assertTrue(state.running)
+            assertNull(state.cinemaPreview)
+            assertNull(state.cinemaNotice)
             scope.cancel(); runCurrent()
             assertFalse(state.running); assertNull(state.result); assertFalse(state.applyArmed)
         } finally { scope.cancel(); unmockkObject(DeviceAssessmentEngine) }
@@ -37,9 +42,9 @@ class DeviceAssessmentCancellationTest {
         val errors = mutableListOf<Throwable>()
         val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler) + CoroutineExceptionHandler { _, failure -> errors += failure })
         try {
-            coEvery { DeviceAssessmentEngine.run(any(), any(), any(), any(), any(), any(), any()) } throws IllegalStateException("synthetic assessment failure")
+            coEvery { DeviceAssessmentEngine.run(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } throws IllegalStateException("synthetic assessment failure")
             val state = DeviceAssessmentState()
-            runDeviceAssessment(scope, mockk<Context>(), state, mockk<PlayerSettings>(), mockk<LastPlaybackDiagnostics>())
+            runDeviceAssessment(scope, mockk<Context> { every { getSystemService(Context.AUDIO_SERVICE) } returns null }, state, mockk<PlayerSettings>(), mockk<LastPlaybackDiagnostics>())
             runCurrent()
             assertFalse(state.running); assertNull(state.result)
             assertEquals(1, errors.size); assertEquals("synthetic assessment failure", errors.single().message)
@@ -50,9 +55,9 @@ class DeviceAssessmentCancellationTest {
         mockkObject(DeviceAssessmentEngine)
         val scope=CoroutineScope(SupervisorJob()+StandardTestDispatcher(testScheduler))
         try {
-            coEvery { DeviceAssessmentEngine.run(any(),any(),any(),any(),any(),any(),any()) } throws
+            coEvery { DeviceAssessmentEngine.run(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } throws
                 DiagnosticRunCoordinator.Unavailable(DiagnosticRunCoordinator.Reason.TIMED_OUT)
-            val context=mockk<Context>();every { context.getString(any()) } returns "Comparison incomplete"
+            val context=mockk<Context> { every { getSystemService(Context.AUDIO_SERVICE) } returns null };every { context.getString(any()) } returns "Comparison incomplete"
             val state=DeviceAssessmentState().apply { applyArmed=true;runError="old error" }
             runDeviceAssessment(scope,context,state,mockk<PlayerSettings>(),mockk<LastPlaybackDiagnostics>())
             runCurrent()
@@ -65,11 +70,11 @@ class DeviceAssessmentCancellationTest {
         mockkObject(DeviceAssessmentEngine)
         val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
         try {
-            coEvery { DeviceAssessmentEngine.run(any(), any(), any(), any(), any(), any(), any()) } coAnswers { awaitCancellation() }
-            val state = DeviceAssessmentState(); val context = mockk<Context>()
+            coEvery { DeviceAssessmentEngine.run(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } coAnswers { awaitCancellation() }
+            val state = DeviceAssessmentState(); val context = mockk<Context> { every { getSystemService(Context.AUDIO_SERVICE) } returns null }
             repeat(2) { runDeviceAssessment(scope, context, state, mockk<PlayerSettings>(), mockk<LastPlaybackDiagnostics>()) }
             assertTrue(state.running); runCurrent()
-            coVerify(exactly = 1) { DeviceAssessmentEngine.run(any(), any(), any(), any(), any(), any(), any()) }
+            coVerify(exactly = 1) { DeviceAssessmentEngine.run(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
             state.cancel(); runCurrent(); assertFalse(state.running)
         } finally { scope.cancel(); unmockkObject(DeviceAssessmentEngine) }
     }
@@ -78,11 +83,11 @@ class DeviceAssessmentCancellationTest {
         val scope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(testScheduler))
         try {
             lateinit var late: (String) -> Unit
-            coEvery { DeviceAssessmentEngine.run(any(), any(), any(), any(), any(), any(), any()) } coAnswers {
+            coEvery { DeviceAssessmentEngine.run(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } coAnswers {
                 late = arg(5); awaitCancellation()
             }
             val state = DeviceAssessmentState()
-            runDeviceAssessment(scope, mockk<Context>(), state, mockk<PlayerSettings>(), mockk<LastPlaybackDiagnostics>())
+            runDeviceAssessment(scope, mockk<Context> { every { getSystemService(Context.AUDIO_SERVICE) } returns null }, state, mockk<PlayerSettings>(), mockk<LastPlaybackDiagnostics>())
             runCurrent(); state.cancel(); late("late pass"); runCurrent()
             assertFalse(state.running); assertTrue(state.passRows.isEmpty()); assertNull(state.result); assertFalse(state.applyArmed)
         } finally { scope.cancel(); unmockkObject(DeviceAssessmentEngine) }

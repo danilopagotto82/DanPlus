@@ -19,6 +19,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -31,7 +35,13 @@ data class UpdateUiState(
     val update: AppUpdate? = null,
     val isUpdateAvailable: Boolean = false,
     val isDownloading: Boolean = false,
+    val isManualDownloading: Boolean = false,
+    val manualInstallPhase: ManualInstallPhase = ManualInstallPhase.IDLE,
+    val installedManually: Boolean = false,
     val downloadProgress: Float? = null,
+    val downloadBytes: Long = 0,
+    val downloadTotal: Long? = null,
+    val downloadBytesPerSecond: Long? = null,
     val downloadedApkPath: String? = null,
     val showBanner: Boolean = false,
     val showUnknownSourcesDialog: Boolean = false,
@@ -39,11 +49,13 @@ data class UpdateUiState(
     val feedbackMessage: String? = null,
     val updateBannerEnabled: Boolean = true,
     val autoInstallEnabled: Boolean = false,
-    val autoInstallSupported: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
+    val autoInstallSupported: Boolean = BuildConfig.UPDATE_CHECK_ENABLED && !BuildConfig.DANPLUS_FAMILY_LOCAL && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
     val autoInstallNoticeEnabled: Boolean = true,
     /** Release installed automatically since the last launch, shown in the banner until dismissed. */
     val installedUpdate: AppUpdate? = null
-)
+) {
+    val isInstalling: Boolean get() = manualInstallPhase.isActive
+}
 
 @HiltViewModel
 class UpdateViewModel @Inject constructor(
@@ -56,8 +68,44 @@ class UpdateViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(UpdateUiState())
     val uiState: StateFlow<UpdateUiState> = _uiState.asStateFlow()
     private var updateCheckJob: Job? = null
+    private var downloadJob: Job? = null
+
+    fun cancelDownload() { downloadJob?.cancel() }
 
     init {
+        viewModelScope.launch {
+            combine(downloadStore.transfer, _uiState.map { it.update?.dismissalKey }.distinctUntilChanged()) { transfer, key ->
+                transfer?.takeIf { it.release == key }
+            }.collect { transfer ->
+                _uiState.update { state -> state.withTransfer(transfer) }
+            }
+        }
+        viewModelScope.launch {
+            combine(updatePreferences.downloadedUpdate.distinctUntilChanged(), _uiState.map { it.update }.distinctUntilChanged()) { tracked, update ->
+                tracked to update
+            }.collectLatest { (tracked, update) ->
+                if (update == null) return@collectLatest
+                val file = if (tracked?.matchesRelease(update.tag, update.versionCode) == true)
+                    withContext(Dispatchers.IO) { downloadStore.downloadedFileFor(update) } else null
+                _uiState.update { state ->
+                    if (state.update?.dismissalKey != update.dismissalKey || state.isManualDownloading || state.isInstalling) state
+                    else if (file != null) state.copy(downloadedApkPath = file.absolutePath, isDownloading = false, downloadProgress = null)
+                    else state.copy(downloadedApkPath = null).withTransfer(downloadStore.transfer.value)
+                }
+            }
+        }
+        viewModelScope.launch {
+            ManualInstallFeedback.phase.collect { phase ->
+                _uiState.update { state ->
+                    state.copy(
+                        manualInstallPhase = phase,
+                        downloadedApkPath = if (phase == ManualInstallPhase.SUCCESS) null else state.downloadedApkPath,
+                        isUpdateAvailable = phase != ManualInstallPhase.SUCCESS && state.isUpdateAvailable,
+                        errorMessage = if (phase == ManualInstallPhase.FAILED) context.getString(R.string.ml10_install_failed) else state.errorMessage
+                    )
+                }
+            }
+        }
         viewModelScope.launch {
             val enabled = updatePreferences.updateBannerEnabled.first()
             try { updatePreferences.initializeForkStream() } catch (_: java.io.IOException) { /* Retry next launch. */ }
@@ -70,7 +118,19 @@ class UpdateViewModel @Inject constructor(
                     autoInstallNoticeEnabled = autoInstallNoticeEnabled
                 )
             }
-            downloadStore.clearIfInstalled()
+            val previousInstall = updatePreferences.downloadedUpdate.first()
+            val automaticTag = updatePreferences.autoInstalledTag.first()
+            if (previousInstall != null && previousInstall.versionCode == BuildConfig.VERSION_CODE.toLong() &&
+                File(previousInstall.apkPath).name.startsWith("install-") && automaticTag != previousInstall.tag) {
+                _uiState.update { it.copy(installedManually = true, showBanner = true, installedUpdate = AppUpdate(
+                    tag = previousInstall.tag, title = previousInstall.tag, notes = "", releaseUrl = null,
+                    assetName = "", assetUrl = "", assetSizeBytes = null, versionCode = previousInstall.versionCode)) }
+            }
+            val recovered = withContext(Dispatchers.IO) { downloadStore.clearIfInstalled() }
+            if (recovered > 0) {
+                val size = android.text.format.Formatter.formatShortFileSize(context, recovered)
+                _uiState.update { it.copy(feedbackMessage = context.getString(R.string.ml06_space_recovered, size)) }
+            }
             consumeAutoInstalledUpdate()
             syncBackgroundJobs()
             if (enabled && !BuildConfig.IS_DEBUG_BUILD) {
@@ -94,7 +154,7 @@ class UpdateViewModel @Inject constructor(
             }
             return
         }
-        if (_uiState.value.isDownloading) return
+        if (_uiState.value.isDownloading || _uiState.value.isInstalling) return
         if (!force && !_uiState.value.updateBannerEnabled) return
 
         updateCheckJob?.cancel()
@@ -140,8 +200,7 @@ class UpdateViewModel @Inject constructor(
                             isUpdateAvailable = remoteNewer,
                             isDownloading = false,
                             downloadProgress = null,
-                            downloadedApkPath = downloadedFile?.absolutePath
-                                ?: state.downloadedApkPath.takeIf { remoteNewer && state.update == update },
+                            downloadedApkPath = downloadedFile?.absolutePath,
                             showBanner = shouldShow || installedUpdate != null,
                             installedUpdate = installedUpdate,
                             showUnknownSourcesDialog = false,
@@ -151,7 +210,7 @@ class UpdateViewModel @Inject constructor(
                             } else {
                                 null
                             }
-                        )
+                        ).withTransfer(downloadStore.transfer.value)
                     }
                 }
                 .onFailure { error ->
@@ -183,6 +242,8 @@ class UpdateViewModel @Inject constructor(
 
     fun dismissBanner() {
         val state = _uiState.value
+        if (state.isInstalling || state.isDownloading) return
+        if (state.manualInstallPhase == ManualInstallPhase.SUCCESS) ManualInstallFeedback.set(ManualInstallPhase.IDLE)
         _uiState.update {
             it.copy(
                 showBanner = false,
@@ -226,50 +287,47 @@ class UpdateViewModel @Inject constructor(
     }
 
     fun downloadUpdate() {
-        if (_uiState.value.isDownloading || _uiState.value.isChecking) return
+        if (!BuildConfig.UPDATE_CHECK_ENABLED) return
+        if (_uiState.value.isDownloading || _uiState.value.isChecking || _uiState.value.isInstalling) return
         val update = _uiState.value.update ?: return
-        _uiState.update { it.copy(isDownloading = true) }
+        _uiState.update { it.copy(isDownloading = true, isManualDownloading = true) }
 
-        viewModelScope.launch {
+        downloadJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isDownloading = true,
-                    downloadProgress = 0f,
+                    downloadProgress = null,
+                    downloadBytes = 0,
+                    downloadTotal = null,
+                    downloadBytesPerSecond = null,
                     errorMessage = null
                 )
             }
 
-            val result = withContext(Dispatchers.IO) {
-                downloadStore.download(update) { downloaded, total ->
-                    val progress = if (total != null && total > 0) {
-                        (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                    } else {
-                        null
-                    }
-                    _uiState.update { it.copy(downloadProgress = progress) }
-                }.mapCatching { file ->
-                    ApkInstaller.validateUpdate(context, file, update.versionCode, update.assetSizeBytes)
-                    file
-                }
+            val result = try {
+                withContext(Dispatchers.IO) { downloadStore.download(update) }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                _uiState.update { it.copy(isDownloading = false, isManualDownloading = false, downloadProgress = null).withTransfer(downloadStore.transfer.value) }
+                throw cancelled
+            } catch (error: Exception) {
+                Result.failure(error)
             }
 
             result
                 .onSuccess { file ->
                     _uiState.update {
                         it.copy(
-                            isDownloading = false,
+                            isDownloading = false, isManualDownloading = false,
                             downloadProgress = null,
                             downloadedApkPath = file.absolutePath,
                             errorMessage = null
                         )
                     }
-                    installUpdateOrRequestPermission()
                 }
                 .onFailure { error ->
-                    downloadStore.clear()
                     _uiState.update {
                         it.copy(
-                            isDownloading = false,
+                            isDownloading = false, isManualDownloading = false,
                             downloadProgress = null,
                             downloadedApkPath = null,
                             errorMessage = error.message ?: context.getString(R.string.update_error_download_failed),
@@ -280,43 +338,87 @@ class UpdateViewModel @Inject constructor(
         }
     }
 
-    fun installUpdateOrRequestPermission() {
-        val apkPath = _uiState.value.downloadedApkPath ?: return
-        val apkFile = File(apkPath)
-        if (!apkFile.exists()) {
-            _uiState.update {
-                it.copy(
-                    errorMessage = context.getString(R.string.update_error_apk_missing),
-                    showBanner = true
+    fun discardDownload() {
+        if (_uiState.value.isInstalling || _uiState.value.isDownloading) return
+        val update = _uiState.value.update ?: return
+        viewModelScope.launch {
+            val reclaimed = withContext(Dispatchers.IO) { downloadStore.discardReady(update.tag, update.versionCode) }
+            val ready = withContext(Dispatchers.IO) { downloadStore.downloadedFileFor(update) }
+            _uiState.update { state ->
+                if (state.update?.dismissalKey != update.dismissalKey) state
+                else if (reclaimed != null) state.copy(
+                    downloadedApkPath = ready?.absolutePath,
+                    errorMessage = null,
+                    feedbackMessage = context.getString(R.string.ml06_space_recovered,
+                        android.text.format.Formatter.formatShortFileSize(context, reclaimed))
+                ) else state.copy(
+                    downloadedApkPath = ready?.absolutePath,
+                    errorMessage = context.getString(R.string.ml06_discard_unavailable)
                 )
             }
-            return
         }
+    }
 
+    fun installUpdateOrRequestPermission() {
+        if (!BuildConfig.UPDATE_CHECK_ENABLED) return
+        if (_uiState.value.isInstalling || _uiState.value.isDownloading || _uiState.value.isChecking || _uiState.value.manualInstallPhase == ManualInstallPhase.SUCCESS) return
+        val update = _uiState.value.update ?: return
+        if (_uiState.value.downloadedApkPath == null) return
+
+        ManualInstallFeedback.set(ManualInstallPhase.INSTALLING)
+        _uiState.update { it.copy(manualInstallPhase = ManualInstallPhase.INSTALLING, errorMessage = null, showBanner = true) }
         viewModelScope.launch {
-            val validation = withContext(Dispatchers.IO) {
-                runCatching {
-                    ApkInstaller.validateUpdate(context, apkFile, _uiState.value.update?.versionCode,
-                        _uiState.value.update?.assetSizeBytes)
-                }
-            }
-            if (validation.isFailure) {
-                _uiState.update { it.copy(errorMessage = validation.exceptionOrNull()?.message, showBanner = true) }
-                return@launch
-            }
             if (!ApkInstaller.canRequestPackageInstalls(context)) {
+                ManualInstallFeedback.set(ManualInstallPhase.IDLE)
                 _uiState.update { it.copy(showUnknownSourcesDialog = true, showBanner = true) }
                 return@launch
             }
             _uiState.update { it.copy(showUnknownSourcesDialog = false) }
-            withContext(Dispatchers.IO) {
-                runCatching { ApkInstaller.install(context, apkFile, background = false) }
-                    .recoverCatching {
-                        Log.w(TAG, "Session install failed, falling back to the system installer", it)
-                        ApkInstaller.launchSystemInstaller(context, apkFile)
+            try {
+                val submitted = withContext(Dispatchers.IO) {
+                    downloadStore.submitManualInstall(update) { file ->
+                        _uiState.update { it.copy(downloadedApkPath = file.absolutePath) }
+                        try {
+                            ApkInstaller.install(context, file, background = false)
+                        } catch (error: Exception) {
+                            Log.w(TAG, "Session install failed, falling back to the system installer", error)
+                            ApkInstaller.launchSystemInstaller(context, file)
+                        }
                     }
-            }.onFailure { error ->
-                _uiState.update { it.copy(errorMessage = error.message, showBanner = true) }
+                }
+                if (!submitted) {
+                    // An interrupted or lost download is recoverable: restart only the OTA download.
+                    ManualInstallFeedback.set(ManualInstallPhase.IDLE)
+                    _uiState.update { it.copy(manualInstallPhase = ManualInstallPhase.IDLE,
+                        downloadedApkPath = null, errorMessage = null, showBanner = true) }
+                    downloadUpdate()
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                ManualInstallFeedback.set(ManualInstallPhase.IDLE)
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "Manual OTA handoff failed", error)
+                val recovered = withContext(Dispatchers.IO) { downloadStore.downloadedFileFor(update) }
+                ManualInstallFeedback.set(ManualInstallPhase.FAILED)
+                _uiState.update { it.copy(downloadedApkPath = recovered?.absolutePath,
+                    errorMessage = context.getString(R.string.ml10_install_failed), showBanner = true) }
+            }
+        }
+    }
+
+    fun onInstallerReturned() {
+        val phase = ManualInstallFeedback.phase.value
+        if (phase == ManualInstallPhase.SYSTEM_INSTALLER) {
+            // External installer has no reliable result callback; only actual installed version proves success.
+            ManualInstallFeedback.set(ManualInstallPhase.IDLE)
+        } else if (phase == ManualInstallPhase.CONFIRMATION) {
+            viewModelScope.launch {
+                val hasSession = withContext(Dispatchers.IO) {
+                    runCatching { context.packageManager.packageInstaller.mySessions.isNotEmpty() }.getOrDefault(true)
+                }
+                if (ManualInstallFeedback.phase.value == phase) {
+                    ManualInstallFeedback.set(if (hasSession) ManualInstallPhase.INSTALLING else ManualInstallPhase.IDLE)
+                }
             }
         }
     }
@@ -349,6 +451,7 @@ class UpdateViewModel @Inject constructor(
     }
 
     fun setAutoInstallEnabled(enabled: Boolean) {
+        if (!BuildConfig.UPDATE_CHECK_ENABLED || BuildConfig.DANPLUS_FAMILY_LOCAL) return
         _uiState.update { it.copy(autoInstallEnabled = enabled) }
         viewModelScope.launch {
             updatePreferences.setAutoInstallEnabled(enabled)
@@ -361,7 +464,7 @@ class UpdateViewModel @Inject constructor(
 
     // Background checks run while the banner or automatic installs are on; the idle install job only with the latter.
     private fun syncBackgroundJobs() {
-        if (BuildConfig.IS_DEBUG_BUILD) return
+        if (!BuildConfig.UPDATE_CHECK_ENABLED || BuildConfig.IS_DEBUG_BUILD) return
         val state = _uiState.value
         if (state.updateBannerEnabled || state.autoInstallEnabled) {
             UpdateJobService.schedulePeriodicCheck(context)

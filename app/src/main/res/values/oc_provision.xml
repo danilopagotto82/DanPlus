@@ -1,0 +1,5 @@
+<resources>
+    <string name="oc_provision_installation" translatable="false">Ordem Certa · Identificador da instalação</string>
+    <string name="oc_provision_edition_channel" translatable="false">Ordem Certa · Canal de edições</string>
+    <string name="oc_provision_edition_public_spki" translatable="false">Ordem Certa · Chave pública do emissor (SPKI em Base64)</string>
+</resources>

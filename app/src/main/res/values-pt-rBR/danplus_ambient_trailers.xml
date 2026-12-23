@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="danplus_ambient_trailers">Trailers no modo ambiente</string>
+    <string name="danplus_ambient_trailers_subtitle">Reproduz trailers em perfis sem limite etário; caso contrário, mostra as artes.</string>
+    <string name="danplus_ambient_volume">Volume dos trailers</string>
+    <string name="danplus_ambient_volume_subtitle">O modo ambiente começa sem som por padrão.</string>
+    <string name="danplus_ambient_volume_percent">%1$d%%</string>
+</resources>

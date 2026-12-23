@@ -315,7 +315,8 @@ interface TmdbApi {
         @Query("api_key") apiKey: String,
         @Query("query") query: String,
         @Query("language") language: String? = null,
-        @Query("include_adult") includeAdult: Boolean = false
+        @Query("include_adult") includeAdult: Boolean = false,
+        @Query("page") page: Int = 1
     ): Response<TmdbDiscoverResponse>
 
     @GET("search/tv")
@@ -323,8 +324,18 @@ interface TmdbApi {
         @Query("api_key") apiKey: String,
         @Query("query") query: String,
         @Query("language") language: String? = null,
-        @Query("include_adult") includeAdult: Boolean = false
+        @Query("include_adult") includeAdult: Boolean = false,
+        @Query("page") page: Int = 1
     ): Response<TmdbDiscoverResponse>
+
+    @GET("search/person")
+    suspend fun searchPeople(
+        @Query("api_key") apiKey: String,
+        @Query("query") query: String,
+        @Query("language") language: String? = null,
+        @Query("include_adult") includeAdult: Boolean = false,
+        @Query("page") page: Int = 1
+    ): Response<TmdbPersonSearchResponse>
 
     @GET("search/company")
     suspend fun searchCompanies(
@@ -457,13 +468,16 @@ data class TmdbDetailsResponse(
     @Json(name = "belongs_to_collection") val belongsToCollection: TmdbCollectionSummary? = null,
     @Json(name = "next_episode_to_air") val nextEpisodeToAir: TmdbEpisodeToAir? = null,
     @Json(name = "last_episode_to_air") val lastEpisodeToAir: TmdbEpisodeToAir? = null,
-    @Json(name = "seasons") val seasons: List<TmdbSeasonSummary>? = null
+    @Json(name = "number_of_episodes") val episodeCount: Int? = null,
+    @Json(name = "seasons") val seasons: List<TmdbSeasonSummary>? = null,
+    @Json(name = "number_of_seasons") val seasonCount: Int? = null
 )
 
 @JsonClass(generateAdapter = true)
 data class TmdbSeasonSummary(
     @Json(name = "season_number") val seasonNumber: Int? = null,
-    @Json(name = "episode_count") val episodeCount: Int? = null
+    @Json(name = "episode_count") val episodeCount: Int? = null,
+    @Json(name = "poster_path") val posterPath: String? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -571,7 +585,8 @@ data class TmdbCrewMember(
 @JsonClass(generateAdapter = true)
 data class TmdbImagesResponse(
     @Json(name = "logos") val logos: List<TmdbImage>? = null,
-    @Json(name = "backdrops") val backdrops: List<TmdbImage>? = null
+    @Json(name = "backdrops") val backdrops: List<TmdbImage>? = null,
+    @Json(name = "posters") val posters: List<TmdbImage>? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -632,7 +647,10 @@ data class TmdbEpisode(
     @Json(name = "runtime") val runtime: Int? = null,
     @Json(name = "season_number") val seasonNumber: Int? = null,
     @Json(name = "episode_type") val episodeType: String? = null,
-    @Json(name = "id") val id: Long? = null
+    @Json(name = "id") val id: Long? = null,
+    @Json(name = "show_id") val showId: Int? = null,
+    @Json(name = "vote_average") val voteAverage: Double? = null,
+    @Json(name = "vote_count") val voteCount: Int? = null
 )
 
 @JsonClass(generateAdapter = true)
@@ -675,6 +693,23 @@ data class TmdbListItem(
     @Json(name = "vote_average") val voteAverage: Double? = null,
     @Json(name = "vote_count") val voteCount: Int? = null,
     @Json(name = "genre_ids") val genreIds: List<Int>? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class TmdbPersonSearchResponse(
+    @Json(name = "page") val page: Int? = null,
+    @Json(name = "results") val results: List<TmdbPersonSearchResult>? = null,
+    @Json(name = "total_pages") val totalPages: Int? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class TmdbPersonSearchResult(
+    @Json(name = "id") val id: Int,
+    @Json(name = "name") val name: String? = null,
+    @Json(name = "original_name") val originalName: String? = null,
+    @Json(name = "profile_path") val profilePath: String? = null,
+    @Json(name = "known_for_department") val knownForDepartment: String? = null,
+    @Json(name = "adult") val adult: Boolean? = null
 )
 
 @JsonClass(generateAdapter = true)

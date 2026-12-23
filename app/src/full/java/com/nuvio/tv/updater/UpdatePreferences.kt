@@ -13,7 +13,6 @@ import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.IOException
 import kotlinx.coroutines.flow.catch
-import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.MutablePreferences
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -67,7 +66,7 @@ class UpdatePreferences @Inject constructor(
     }
 
     val autoInstallEnabled: Flow<Boolean> = preferences.map { prefs ->
-        prefs[autoInstallEnabledKey] ?: false
+        !com.nuvio.tv.BuildConfig.DANPLUS_FAMILY_LOCAL && (prefs[autoInstallEnabledKey] ?: false)
     }
 
     /** The update already downloaded, if any, so it survives the app being closed. */
@@ -113,6 +112,7 @@ class UpdatePreferences @Inject constructor(
     }
 
     suspend fun setAutoInstallEnabled(enabled: Boolean) {
+        if (!com.nuvio.tv.BuildConfig.UPDATE_CHECK_ENABLED || com.nuvio.tv.BuildConfig.DANPLUS_FAMILY_LOCAL) return
         dataStore.edit { prefs ->
             prefs[autoInstallEnabledKey] = enabled
         }

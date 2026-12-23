@@ -80,7 +80,8 @@ private val catalogKeysExcludedFromProfileSettingsBlob = setOf(
 )
 
 private val localOnlyLayoutProfileSettingsKeys = setOf(
-    "last_non_off_discover_location"
+    "last_non_off_discover_location",
+    "home_catalog_manual_order"
 )
 
 internal val localOnlyPlayerProfileSettingsKeys = setOf(
@@ -197,7 +198,9 @@ internal fun shouldExcludePreferenceFromProfileSettingsSync(feature: String, key
         feature == "layout_settings" && keyName in catalogKeysExcludedFromProfileSettingsBlob -> true
         feature == "layout_settings" && keyName in localOnlyLayoutProfileSettingsKeys -> true
         feature == "layout_settings" && keyName == "search_discover_enabled" -> true
+        feature == com.nuvio.tv.data.local.PLAYBACK_DIAGNOSTICS_FEATURE -> true
         feature == PLAYER_SETTINGS_FEATURE && keyName in localOnlyPlayerProfileSettingsKeys -> true
+        keyName in DeviceSourcePreferenceScope.keys(feature) -> true
         feature == "trailer_settings" && keyName in localOnlyTrailerProfileSettingsKeys -> true
         feature == PluginDataStore.FEATURE && keyName != PluginDataStore.GROUP_STREAMS_BY_REPOSITORY -> true
         keyName in credentialProfileSettingsKeys[feature].orEmpty() -> true
@@ -219,8 +222,50 @@ class ProfileSettingsSyncService @Inject constructor(
     private val cwEnrichmentCache: ContinueWatchingEnrichmentCache,
     private val syncStateStore: ProfileSettingsSyncStateStore
 ) {
+    @Inject internal lateinit var backupStores: dagger.Lazy<com.nuvio.tv.core.backup.BackupStores>
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncMutex = Mutex()
+    @Volatile private var restoringBackup = false
+
+    internal val keyShareAccount get() = authManager.authState
+
+    internal suspend fun shareProfileKeys(
+        owner: String,
+        source: com.nuvio.tv.domain.model.UserProfile,
+        destinations: List<com.nuvio.tv.domain.model.UserProfile>,
+        keys: Set<com.nuvio.tv.core.backup.PortableKey>,
+        visualGroups: Set<com.nuvio.tv.core.backup.VisualShareGroup>,
+        replace: Boolean
+    ): com.nuvio.tv.core.backup.KeyShareResult = withContext(Dispatchers.IO) {
+        val current = {
+            if (authManager.currentUserId != owner || !authManager.hasLiveSession()) {
+                throw com.nuvio.tv.core.backup.OnlineBackupDenied()
+            }
+        }
+        current()
+        if (authManager.getEffectiveUserId(fallbackToOwnIdOnFailure = false) != owner) {
+            throw com.nuvio.tv.core.backup.OnlineBackupDenied()
+        }
+        current()
+        withContext(kotlinx.coroutines.NonCancellable) {
+            // Same lock order as online restore; queued settings sync sees only the confirmed state.
+            syncMutex.withLock {
+                current()
+                providerCredentialSyncService.withLocalKeyShare(owner) { trackCommit ->
+                    backupStores.get().shareKeys(owner.lowercase(), source, destinations, keys, visualGroups, replace, trackCommit, current)
+                }
+            }
+        }
+    }
+
+    internal suspend fun <T> withBackupRestore(action: suspend () -> T): T = syncMutex.withLock {
+        restoringBackup = true
+        try {
+            action()
+        } finally {
+            restoringBackup = false
+        }
+    }
 
     @Volatile
     private var applyingRemoteBlob: Boolean = false
@@ -695,7 +740,8 @@ class ProfileSettingsSyncService @Inject constructor(
                         // Recorded before the debounce so an edit survives the app being closed right after it.
                         .onEach { (profileId, _) ->
                             if (
-                                !applyingRemoteBlob &&
+                                !applyingRemoteBlob && !restoringBackup &&
+                                !com.nuvio.tv.core.backup.OnlineRestoreWindow.quarantined &&
                                 skipNextPushSignature == null &&
                                 profileDataStoreFactory.corruptedFileNames.isEmpty()
                             ) {
@@ -705,7 +751,9 @@ class ProfileSettingsSyncService @Inject constructor(
                 }
                 .debounce(SETTINGS_PUSH_DEBOUNCE_MS)
                 .collect { (profileId, signature) ->
-                    if (applyingRemoteBlob) return@collect
+                    if (applyingRemoteBlob || restoringBackup ||
+                        com.nuvio.tv.core.backup.OnlineRestoreWindow.quarantined
+                    ) return@collect
                     if (profileDataStoreFactory.corruptedFileNames.isNotEmpty()) {
                         if (!authManager.isAuthenticated) return@collect
                         Log.w(TAG, "DataStore corruption detected (${profileDataStoreFactory.corruptedFileNames}) — pulling from remote instead of pushing")
@@ -818,7 +866,7 @@ class ProfileSettingsSyncService @Inject constructor(
             PLAYER_SETTINGS_FEATURE -> localOnlyPlayerProfileSettingsKeys
             "trailer_settings" -> localOnlyTrailerProfileSettingsKeys
             else -> credentialProfileSettingsKeys[feature].orEmpty()
-        }
+        } + DeviceSourcePreferenceScope.keys(feature)
         if (keyNames.isEmpty()) return emptyMap()
         val entries = mutableMapOf<Preferences.Key<*>, Any>()
         keyNames.forEach { keyName ->

@@ -4,7 +4,8 @@ import androidx.datastore.core.DataStore
 import android.content.Context
 import androidx.datastore.core.DataMigration
 import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.edit
+import com.nuvio.tv.core.backup.editWithRestore as edit
+import com.nuvio.tv.core.backup.restoreAwareCorruptionFallback
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -21,7 +22,7 @@ import kotlinx.coroutines.flow.map
 
 private val Context.deviceUiDataStore by preferencesDataStore(
     name = "device_ui_preferences_v2",
-    corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler { androidx.datastore.preferences.core.emptyPreferences() },
+    corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler(::restoreAwareCorruptionFallback),
     produceMigrations = { context ->
         listOf(DeviceUiMigration { UiScalePreference.storedPercent(context).first() })
     }

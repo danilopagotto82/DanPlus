@@ -10,8 +10,13 @@ import com.nuvio.tv.domain.model.WatchProgress
 import com.nuvio.tv.domain.repository.MetaRepository
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -86,6 +91,32 @@ class ServerPlaybackTest {
         assertEquals("Fake", harness.playback.providerName(session.url))
         assertEquals(null, harness.playback.providerName("https://elsewhere.example/file.mkv"))
         assertEquals(null, harness.playback.providerName(null))
+    }
+
+    @Test
+    fun cancellationAtRepositoryHandoffDiscardsThePreparedSessionWithoutReportingProgress() = runTest {
+        val discarded = CompletableDeferred<ServerPlaybackSession>()
+        val provider = object : FakeServerProvider() {
+            override suspend fun preparePlayback(session: ServerSession, request: ServerPlaybackRequest): ServerPlaybackSession {
+                val prepared = super.preparePlayback(session, request)
+                currentCoroutineContext().cancel()
+                return prepared
+            }
+
+            override suspend fun discardPreparedPlayback(session: ServerSession, playback: ServerPlaybackSession) {
+                discarded.complete(playback)
+            }
+        }
+        val harness = harness(provider, backgroundScope)
+        val target = ServerPlaybackTarget(ServerItemRef(harness.connection.id, "42"), "src-42")
+        val preparing = async { harness.playback.prepare(target) }
+        preparing.join()
+
+        assertTrue(preparing.isCancelled)
+        val prepared = withTimeout(5_000) { discarded.await() }
+        assertEquals(target, prepared.target)
+        assertNull(harness.playback.session(prepared.url))
+        assertTrue(provider.reported.isEmpty())
     }
 
     @Test
@@ -184,6 +215,27 @@ class ServerPlaybackTest {
             harness.provider.reported.toList()
         )
         assertFalse(playback.isServerSource(url))
+    }
+
+    @Test
+    fun activePlaybackKeepsItsLastRenewedSessionWhenAnotherProfileReusesTheConnectionId() = runTest {
+        val reports = Channel<Pair<ServerPlaybackEventType, String>>(Channel.UNLIMITED)
+        val provider = object : FakeServerProvider() {
+            override suspend fun report(session: ServerSession, playback: ServerPlaybackSession, event: ServerPlaybackEvent) {
+                reports.send(event.type to session.token)
+            }
+        }
+        val harness = harness(provider, backgroundScope)
+        val connection = harness.connection
+        val session = harness.playback.prepare(ServerPlaybackTarget(ServerItemRef(connection.id, "42"), "src-42"))
+        harness.repository.setCredential(connection.id, "fixture-renewed")
+        harness.playback.onPlaybackSnapshot(session.url, 1_000L, isPlaying = true, isLoading = false, isEnded = false)
+        assertEquals(ServerPlaybackEventType.START to "fixture-renewed", withTimeout(5_000) { reports.receive() })
+
+        harness.repository.selectProfile(2)
+        harness.repository.store(connection.copy(remoteUserId = "different-user"), "fixture-other")
+        harness.playback.stop(session.url)
+        assertEquals(ServerPlaybackEventType.STOP to "fixture-renewed", withTimeout(5_000) { reports.receive() })
     }
 
     @Test

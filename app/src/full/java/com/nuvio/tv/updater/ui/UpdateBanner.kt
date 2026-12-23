@@ -63,6 +63,7 @@ import com.nuvio.tv.ui.theme.NuvioTheme
 import com.nuvio.tv.ui.theme.ThemeColors
 import com.nuvio.tv.ui.theme.accentBrush
 import com.nuvio.tv.updater.UpdateUiState
+import com.nuvio.tv.updater.ManualInstallPhase
 import com.nuvio.tv.updater.model.AppUpdate
 
 private const val AUTO_DISMISS_MS = 20_000
@@ -74,6 +75,8 @@ internal fun UpdateBanner(
     isInstalledUpdate: Boolean,
     autoDismissPaused: Boolean,
     onDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onDiscardDownload: () -> Unit,
     onInstall: () -> Unit,
     onShowReleaseNotes: () -> Unit,
     onDismiss: () -> Unit
@@ -94,13 +97,24 @@ internal fun UpdateBanner(
     val progressAlpha = if (lightAccent) 0.18f else 1f
     val dividerColor = NuvioTheme.colors.Border
     var bannerHasFocus by remember { mutableStateOf(false) }
+    val transfer = listOfNotNull(
+        state.downloadBytes.takeIf { it > 0 }?.let { bytes ->
+            val received = Formatter.formatShortFileSize(context, bytes)
+            state.downloadTotal?.let { received + " / " + Formatter.formatShortFileSize(context, it) } ?: received
+        },
+        state.downloadBytesPerSecond?.let { Formatter.formatShortFileSize(context, it) + "/s" }
+    ).joinToString("  ·  ")
     val subtitle = when {
-        isInstalledUpdate -> stringResource(R.string.update_installed_automatically)
+        isInstalledUpdate -> stringResource(if (state.installedManually) R.string.ml10_install_success else R.string.update_installed_automatically)
+        state.manualInstallPhase == ManualInstallPhase.SUCCESS -> stringResource(R.string.ml10_install_success)
+        state.manualInstallPhase == ManualInstallPhase.CONFIRMATION -> stringResource(R.string.ml10_install_confirm)
+        state.isInstalling -> stringResource(R.string.ml10_installing)
         state.errorMessage != null -> state.errorMessage
         state.isDownloading && state.downloadProgress != null -> stringResource(
             R.string.update_downloading_progress,
             (state.downloadProgress * 100).toInt().coerceIn(0, 100)
         )
+        state.isDownloading && transfer.isNotEmpty() -> transfer
         state.isDownloading -> stringResource(R.string.update_preparing_download)
         state.downloadedApkPath != null -> stringResource(R.string.update_download_complete)
         else -> stringResource(R.string.update_available)
@@ -177,7 +191,9 @@ internal fun UpdateBanner(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = subtitle,
+                    text = if (state.isDownloading && state.downloadProgress != null && transfer.isNotEmpty()) {
+                        subtitle + "  ·  " + transfer
+                    } else subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = when {
                         state.errorMessage != null -> NuvioTheme.colors.Error
@@ -188,28 +204,36 @@ internal fun UpdateBanner(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (state.isDownloading && state.downloadProgress != null) {
+                    androidx.compose.material3.LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                } else if (state.isDownloading || (state.isInstalling && state.manualInstallPhase != ManualInstallPhase.SUCCESS)) {
+                    androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
             }
 
             UpdateBannerIconButton(
                 icon = Icons.Default.Info,
                 contentDescription = stringResource(R.string.update_release_notes),
                 onClick = onShowReleaseNotes,
-                enabled = update.notes.isNotBlank()
+                enabled = update.notes.isNotBlank() && !state.isInstalling
             )
 
+            if (!isInstalledUpdate && !state.isDownloading && !state.isInstalling && state.manualInstallPhase != ManualInstallPhase.SUCCESS && state.downloadedApkPath != null) {
+                Button(onClick = onDiscardDownload) { Text(stringResource(R.string.ml06_discard_download)) }
+            }
+
             // An update installed automatically has nothing left to download or install.
-            if (!isInstalledUpdate) {
+            if (!isInstalledUpdate && state.manualInstallPhase != ManualInstallPhase.SUCCESS) {
                 Button(
                     onClick = {
                         when {
-                            state.isDownloading -> Unit
+                            state.isDownloading -> onCancelDownload()
                             state.downloadedApkPath != null -> onInstall()
                             else -> onDownload()
                         }
                     },
-                    enabled = state.isDownloading ||
-                        state.downloadedApkPath != null ||
-                        state.isUpdateAvailable,
+                    enabled = !state.isInstalling && (if (state.isDownloading) state.isManualDownloading else
+                        state.downloadedApkPath != null || state.isUpdateAvailable),
                     colors = ButtonDefaults.colors(
                         containerColor = NuvioTheme.colors.Secondary,
                         focusedContainerColor = NuvioTheme.colors.SecondaryVariant,
@@ -221,7 +245,8 @@ internal fun UpdateBanner(
                 ) {
                     Text(
                         text = when {
-                            state.isDownloading -> stringResource(R.string.update_downloading_ellipsis)
+                            state.isInstalling -> stringResource(R.string.ml10_installing_short)
+                            state.isDownloading -> stringResource(if (state.isManualDownloading) android.R.string.cancel else R.string.ml10_downloading_short)
                             state.downloadedApkPath != null -> stringResource(R.string.update_install)
                             state.errorMessage != null -> stringResource(R.string.action_retry)
                             else -> stringResource(R.string.update_download)
@@ -231,7 +256,7 @@ internal fun UpdateBanner(
                 }
             }
 
-            if (!state.isDownloading) {
+            if (!state.isDownloading && !state.isInstalling) {
                 if (isInstalledUpdate) {
                     AutoDismissCloseButton(
                         paused = autoDismissPaused || bannerHasFocus,

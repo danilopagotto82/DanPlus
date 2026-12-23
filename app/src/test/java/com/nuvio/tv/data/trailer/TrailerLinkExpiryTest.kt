@@ -7,6 +7,7 @@ import com.nuvio.tv.data.local.TrailerSettings
 import com.nuvio.tv.data.local.TrailerSettingsDataStore
 import com.nuvio.tv.data.local.TrailerSource
 import com.nuvio.tv.data.remote.api.TmdbApi
+import com.nuvio.tv.data.remote.api.TmdbDetailsResponse
 import com.nuvio.tv.data.remote.api.TmdbVideoResult
 import com.nuvio.tv.data.remote.api.TmdbVideosResponse
 import com.nuvio.tv.domain.model.TmdbSettings
@@ -41,6 +42,15 @@ class TrailerLinkExpiryTest {
     }
 
     private val start = Instant.ofEpochSecond(1_800_000_000L)
+
+    @Test fun earliestExpiryWinsAcrossPathAndRepeatedQueryParameters() {
+        val url = "https://example.test/expire/1800000100/video?expire=1800000300&Expires=1800000200"
+        assertEquals(Instant.ofEpochSecond(1800000100), trailerUrlExpiresAt(url))
+        assertEquals(Instant.ofEpochSecond(1800000200),
+            trailerUrlExpiresAt("https://example.test/video?expire=1800000300&expires=1800000200"))
+        assertNull(trailerUrlExpiresAt("https://example.test/video#expire=1800000000"))
+        assertNull(trailerUrlExpiresAt("https://example.test/video?expire=1800000000junk"))
+    }
 
     @Before
     fun setUp() {
@@ -258,6 +268,8 @@ class TrailerLinkExpiryTest {
 
     private fun newService(clock: Clock, source: TrailerSource): Harness {
         val tmdbApi = mockk<TmdbApi>(relaxed = true)
+        coEvery { tmdbApi.getMovieDetails(123, any(), any()) } returns
+            Response.success(TmdbDetailsResponse(id = 123, originalLanguage = "en"))
         val extractor = mockk<InAppYouTubeExtractor>(relaxed = true)
         val tmdbService = mockk<TmdbService>(relaxed = true) {
             every { apiKey() } returns "tmdb-key"

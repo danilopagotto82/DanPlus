@@ -9,9 +9,9 @@ import org.junit.Test
 class FormatCheckLogicTest {
 
     @Test
-    fun `a clip that closed the app counts as failed and keeps a note`() {
+    fun `an interrupted clip is untested and keeps a note`() {
         val result = FormatCheckVerdicts.skippedAfterAppClosed("fc18")
-        assertEquals(FormatVerdict.FAILED, result.verdict)
+        assertEquals(FormatVerdict.NOT_TESTED, result.verdict)
         assertEquals(listOf(FormatSettingNote.CLOSED_APP_LAST_RUN), result.settingNotes)
     }
 
@@ -112,6 +112,14 @@ class FormatCheckLogicTest {
     fun `show it again is never an answer that counts`() {
         assertFalse(FormatCheckCatalog.clips.any { FormatCheckAnswers.SHOW_AGAIN in (it.question?.options ?: emptyList()) })
         assertEquals(FormatVerdict.PLAYED, FormatCheckVerdicts.withAnswer(FormatVerdict.PLAYED, question, FormatCheckAnswers.SHOW_AGAIN))
+    }
+
+    @Test
+    fun `legacy interrupted failures cannot hide a format`() {
+        val clips = listOf(FormatCheckCatalog.byId("fc32")!!)
+        val interrupted = ClipResult("fc32", FormatVerdict.FAILED,
+            settingNotes = listOf(FormatSettingNote.CLOSED_APP_LAST_RUN))
+        assertTrue(FormatCheckSuggestions.from(listOf(interrupted), clips).isEmpty())
     }
 
     @Test

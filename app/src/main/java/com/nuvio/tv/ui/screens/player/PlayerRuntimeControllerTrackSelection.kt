@@ -6,6 +6,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import com.nuvio.tv.R
 import com.nuvio.tv.domain.model.Subtitle
 import com.nuvio.tv.data.local.InternalPlayerEngine
 import com.nuvio.tv.data.local.SubtitleLanguageRanking
@@ -49,6 +50,7 @@ internal fun PlayerRuntimeController.showSeekOverlayTemporarily() {
 }
 
 internal fun PlayerRuntimeController.selectAudioTrack(trackIndex: Int) {
+    if (hasRestrictedFilmCut && languageChoice.usesSessionTracks) return
     logSwitchTrace(
         stage = "select-audio-track",
         message = "trackIndex=$trackIndex usingMpv=${isUsingMpvEngine()} " +
@@ -345,6 +347,7 @@ internal fun PlayerRuntimeController.rememberInternalSubtitleSelection(trackInde
  * settings do not offer changes nothing.
  */
 private fun PlayerRuntimeController.rememberSubtitleLanguagePreference(language: String) {
+    if (languageChoice.usesSessionTracks) return
     val chosen = playerSettingsDataStore.selectableSubtitleLanguage(language) ?: return
     val after = subtitleLanguagesAfterPlayerChoice(_uiState.value.subtitleStyle, chosen) ?: return
     lastSubtitlePreferredLanguage = after.first
@@ -373,6 +376,7 @@ internal fun subtitleLanguagesAfterPlayerChoice(style: SubtitleStyleSettings, ch
 }
 
 internal fun PlayerRuntimeController.disableSubtitles() {
+    if (hasRestrictedFilmCut && languageChoice == com.nuvio.tv.core.player.PlaybackLanguageChoice.SUBTITLED) return
     resetSubtitleAutoSyncState()
     logSwitchTrace(
         stage = "disable-subtitles",
@@ -550,6 +554,7 @@ internal fun PlayerRuntimeController.toSubtitleConfiguration(subtitle: Subtitle)
 }
 
 internal fun PlayerRuntimeController.selectAddonSubtitle(subtitle: Subtitle) {
+    if (!allowsSharedTimeline) return
     // Any actual selection supersedes a parked auto-restore.
     deferredAutoAddonSubtitle = null
     logSwitchTrace(
@@ -694,6 +699,10 @@ internal fun PlayerRuntimeController.selectAddonSubtitle(subtitle: Subtitle) {
  * Wipes ExoPlayer's in-memory buffer — used only when the hot sidecar path cannot handle the format.
  */
 internal fun PlayerRuntimeController.attachAddonSubtitleViaMediaReload(subtitle: Subtitle) {
+    if (discPlaybackSession?.feature != null) {
+        android.widget.Toast.makeText(context, R.string.player_disc_subtitle_unsupported, android.widget.Toast.LENGTH_SHORT).show()
+        return
+    }
     val player = _exoPlayer ?: return
     stopSidecarAddonSubtitle(clearView = true)
     val normalizedLang = PlayerSubtitleUtils.normalizeLanguageCode(subtitle.lang)
@@ -812,12 +821,18 @@ internal fun trackPreferenceForPersistence(
 }
 
 internal fun PlayerRuntimeController.persistTrackPreference() {
+    if (!allowsSharedTimeline) return
+    if (isPlayingDiscExtra) return
     val id = contentId ?: return
     // Use the currently-effective preference (remembered OR previously persisted)
     // so that a delay-only change does not wipe a previously-saved track selection.
     // For the resume-from-CW case, rememberedTrackPreference is null for the fresh
     // session, and falling through to persistedTrackPreference preserves the user's
     // earlier audio/subtitle choices. See issue #1063.
+    if (languageChoice.usesSessionTracks) {
+        persistSubtitleDelay()
+        return
+    }
     val pref = currentTrackPreferenceForPersistence()
     val audio = pref.audio
     val subtitle = pref.subtitle
@@ -844,6 +859,12 @@ internal fun PlayerRuntimeController.persistTrackPreference() {
         audioTrackId = audio?.trackId
     )
     scope.launch { trackPreferenceDataStore.save(id, persisted) }
+    persistSubtitleDelay()
+}
+
+private fun PlayerRuntimeController.persistSubtitleDelay() {
+    if (!allowsSharedTimeline) return
+    if (languageChoice.usesSessionTracks && !playbackProfileCurrent()) return
     // Subtitle delay is keyed per-videoId (not per-contentId) because a delay
     // calibrated against one episode release rarely applies to the next
     // episode. Scoping it to the exact video prevents cross-episode leakage.
@@ -852,7 +873,9 @@ internal fun PlayerRuntimeController.persistTrackPreference() {
     if (vid != null) {
         val currentDelayMs = _uiState.value.subtitleDelayMs
         scope.launch {
-            trackPreferenceDataStore.saveSubtitleDelayMs(vid, currentDelayMs.takeIf { it != 0 })
+            val delay = currentDelayMs.takeIf { it != 0 }
+            if (!languageChoice.usesSessionTracks) trackPreferenceDataStore.saveSubtitleDelayMs(vid, delay)
+            else if (playbackProfileCurrent()) trackPreferenceDataStore.saveSubtitleDelayMs(vid, delay, profileId)
         }
     }
 }

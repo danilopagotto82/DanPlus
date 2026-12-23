@@ -25,42 +25,15 @@ enum class ScoutOccasion(val code: String, @StringRes val nameRes: Int, @StringR
     EASTER("easter", R.string.scout_premix_easter, R.string.scout_premix_why_easter);
 
     /** The days it leads, around [today]'s year. Christmas runs on to New Year's Day. */
-    fun season(year: Int): ClosedRange<LocalDate> = when (this) {
-        CHRISTMAS -> LocalDate.of(year, 12, 1)..LocalDate.of(year + 1, 1, 1)
-        HALLOWEEN -> LocalDate.of(year, 10, 1)..LocalDate.of(year, 10, 31)
-        VALENTINES -> LocalDate.of(year, 2, 1)..LocalDate.of(year, 2, 14)
-        THANKSGIVING -> LocalDate.of(year, 11, 1)..LocalDate.of(year, 11, 30)
-        EASTER -> scoutEaster(year).let { it.minusDays(21)..it.plusDays(1) }
-    }
+    fun season(year: Int): ClosedRange<LocalDate> = requireNotNull(ScoutSeasonCalendar.window(code, year))
 
-    fun inSeason(today: LocalDate): Boolean =
-        today in season(today.year) || (this == CHRISTMAS && today in season(today.year - 1))
+    fun inSeason(today: LocalDate): Boolean = ScoutSeasonCalendar.activeYear(code, today) != null
 
     /** When its season next starts, for "Best in October". */
-    fun nextStart(today: LocalDate): LocalDate {
-        val now = season(today.year).start
-        return if (now >= today) now else season(today.year + 1).start
-    }
+    fun nextStart(today: LocalDate): LocalDate = requireNotNull(ScoutSeasonCalendar.nextStart(code, today))
 }
 
-/** Easter Sunday, by the Gregorian computus. */
-internal fun scoutEaster(year: Int): LocalDate {
-    val a = year % 19
-    val b = year / 100
-    val c = year % 100
-    val d = b / 4
-    val e = b % 4
-    val f = (b + 8) / 25
-    val g = (b - f + 1) / 3
-    val h = (19 * a + b - d - g + 15) % 30
-    val i = c / 4
-    val k = c % 4
-    val l = (32 + 2 * e + 2 * i - h - k) % 7
-    val m = (a + 11 * h + 22 * l) / 451
-    val month = (h + l - 7 * m + 114) / 31
-    val day = (h + l - 7 * m + 114) % 31 + 1
-    return LocalDate.of(year, month, day)
-}
+
 
 /** One tile on the ready-made page. A recipe mix is filled by Scout; an occasion mix comes from the bundled list. */
 data class ScoutReadyMix(
@@ -163,4 +136,4 @@ internal fun scoutReadyWeekSeed(today: LocalDate = LocalDate.now()): Long =
     today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).toEpochDay()
 
 internal fun ScoutReadyMix.scoutHiddenKey(today: java.time.LocalDate): String =
-    if (occasion == null) id else "$id|${today.year}"
+    if (occasion == null) id else "$id|${ScoutSeasonCalendar.editionYear(occasion.code, today)}"

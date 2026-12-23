@@ -27,10 +27,11 @@ class RealDebridDirectDebridResolver @Inject constructor(
         stream: Stream,
         season: Int?,
         episode: Int?,
-        mayAddToAccount: Boolean = true
+        mayAddToAccount: Boolean = true,
+        credentialOverride: String? = null
     ): DirectDebridResolveResult {
         val resolve = stream.clientResolve ?: return DirectDebridResolveResult.Error
-        val stored = dataStore.settings.first().realDebridApiKey.trim()
+        val stored = (credentialOverride ?: dataStore.settings.first().realDebridApiKey).trim()
         if (stored.isBlank()) return DirectDebridResolveResult.MissingApiKey
 
         return try {

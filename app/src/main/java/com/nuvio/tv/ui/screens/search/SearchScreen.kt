@@ -47,6 +47,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -151,7 +152,7 @@ private val NAVIGATION_KEYS = setOf(
     KeyEvent.KEYCODE_NUMPAD_ENTER
 )
 
-@OptIn(ExperimentalTvMaterial3Api::class)
+@OptIn(ExperimentalTvMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun SearchScreen(
     viewModel: SearchViewModel = hiltViewModel(),
@@ -159,15 +160,19 @@ fun SearchScreen(
     onNavigateToSeeAll: (catalogId: String, addonId: String, type: String) -> Unit = { _, _, _ -> },
     onOpenDiscover: () -> Unit = {},
     onAskScout: (String) -> Unit = {},
-    askAccess: com.nuvio.tv.ui.screens.scout.ask.AskAccessViewModel = hiltViewModel()
+    onNavigateToPerson: (Int, String, Boolean) -> Unit = { _, _, _ -> },
+    askAccess: com.nuvio.tv.ui.screens.scout.ask.AskAccessViewModel? =
+        if (com.nuvio.tv.core.scout.ask.ScoutAskFeature.available) hiltViewModel() else null
 ) {
-    val askHasKey by askAccess.hasKey.collectAsState()
+    val askHasKey = askAccess?.hasKey?.collectAsState()?.value == true
     var askLineFocusCount by remember { mutableStateOf(0) }
     val askLineFocus = remember { FocusRequester() }
     val isV2 = com.nuvio.tv.ui.v2.appearance.LocalV2Appearance.current != null
     val artworkAccent = com.nuvio.tv.ui.v2.appearance.LocalArtworkAccent.current
     var focusedResultsRow by remember { mutableStateOf<String?>(null) }
     val uiState by viewModel.uiState.collectAsState()
+    val nativePanelFocus = remember { FocusRequester() }
+    var nativePanelFocused by remember { mutableStateOf(false) }
     val watchedMovieIds by viewModel.watchedMovieIds.collectAsState()
     val watchedSeriesIds by viewModel.watchedSeriesIds.collectAsState()
     val context = LocalContext.current
@@ -353,10 +358,15 @@ fun SearchScreen(
 
     val trimmedQuery = remember(uiState.query) { uiState.query.trim() }
     val trimmedSubmittedQuery = remember(uiState.submittedQuery) { uiState.submittedQuery.trim() }
+    val nativePanelShown = uiState.universalSearchAvailable && trimmedQuery.length >= MIN_SEARCH_QUERY_LENGTH
+    val showNativeHits = nativePanelShown && uiState.searchSource != SearchSource.ADDONS
+    val nativeBeforeRows = showNativeHits && (!uiState.searchAddonsEnabled || uiState.tmdbFirst)
 
     // Stable per-row state maps — mirrors ClassicHomeContent pattern so
     // CatalogRowSection keeps focus when placeholder→real data transitions.
     val searchRowStates = remember { mutableMapOf<String, LazyListState>() }
+    val searchGridStates = remember { mutableMapOf<String, LazyGridState>() }
+    val globalLandscape = com.nuvio.tv.ui.components.LocalLandscapePosterMode.current
     val searchRowFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     val searchRowEntryFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     val searchRowFocusedItemIndex = remember { mutableMapOf<String, Int>() }
@@ -375,7 +385,7 @@ fun SearchScreen(
         viewModel.savedFocusItemIndex = searchRowFocusedItemIndex[rowKey] ?: 0
         viewModel.savedRowScrollPositions = searchRowStates.mapValues {
             it.value.firstVisibleItemIndex to it.value.firstVisibleItemScrollOffset
-        }
+        } + searchGridStates.mapValues { it.value.firstVisibleItemIndex to it.value.firstVisibleItemScrollOffset }
         viewModel.hasSavedSearchFocus = true
     }
 
@@ -399,6 +409,7 @@ fun SearchScreen(
     val focusTargetRowKey = uiState.focusTargetRowKey ?: firstRealRowKey
     LaunchedEffect(visibleRowKeys) {
         searchRowStates.keys.retainAll(visibleRowKeys)
+        searchGridStates.keys.retainAll(visibleRowKeys)
         searchRowFocusRequesters.keys.retainAll(visibleRowKeys)
         searchRowEntryFocusRequesters.keys.retainAll(visibleRowKeys)
         searchRowFocusedItemIndex.keys.retainAll(visibleRowKeys)
@@ -430,13 +441,14 @@ fun SearchScreen(
         isDiscoverMode,
         uiState.discoverResults,
         trimmedSubmittedQuery,
-        uiState.catalogRows
+        uiState.catalogRows,
+        nativePanelShown
     ) {
         if (isDiscoverMode) {
             false
         } else {
             trimmedSubmittedQuery.length >= MIN_SEARCH_QUERY_LENGTH &&
-                uiState.catalogRows.any { it.items.isNotEmpty() }
+                (nativePanelShown || uiState.catalogRows.any { it.items.isNotEmpty() })
         }
     }
     val showAskLine = askHasKey && !isDiscoverMode && com.nuvio.tv.ui.screens.scout.ask.askLineWanted(
@@ -503,10 +515,18 @@ fun SearchScreen(
         uiState.focusReadyQuery,
         uiState.submittedQuery,
         canMoveToResults,
-        isDiscoverMode
+        isDiscoverMode,
+        nativePanelShown
     ) {
         val pendingQuery = pendingFocusMoveToResultsQuery ?: return@LaunchedEffect
         if (uiState.submittedQuery.trim() != pendingQuery) return@LaunchedEffect
+        if (nativePanelShown) {
+            repeat(2) { withFrameNanos { } }
+            runCatching { nativePanelFocus.requestFocus() }
+            focusResults = false
+            pendingFocusMoveToResultsQuery = null
+            return@LaunchedEffect
+        }
         if (uiState.focusReadyQuery != pendingQuery || !canMoveToResults) return@LaunchedEffect
 
         if (isDiscoverMode) {
@@ -522,7 +542,7 @@ fun SearchScreen(
     val initialFocusRequester = topInputFocusRequester
 
     LaunchedEffect(Unit) {
-        if (viewModel.hasSavedSearchFocus) return@LaunchedEffect
+        if (viewModel.hasSavedSearchFocus || viewModel.savedNativeFocus != null) return@LaunchedEffect
         if (pendingDiscoverRestoreOnResume || restoreDiscoverFocus) return@LaunchedEffect
         repeat(2) { withFrameNanos { } }
         runCatching { initialFocusRequester.requestFocus() }
@@ -561,7 +581,7 @@ fun SearchScreen(
                 if (latestPendingDiscoverRestore) {
                     restoreDiscoverFocus = true
                     pendingDiscoverRestoreOnResume = false
-                } else if (viewModel.hasSavedSearchFocus || didRestoreSearchFocus.value) {
+                } else if (viewModel.hasSavedSearchFocus || viewModel.savedNativeFocus != null || didRestoreSearchFocus.value) {
                     // Returning from details — don't steal focus, CatalogRowSection
                     // already restored it or will restore it via focusedItemIndex.
                     didRestoreSearchFocus.value = false
@@ -599,6 +619,24 @@ fun SearchScreen(
     ) {
         if (isV2) V2Atmosphere(background = LocalV2Appearance.current!!.settingsBackground)
         val listState = rememberLazyListState()
+        val nativeState = viewModel.nativeSearchForDisplay()
+        val nativeReturn = viewModel.savedNativeFocus
+        var nativeRestoreKey by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(isScreenActive, nativeReturn, nativeState, showNativeHits, nativeBeforeRows, showAskLine) {
+            if (!isScreenActive || nativeReturn == null) return@LaunchedEffect
+            if (!showNativeHits || !nativeReturn.matches(nativeState)) {
+                viewModel.savedNativeFocus = null
+                listState.scrollToItem(0)
+                runCatching { initialFocusRequester.requestFocus() }
+                return@LaunchedEffect
+            }
+            repeat(2) { withFrameNanos { } }
+            val index = if (nativeBeforeRows) 2 + (if (showAskLine) 1 else 0) else listState.layoutInfo.totalItemsCount - 1
+            if (index >= 2) {
+                listState.scrollToItem(index)
+                nativeRestoreKey = nativeReturn.hitKey
+            }
+        }
 
         // The row focus lands on may sit below rows that are still loading, out of view and not
         // built yet, so bring it into view for its focus request to run.
@@ -608,7 +646,7 @@ fun SearchScreen(
             if (listState.layoutInfo.visibleItemsInfo.any { it.key == targetKey }) return@LaunchedEffect
             val rowIndex = visibleCatalogRows.indexOfFirst { it.stableKey() == targetKey }
             // The input field is the first item of the list.
-            if (rowIndex >= 0) listState.scrollToItem(rowIndex + 1)
+            if (rowIndex >= 0) listState.scrollToItem(rowIndex + 1 + (if (nativePanelShown) 1 else 0) + (if (nativeBeforeRows) 1 else 0) + (if (showAskLine) 1 else 0))
         }
 
         // Step back within Search before falling through to the root handler.
@@ -626,7 +664,8 @@ fun SearchScreen(
                 coroutineScope.launch {
                     // Let the reset take effect so the entry requester moves to the first card.
                     repeat(2) { withFrameNanos { } }
-                    searchRowStates[focusedRowKey]?.scrollToItem(0)
+                    val grid = searchGridStates[focusedRowKey]
+                    if (grid != null) grid.scrollToItem(0) else searchRowStates[focusedRowKey]?.scrollToItem(0)
                     searchRowEntryFocusRequesters[focusedRowKey]
                         ?.let { runCatching { it.requestFocus() } }
                 }
@@ -638,6 +677,19 @@ fun SearchScreen(
                     listState.scrollToItem(0)
                     runCatching { searchFocusRequester.requestFocus() }
                     // The focus request can start an input session and show the keyboard.
+                    keyboardController?.hide()
+                }
+            }
+        }
+
+        BackHandler(enabled = isScreenActive && nativePanelShown && nativePanelFocused) {
+            if (uiState.nativeSearch.openedCollection != null) viewModel.onEvent(SearchEvent.CloseNativeCollection)
+            else {
+                focusResults = false
+                pendingFocusMoveToResultsQuery = null
+                coroutineScope.launch {
+                    listState.scrollToItem(0)
+                    runCatching { searchFocusRequester.requestFocus() }
                     keyboardController?.hide()
                 }
             }
@@ -655,9 +707,21 @@ fun SearchScreen(
             viewModel.savedRowScrollPositions = emptyMap()
             listState.scrollToItem(0)
             // Snapshot the states because scrollToItem suspends.
-            searchRowStates.values.toList().forEach { it.scrollToItem(0) }
+            searchRowStates.values.toList().forEach { it.requestScrollToItem(0) }
+            searchGridStates.values.toList().forEach { it.requestScrollToItem(0) }
         }
 
+        var nativeGridFocused by remember { mutableStateOf(false) }
+        val inheritedScrollSpec = androidx.compose.foundation.gestures.LocalBringIntoViewSpec.current
+        val nativeVisibilitySpec = remember(inheritedScrollSpec) {
+            object : androidx.compose.foundation.gestures.BringIntoViewSpec {
+                override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+                    if (!nativeGridFocused) return inheritedScrollSpec.calculateScrollDistance(offset, size, containerSize)
+                    return nativePosterScrollDistance(offset, size, containerSize)
+                }
+            }
+        }
+        androidx.compose.runtime.CompositionLocalProvider(androidx.compose.foundation.gestures.LocalBringIntoViewSpec provides nativeVisibilitySpec) {
         LazyColumn(
             modifier = Modifier
                 .sidebarPageContent()
@@ -691,7 +755,8 @@ fun SearchScreen(
                         // D-pad down from the text field is the user's confirmation that the
                         // live-search results are useful, even before a particular card opens.
                         viewModel.onEvent(SearchEvent.RememberSearchFromTextInput)
-                        focusResults = true
+                        if (nativePanelShown) { runCatching { nativePanelFocus.requestFocus() }; focusResults = false }
+                        else focusResults = true
                     },
                     onOpenDiscover = {
                         // Arm the restore so coming back lands on this button rather than the
@@ -707,6 +772,55 @@ fun SearchScreen(
                 )
             }
 
+            if (nativePanelShown) {
+                item(key = "search_source") {
+                    Box(Modifier.onFocusChanged { nativePanelFocused = it.hasFocus }.focusGroup()) {
+                        SearchSourcePicker(uiState.searchSource, uiState.tmdbFirst, nativePanelFocus, viewModel::onEvent, uiState.sourceAvailability)
+                    }
+                }
+            }
+            fun androidx.compose.foundation.lazy.LazyListScope.nativeHits() {
+                item(key = "native_search") {
+                    Box(Modifier.onFocusChanged { nativePanelFocused = it.hasFocus }.focusGroup()) {
+                        NativeSearchPanel(nativeState,
+                            posterCardStyle = posterCardStyle,
+                            showPosterLabels = uiState.posterLabelsEnabled,
+                            isTitleWatched = { hit ->
+                                val item = hit.item
+                                val isSeries = item.apiType.equals("series", ignoreCase = true) || item.apiType.equals("tv", ignoreCase = true)
+                                if (isSeries) item.id in watchedSeriesIds else item.id in watchedMovieIds
+                            },
+                            onEvent = viewModel::onEvent,
+                            onGridFocusChanged = { nativeGridFocused = it },
+                            restoreKey = nativeRestoreKey,
+                            onRestore = { restored ->
+                                nativeRestoreKey = null
+                                viewModel.savedNativeFocus = null
+                                if (!restored) coroutineScope.launch {
+                                    listState.scrollToItem(1)
+                                    withFrameNanos { }
+                                    runCatching { nativePanelFocus.requestFocus() }
+                                }
+                            },
+                            onHit = { hit ->
+                                if (viewModel.canOpenNativeHit(hit)) {
+                                    when (hit) {
+                                        is NativeSearchHit.Title -> {
+                                            viewModel.saveNativeFocus(hit)
+                                            HeroBackdropState.update(hit.item.backdropUrl)
+                                            onNavigateToDetail(hit.item.id, hit.item.apiType, "")
+                                        }
+                                        is NativeSearchHit.Person -> {
+                                            viewModel.saveNativeFocus(hit)
+                                            onNavigateToPerson(hit.id, hit.label, hit.preferCrew)
+                                        }
+                                        is NativeSearchHit.Collection -> viewModel.onEvent(SearchEvent.OpenNativeCollection(hit))
+                                    }
+                                }
+                            })
+                    }
+                }
+            }
             if (showAskLine) {
                 item(key = "ask_scout") {
                     com.nuvio.tv.ui.screens.scout.ask.AskSearchLine(
@@ -716,6 +830,8 @@ fun SearchScreen(
                     )
                 }
             }
+
+            if (nativeBeforeRows) nativeHits()
 
             if (isDiscoverMode) {
                 if (showRecentSearches) {
@@ -744,7 +860,7 @@ fun SearchScreen(
                         )
                     }
                 }
-            } else {
+            } else if (!nativePanelShown || uiState.searchAddonsEnabled) {
                 // The "press Done to search" hint is gone: search now runs as you type, so the
                 // instruction is wrong, and it was re-appearing on every keystroke. Neither the
                 // mobile nor the desktop client shows an equivalent message.
@@ -836,7 +952,7 @@ fun SearchScreen(
                     }
 
                     !uiState.isSearching && !hasPendingUnsubmittedQuery && visibleCatalogRows.isEmpty() -> {
-                        item {
+                        if (!showNativeHits) item {
                             EmptyScreenState(
                                 title = stringResource(R.string.search_no_results_title),
                                 subtitle = stringResource(R.string.search_no_results_subtitle),
@@ -863,6 +979,13 @@ fun SearchScreen(
                                     firstVisibleItemScrollOffset = saved?.second ?: 0
                                 )
                             }
+                            val posterGrid = !globalLandscape && catalogRow.items.all {
+                                it.posterShape == com.nuvio.tv.domain.model.PosterShape.POSTER
+                            }
+                            val gridState = if (posterGrid) searchGridStates.getOrPut(catalogKey) {
+                                val saved = viewModel.savedRowScrollPositions[catalogKey]
+                                LazyGridState(saved?.first ?: 0, saved?.second ?: 0)
+                            } else null
                             val rowFocusRequester = searchRowFocusRequesters.getOrPut(catalogKey) { FocusRequester() }
                             val entryFocusRequester = searchRowEntryFocusRequesters.getOrPut(catalogKey) { FocusRequester() }
 
@@ -891,6 +1014,7 @@ fun SearchScreen(
                                 // Anchor Up to the field; geometric focus varies with the card.
                                 upFocusRequester = if (index == 0) searchFocusRequester else null,
                                 listState = listState,
+                                searchPosterGridState = gridState,
                                 restorerFocusedIndex = if (restoringSearchFocus.value && catalogKey == viewModel.savedFocusRowKey) {
                                     viewModel.savedFocusItemIndex
                                 } else {
@@ -936,20 +1060,25 @@ fun SearchScreen(
                                     }
                                     lastFocusedRowKey = catalogKey
                                 },
-                                onItemClick = { id, type, addonBaseUrl ->
+                                onItemClick = guarded@{ id, type, addonBaseUrl ->
+                                    if (!viewModel.canOpenAddonRow(catalogKey, id, type)) return@guarded
                                     lastFocusedRowKey = catalogKey
                                     saveSearchFocusForDetail(catalogKey)
-                                    val clickedItem = catalogRow.items.firstOrNull { it.id == id }
+                                    val clickedItem = catalogRow.items.firstOrNull {
+                                        it.id == id && (!uiState.universalSearchAvailable || it.apiType == type)
+                                    }
                                     val backdrop = viewModel.getCachedBackdrop(id, type)
                                         ?: clickedItem?.backdropUrl
                                     HeroBackdropState.update(backdrop)
                                     onNavigateToDetail(id, type, addonBaseUrl)
                                 },
-                                onItemLongPress = { item, addonBaseUrl ->
+                                onItemLongPress = guarded@{ item, addonBaseUrl ->
+                                    if (!viewModel.canOpenAddonRow(catalogKey, item.id, item.apiType)) return@guarded
                                     posterOptionsRowKey = catalogKey
                                     viewModel.posterOptions.show(item, addonBaseUrl)
                                 },
-                                onSeeAll = {
+                                onSeeAll = guarded@{
+                                    if (!viewModel.canOpenAddonRow(catalogKey)) return@guarded
                                     onNavigateToSeeAll(
                                         catalogRow.catalogId,
                                         catalogRow.addonId,
@@ -1000,6 +1129,8 @@ fun SearchScreen(
                     }
                 }
             }
+            if (showNativeHits && !nativeBeforeRows) nativeHits()
+        }
         }
     }
 
@@ -1007,14 +1138,15 @@ fun SearchScreen(
     com.nuvio.tv.ui.components.posteroptions.PosterOptionsHost(
         state = posterOptionsState,
         controller = viewModel.posterOptions,
-        onNavigateToDetail = { id, type, addonBaseUrl ->
+        onNavigateToDetail = guarded@{ id, type, addonBaseUrl ->
+            if (posterOptionsRowKey?.let { viewModel.canOpenAddonRow(it, id, type) } == false) return@guarded
             // Consume it, so a later navigation cannot reuse this row.
             posterOptionsRowKey?.let(saveSearchFocusForDetail)
             posterOptionsRowKey = null
             val clickedItem = uiState.catalogRows
                 .flatMap { it.items }
-                .firstOrNull { it.id == id }
-                ?: uiState.discoverResults.firstOrNull { it.id == id }
+                .firstOrNull { it.id == id && (!uiState.universalSearchAvailable || it.apiType == type) }
+                ?: uiState.discoverResults.firstOrNull { it.id == id && (!uiState.universalSearchAvailable || it.apiType == type) }
             HeroBackdropState.update(clickedItem?.backdropUrl)
             onNavigateToDetail(id, type, addonBaseUrl)
         }

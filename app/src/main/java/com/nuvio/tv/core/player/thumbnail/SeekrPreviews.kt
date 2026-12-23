@@ -10,7 +10,6 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import org.json.JSONObject
 import tv.seekr.previews.android.Seekr
-import tv.seekr.previews.android.SeekrTrack
 import tv.seekr.previews.core.SeekrContent
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -41,36 +40,58 @@ internal object SeekrPreviews {
 
     enum class KeyCheck { Valid, Invalid, Unavailable, RateLimited }
 
+    // A status from another host or a transport failure is not proof of an invalid credential.
+    internal fun keyCheckEvidence(host: String, code: Int, explicitlyInvalid: Boolean): KeyCheck =
+        if (!host.equals("api.seekr.tv",ignoreCase=true)) KeyCheck.Unavailable
+        else when {
+            code == 401 || code == 403 -> KeyCheck.Invalid
+            code == 429 -> KeyCheck.RateLimited
+            code in 200..299 && explicitlyInvalid -> KeyCheck.Invalid
+            else -> KeyCheck.Unavailable
+        }
+
+    internal fun keyCheckOutcome(sdkValid: Boolean, evidence: KeyCheck): KeyCheck =
+        if (evidence == KeyCheck.Invalid || evidence == KeyCheck.RateLimited) evidence
+        else if (sdkValid) KeyCheck.Valid else KeyCheck.Unavailable
+
+    // Validate the device-wide saved credential without exposing it to UI.
+    suspend fun checkSavedKey(): KeyCheck {
+        val current = key ?: return KeyCheck.Invalid
+        val result = checkKey(current)
+        return if (key == current) result else KeyCheck.Unavailable
+    }
+
     suspend fun checkKey(value: String): KeyCheck = withContext(Dispatchers.IO) {
         if (!hasValidFormat(value)) return@withContext KeyCheck.Invalid
-        var result = KeyCheck.Unavailable
+        val evidence = AtomicReference(KeyCheck.Unavailable)
         val checkHttp = http.newBuilder().addInterceptor { chain ->
             val response = chain.proceed(chain.request())
-            result = when (response.code) {
-                401, 403 -> KeyCheck.Invalid
-                429 -> KeyCheck.RateLimited
-                else -> if (response.isSuccessful && runCatching {
-                    JSONObject(response.peekBody(8_192).string()).opt("valid") == false
-                }.getOrDefault(false)) KeyCheck.Invalid else KeyCheck.Unavailable
-            }
+            val host = response.request.url.host
+            val invalid = host.equals("api.seekr.tv",ignoreCase=true) && response.isSuccessful && runCatching {
+                JSONObject(response.peekBody(8_192).string()).opt("valid") == false
+            }.getOrDefault(false)
+            val observed = keyCheckEvidence(host,response.code,invalid)
+            if (observed != KeyCheck.Unavailable) evidence.set(observed)
             response
         }.build()
         try {
             val testClient = Seekr.create(apiKey = value.trim(), httpClient = checkHttp, maxCachedSheets = 2)
-            if (testClient.validateKey()) KeyCheck.Valid else result
+            keyCheckOutcome(testClient.validateKey(),evidence.get())
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            KeyCheck.Unavailable
+            keyCheckOutcome(false,evidence.get())
         }
     }
 
-    suspend fun save(context: Context, value: String?): Boolean = withContext(Dispatchers.IO) {
+    suspend fun save(context: Context, value: String?, stillAuthorized: () -> Boolean = { true }): Boolean = withContext(Dispatchers.IO) {
+        if (!stillAuthorized()) return@withContext false
         val key = value?.trim()
         if (key != null && !hasValidFormat(key)) return@withContext false
         val next = key?.let(::create)
         try {
             if (next != null && !next.validateKey()) return@withContext false
+            if (!stillAuthorized()) return@withContext false
             store(context).write(0, key)
             this@SeekrPreviews.key = key
             _configured.value = key != null
@@ -84,7 +105,7 @@ internal object SeekrPreviews {
 
     enum class LookupStatus { Off, Checking, Ready, NotFound, InvalidKey, RateLimited, Unavailable }
 
-    data class Lookup(val status: LookupStatus, val track: SeekrTrack? = null)
+    data class Lookup(val status: LookupStatus, val track: SeekrPreviewTrack? = null)
 
     suspend fun lookup(content: SeekrContent, durationMs: Long, positionMs: Long): Lookup = withContext(Dispatchers.IO) {
         val credentials = key ?: return@withContext Lookup(LookupStatus.Off)
@@ -113,11 +134,10 @@ internal object SeekrPreviews {
             val position = positionMs.coerceIn(0, durationMs - 1)
             val firstThumb = track.thumbnailFor(position)
                 ?: if (problem.get() == null && position != durationMs / 2) track.thumbnailFor(durationMs / 2) else null
-            val bitmap = firstThumb?.bitmap
-            if (bitmap != null && !bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0) {
-                Lookup(LookupStatus.Ready, track)
+            if (firstThumb != null && firstThumb.usable()) {
+                Lookup(LookupStatus.Ready, SeekrPreviewTrack(track, firstThumb))
             } else {
-                Lookup(problem.get() ?: LookupStatus.Unavailable, track)
+                Lookup(problem.get() ?: LookupStatus.Unavailable)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled

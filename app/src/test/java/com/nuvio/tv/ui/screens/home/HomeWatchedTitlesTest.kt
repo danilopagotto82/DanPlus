@@ -148,4 +148,15 @@ class HomeWatchedTitlesTest {
         imdbRating = null,
         genres = emptyList()
     )
+    @Test fun savedScoutDestinationIsNotFilteredTwiceButRecommendationsAndExternalRowsAre() {
+        val p = com.nuvio.tv.core.scout.ScoutCatalogProvider
+        val raw = row("saved_mood_laugh",movie("m1"),movie("m2"))
+        val trusted = raw.copy(addonId=p.ADDON_ID,addonBaseUrl=p.BASE_URL,rawType="scout")
+        val ids = HomeWatchedIds(movieIds=setOf("m1"))
+        assertSame(trusted,trusted.withoutWatched(ids))
+        assertEquals(listOf("m2"),trusted.copy(catalogId=p.CATALOG_PICKED).withoutWatched(ids).items.map { it.id })
+        assertEquals(listOf("m2"),raw.withoutWatched(ids).items.map { it.id })
+        assertEquals(listOf("m2"),trusted.copy(addonBaseUrl="https://example.test").withoutWatched(ids).items.map { it.id })
+        assertEquals(listOf("m2"),trusted.copy(catalogId="saved_invalid").withoutWatched(ids).items.map { it.id })
+    }
 }

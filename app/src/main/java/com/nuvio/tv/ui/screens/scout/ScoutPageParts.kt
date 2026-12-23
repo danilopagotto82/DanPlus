@@ -32,6 +32,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import com.nuvio.tv.ui.v2.navigation.behindTopNavigation
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -79,7 +80,8 @@ internal const val SCOUT_TILE_IMAGE_WIDTH = 780
 @Composable
 internal fun BoxScope.ScoutBackdrop(picture: String?, wide: Boolean = false) {
     val context = LocalContext.current
-    val page = NuvioTheme.colors.Background
+    val tones = com.nuvio.tv.ui.v2.appearance.cinematicTones()
+    val page = tones.base
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val model = remember(context, picture) {
         picture?.let { ImageRequest.Builder(context).data(sizedHomeArtworkUrl(it, SCOUT_BACKDROP_WIDTH)).crossfade(true).build() }
@@ -89,19 +91,23 @@ internal fun BoxScope.ScoutBackdrop(picture: String?, wide: Boolean = false) {
         contentDescription = null,
         contentScale = ContentScale.Crop,
         alignment = BiasAlignment(0f, -.4f),
-        modifier = Modifier.matchParentSize()
+        alpha = 1f - (tones.opacity - .72f),
+        modifier = Modifier.matchParentSize().behindTopNavigation().background(tones.surfaceBrush())
     )
     val across = if (wide) {
         listOf(0f to page.copy(alpha = .98f), .56f to page.copy(alpha = .93f), .74f to page.copy(alpha = .55f), .92f to page.copy(alpha = .08f), 1f to page.copy(alpha = .08f))
     } else {
-        listOf(0f to page.copy(alpha = .97f), .3f to page.copy(alpha = .8f), .54f to page.copy(alpha = .22f), .68f to Color.Transparent, 1f to Color.Transparent)
+        listOf(0f to page, .30f to page.copy(alpha = .88f), .54f to page.copy(alpha = .70f),
+            .70f to page.copy(alpha = .24f), .93f to Color.Transparent, 1f to Color.Transparent)
     }
     val stops = if (rtl) across.map { (at, colour) -> 1f - at to colour }.reversed() else across
     Box(
         Modifier
             .matchParentSize()
+            .behindTopNavigation()
             .background(Brush.horizontalGradient(*stops.toTypedArray()))
             .background(Brush.verticalGradient(0f to page.copy(alpha = .86f), .09f to page.copy(alpha = .5f), .19f to Color.Transparent))
+            .background(Brush.verticalGradient(.15f to Color.Transparent, .60f to tones.top.copy(alpha = .14f), 1f to Color.Transparent))
             .background(Brush.verticalGradient(.42f to Color.Transparent, .74f to page.copy(alpha = .9f), 1f to page))
     )
 }
@@ -264,6 +270,7 @@ internal fun ScoutWideTile(
     onLongClick: (() -> Unit)? = null,
     onFocused: () -> Unit = {},
     badge: String? = null,
+    dimArtwork: Boolean = false,
     corner: (@Composable BoxScope.() -> Unit)? = null
 ) {
     val v2 = LocalV2Appearance.current != null
@@ -293,6 +300,7 @@ internal fun ScoutWideTile(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+            if (dimArtwork) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .26f)))
             Box(Modifier.fillMaxSize().background(MODERN_LANDSCAPE_LOGO_GRADIENT))
             badge?.let {
                 Text(
@@ -308,12 +316,11 @@ internal fun ScoutWideTile(
             }
             corner?.invoke(this)
             Column(Modifier.align(Alignment.BottomStart).padding(NuvioTheme.spacing.md)) {
-                Text(
+                com.nuvio.tv.ui.components.FocusMarqueeText(
                     text = title,
+                    focused = focused,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = NuvioTheme.colors.TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    color = NuvioTheme.colors.TextPrimary
                 )
                 if (!line.isNullOrBlank()) {
                     Text(
@@ -364,12 +371,11 @@ internal fun ScoutOptionRow(
             horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
         ) {
             leading?.invoke()
-            Text(
+            com.nuvio.tv.ui.components.FocusMarqueeText(
                 text = label,
+                focused = focused,
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (!v2 && focused) NuvioTheme.colors.OnSecondary else NuvioTheme.colors.TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
             note?.let {

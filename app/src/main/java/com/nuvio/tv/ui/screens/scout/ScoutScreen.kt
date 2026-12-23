@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Info
@@ -63,7 +64,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -90,16 +95,17 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -127,7 +133,8 @@ import com.nuvio.tv.core.scout.scoutMoodArt
 import com.nuvio.tv.core.scout.SCOUT_PICKS_SHOWN
 import com.nuvio.tv.core.scout.ScoutAnswers
 import com.nuvio.tv.core.scout.ScoutMood
-import com.nuvio.tv.core.scout.ScoutPickDetail
+import com.nuvio.tv.ui.components.MediaGenres
+import com.nuvio.tv.ui.components.MediaMetadataChips
 import com.nuvio.tv.core.scout.ScoutTime
 import com.nuvio.tv.core.scout.ScoutTune
 import com.nuvio.tv.core.scout.ScoutWatch
@@ -155,11 +162,9 @@ import com.nuvio.tv.ui.v2.components.nuvioV2Focus
 import com.nuvio.tv.ui.v2.components.sidebarPageContent
 import java.util.Locale
 
-private const val BULLET = " • "
 private const val TAB_TASTE = "tab_taste"
 private const val TAB_MOOD = "mood_"
 private const val TAB_TUNE = "tune_"
-private const val TAB_SURPRISE = "tab_surprise"
 private const val TAB_FILTERS = "tab_filters"
 private const val ASK_INPUT = "ask_input"
 private const val CHOOSING_LENGTH = "length"
@@ -201,7 +206,9 @@ fun ScoutScreen(
     onOpenPerson: (id: Int, name: String, crew: Boolean) -> Unit,
     onOpenSlice: (sliceId: String) -> Unit,
     onAsk: (() -> Unit)?,
+    askHasKey: Boolean = false,
     startOnTaste: Boolean = false,
+    startOnHistory: Boolean = false,
     startOnMixes: Boolean = false,
     onPlayMix: (id: String) -> Unit = {},
     onOpenMix: (id: String) -> Unit = {},
@@ -210,13 +217,14 @@ fun ScoutScreen(
     posterOptions: PosterOptionsViewModel = hiltViewModel(),
     ratings: ScoutRatingViewModel = hiltViewModel()
 ) {
+    LaunchedEffect(viewModel) { viewModel.cancelUnstartedCinemaAttendance() }
     val state by viewModel.state.collectAsStateWithLifecycle()
     val saved by viewModel.savedRows.collectAsStateWithLifecycle()
     val profiles by viewModel.profiles.collectAsStateWithLifecycle()
     val activeId by viewModel.activeProfileId.collectAsStateWithLifecycle()
     val storedWatchDisplay by viewModel.watchedDisplay.collectAsStateWithLifecycle()
     val watchDisplay = storedWatchDisplay.takeIf { it.profileId == activeId } ?: ScoutWatchDisplay(activeId)
-    val appliesWatchFilter = !state.asking && !state.surprise && state.moreLike == null && state.tab != ScoutTab.Taste
+    val appliesWatchFilter = !state.asking && state.moreLike == null && state.tab != ScoutTab.Taste
     val hideWatched = appliesWatchFilter && !watchDisplay.showWatched
     val shownRow = remember(state.row, hideWatched, watchDisplay) {
         if (hideWatched) state.row.filterNot(watchDisplay::isWatched) else state.row
@@ -230,10 +238,13 @@ fun ScoutScreen(
     val listEmojis = scoutProfile.profileId == activeId && scoutProfile.settings.listEmojis
     val requesters = remember { HashMap<String, FocusRequester>() }
     var choosing by rememberSaveable { mutableStateOf<String?>(null) }
-    var showThumbs by rememberSaveable { mutableStateOf(false) }
+    var showThumbs by rememberSaveable(activeId) { mutableStateOf(false) }
+    var tasteRatingFilter by remember(activeId) { mutableStateOf<ScoutRating?>(null) }
     var chosenGenre by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmFresh by rememberSaveable { mutableStateOf(false) }
     var rating by remember { mutableStateOf<ScoutPick?>(null) }
+    var discovery by remember { mutableStateOf<ScoutAudience?>(null) }
+    var tasteSection by rememberSaveable(activeId) { mutableStateOf(if (startOnHistory) "taste_history" else TAB_TASTE) }
     var mixesOpen by rememberSaveable { mutableStateOf(startOnMixes) }
     var mixesOpened by remember { mutableStateOf(false) }
     if (mixesOpen) mixesOpened = true
@@ -246,22 +257,29 @@ fun ScoutScreen(
         .onFocusChanged { if (it.isFocused && viewModel.focusPending == null) viewModel.focusKey = key }
 
     BackHandler(enabled = showThumbs) { showThumbs = false }
-    BackHandler(enabled = !showThumbs && (state.surprise || state.moreLike != null || state.asking)) { viewModel.backToMoods() }
+    BackHandler(enabled = !showThumbs && (state.surprise || state.moreLike != null || state.asking ||
+        state.advancedSearch != null)) { viewModel.backToMoods() }
     LaunchedEffect(state.askFailure) { if (state.askFailure == AskFailure.NO_KEY) onAsk?.invoke() }
 
     LaunchedEffect(Unit) {
         if (startOnTaste) {
-            viewModel.focusKey = TAB_TASTE
+            viewModel.focusKey = tasteSection
             viewModel.focusTab(ScoutTab.Taste)
         }
     }
     BackHandler(enabled = !showThumbs && !startOnTaste && state.tab == ScoutTab.Taste && !state.surprise && state.moreLike == null && !state.asking) { viewModel.leaveTaste() }
     LaunchedEffect(state.surprise, state.moreLike != null, state.asking, state.pinFor, showThumbs, state.tab == ScoutTab.Taste, mixesOpen) {
         if (state.pinFor != null || showThumbs || state.asking || mixesOpen) return@LaunchedEffect
-        val first = if (state.surprise) SCOUT_FOCUS_THREE_MORE else SCOUT_FOCUS_FOR_YOU
+        val profilePage = state.tab == ScoutTab.Taste && !state.surprise && state.moreLike == null
+        val first = when {
+            profilePage -> if (tasteSection == TAB_TASTE) TAB_TASTE else "taste_history"
+            state.surprise -> SCOUT_FOCUS_THREE_MORE
+            else -> SCOUT_FOCUS_FOR_YOU
+        }
         repeat(FOCUS_TRIES) {
             val target = requesters[viewModel.focusPending ?: viewModel.focusKey] ?: requesters[first]
-            if (target?.requestFocusAfterFrames() == true) {
+            if (target?.requestFocusAfterFrames() == true ||
+                (profilePage && target != requesters[first] && requesters[first]?.requestFocusAfterFrames() == true)) {
                 viewModel.focusPending = null
                 return@LaunchedEffect
             }
@@ -275,8 +293,10 @@ fun ScoutScreen(
     val tasteModel = if (tasteOpened) hiltViewModel<ScoutTasteViewModel>() else null
     val taste = tasteModel?.state?.collectAsStateWithLifecycle()?.value
 
-    if (showThumbs && taste != null && tasteModel != null) {
-        LaunchedEffect(taste.thumbs) { if (taste.thumbs == 0) showThumbs = false }
+    if (showThumbs && taste != null && tasteModel != null && taste.profile.profileId == activeId) {
+        LaunchedEffect(taste.profile.ratings, tasteRatingFilter) {
+            if (taste.profile.ratings.values.none { tasteRatingFilter == null || it.rating == tasteRatingFilter }) showThumbs = false
+        }
         Box(
             Modifier
                 .fillMaxSize()
@@ -284,7 +304,7 @@ fun ScoutScreen(
                 .padding(horizontal = NuvioTheme.spacing.screen.overscanHorizontal, vertical = NuvioTheme.spacing.screen.overscanVertical)
         ) {
             ScoutThumbsPage(
-                entries = taste.profile.ratings.values.sortedByDescending { it.ratedAt },
+                entries = taste.profile.ratings.values.filter { tasteRatingFilter == null || it.rating == tasteRatingFilter }.sortedByDescending { it.ratedAt },
                 onRate = { entry, chosen -> tasteModel.setRating(entry.title, chosen) }
             )
         }
@@ -295,11 +315,11 @@ fun ScoutScreen(
     if (state.pinFor == null) BoxWithConstraints(Modifier.fillMaxSize().background(NuvioTheme.colors.Background)) {
         val compact = maxHeight < COMPACT_PAGE
         val tallest = maxHeight * .31f
-        ScoutBackdrop(
+        if (!mixesOpen) ScoutBackdrop(
             picture = if (onTaste) taste?.summary?.backdrops?.firstOrNull() else state.hero?.pick?.backdrop.takeUnless { hiddenHero },
             wide = onTaste
         )
-        if (mixesOpen) Box(Modifier.matchParentSize().background(NuvioTheme.colors.Background)) {
+        if (mixesOpen) Box(Modifier.matchParentSize()) {
             ScoutBackdrop(readyState?.focusedTile?.art)
         }
         BoxWithConstraints(
@@ -330,14 +350,53 @@ fun ScoutScreen(
                 onLength = { choosing = CHOOSING_LENGTH },
                 onWho = { choosing = CHOOSING_WHO },
                 onTaste = onTaste,
+                tasteSection = tasteSection,
+                onSection = { tasteSection = it },
                 onOpenTaste = {
                     mixesOpen = false
+                    tasteSection = TAB_TASTE
                     if (onTaste) viewModel.leaveTaste() else viewModel.focusTab(ScoutTab.Taste)
                 },
                 mixesOn = mixesOpen,
                 onMixes = { mixesOpen = true }
             )
-            if (mixesOpen && readyState != null && readyModel != null) {
+            if (onTaste) {
+                BackHandler(enabled = tasteSection != TAB_TASTE && !startOnHistory) {
+                    tasteSection = TAB_TASTE
+                }
+            }
+            if (onTaste && tasteSection != TAB_TASTE) {
+                key(activeId) {
+                    com.nuvio.tv.ui.screens.settings.TasteHistory(
+                        summary = tasteSection == "taste_summary",
+                        onOpenTitle = onOpenTitle,
+                        modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = FOCUS_ROOM, vertical = 12.dp)
+                    )
+                }
+            } else if (onTaste && taste != null && tasteModel != null) {
+                androidx.compose.foundation.lazy.LazyColumn(
+                    Modifier.weight(1f).fillMaxWidth().padding(horizontal = FOCUS_ROOM),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    item {
+                        ScoutTasteHero(taste, ::focus, onStat = { rating ->
+                            if (tasteModel.canOpenTasteSnapshot(taste)) {
+                                if (rating == null) tasteSection = "taste_history"
+                                else { tasteRatingFilter = rating; showThumbs = true }
+                            }
+                        }, onGenre = { chosenGenre = it }, onOpenEvidence = { id, type ->
+                            if (tasteModel.canOpenTasteSnapshot(taste)) onOpenTitle(id, type)
+                        })
+                    }
+                    item {
+                        ScoutTasteBottom(taste, tasteModel, tasteTileHeight, tasteSlot, ::focus,
+                            onOpenTitle = { id, type -> if (tasteModel.canOpenTasteSnapshot(taste)) onOpenTitle(id, type) },
+                            onOpenPerson = { id, name, crew -> if (tasteModel.canOpenTasteSnapshot(taste)) onOpenPerson(id, name, crew) },
+                            onThumbs = { tasteRatingFilter = null; showThumbs = true },
+                            onStartFresh = { confirmFresh = true })
+                    }
+                }
+            } else if (mixesOpen && readyState != null && readyModel != null) {
                 val entry = { key: String -> requesters.getOrPut(key) { FocusRequester() } }
                 val play = { id: String -> readyModel.prepare(id) { onPlayMix(id) } }
                 val open = { id: String -> readyModel.prepare(id) { onOpenMix(id) } }
@@ -371,7 +430,6 @@ fun ScoutScreen(
                 contentAlignment = BiasAlignment(-1f, if (onTaste) TASTE_BLOCK_BIAS else HERO_BLOCK_BIAS)
             ) {
                 when {
-                    onTaste && taste != null -> ScoutTasteHero(taste, ::focus) { chosenGenre = it }
                     state.askBusy -> Text(stringResource(R.string.scout_question_thinking, stringResource(R.string.scout_title)), style = MaterialTheme.typography.titleLarge, color = NuvioTheme.colors.TextPrimary)
                     state.askFailure != null -> Text(stringResource(failureText(state.askFailure!!)), style = MaterialTheme.typography.titleLarge, color = NuvioTheme.colors.TextPrimary)
                     state.nothing -> Column(verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xxs)) {
@@ -388,14 +446,19 @@ fun ScoutScreen(
                             shown = hero,
                             logo = state.heroLogo,
                             compact = compact,
-                            watched = appliesWatchFilter && watchDisplay.isWatched(hero.pick),
                             ratingsOn = scoutProfile.settings.ratingsEnabled,
                             rating = scoutProfile.rating("tmdb:${hero.pick.tmdbId}"),
                             focus = ::focus,
                             controller = posterOptions.controller,
-                            onPlay = { onPlayTitle("tmdb:${hero.pick.tmdbId}", if (hero.pick.tv) "series" else "movie", hero.pick.backdrop, state.heroLogo) },
-                            onDetails = { onOpenTitle("tmdb:${hero.pick.tmdbId}", if (hero.pick.tv) "series" else "movie") },
-                            onRate = { rating = hero.pick }
+                            onPlay = {
+                                if (viewModel.canOpenRecommendation(hero.pick)) {
+                                    onPlayTitle("tmdb:${hero.pick.tmdbId}", if (hero.pick.tv) "series" else "movie", hero.pick.backdrop, state.heroLogo)
+                                }
+                            },
+                            onDetails = {
+                                if (viewModel.canOpenRecommendation(hero.pick)) onOpenTitle("tmdb:${hero.pick.tmdbId}", if (hero.pick.tv) "series" else "movie")
+                            },
+                            onRate = { if (viewModel.canOpenRecommendation(hero.pick)) rating = hero.pick }
                         )
                     }
                 }
@@ -413,7 +476,10 @@ fun ScoutScreen(
                     state = state,
                     watchDisplay = watchDisplay.takeIf { appliesWatchFilter },
                     onToggleWatched = { viewModel.toggleShowWatched(watchDisplay) },
-                    onAsk = onAsk?.let { { viewModel.openAsk() } },
+                    onSurprise = viewModel::surprise,
+                    onAdvanced = { discovery = viewModel.discoveryAudience() },
+                    onAsk = onAsk?.let { open -> { if (askHasKey) viewModel.openAsk() else open() } },
+                    onOpenAsk = onAsk,
                     focus = ::focus
                 )
             }
@@ -433,7 +499,6 @@ fun ScoutScreen(
                     onClick = { item ->
                         when {
                             state.asking -> viewModel.backToMoods()
-                            item.key == TAB_SURPRISE -> viewModel.surprise()
                             item.key == TAB_FILTERS -> onOpenPicker()
                             item.key == SCOUT_FOCUS_THREE_MORE -> viewModel.threeMore()
                             item.key.startsWith(TAB_TUNE) -> ScoutTune.entries.firstOrNull { it.code == item.key.removePrefix(TAB_TUNE) }?.let(viewModel::pressTune)
@@ -441,25 +506,9 @@ fun ScoutScreen(
                     }
                 )
             }
-            if (onTaste && taste != null && tasteModel != null) {
-                Box(Modifier.height(tileHeight + NuvioTheme.spacing.md)) {
-                    ScoutTasteBottom(
-                        state = taste,
-                        viewModel = tasteModel,
-                        height = tasteTileHeight,
-                        slot = tasteSlot,
-                        focus = ::focus,
-                        onOpenTitle = onOpenTitle,
-                        onOpenPerson = onOpenPerson,
-                        onThumbs = { showThumbs = true },
-                        onStartFresh = { confirmFresh = true }
-                    )
-                }
-            } else {
                 ScoutPickRow(state, shownRow, watchDisplay.takeIf { appliesWatchFilter }, saved, tileHeight, ::focus, viewModel, onOpenTitle) { pick ->
                     posterOptions.controller.show(pick.toPreview(), null)
                 }
-            }
             }
             Spacer(Modifier.height(NuvioTheme.spacing.sm))
         }
@@ -484,17 +533,23 @@ fun ScoutScreen(
             viewModel.pressTime(it)
             choosing = null
         }, onDismiss = { choosing = null })
-        CHOOSING_WHO -> ScoutWhoDialog(state, profiles, pictures, activeId, viewModel, onDismiss = { choosing = null })
+        CHOOSING_WHO -> if (com.nuvio.tv.core.scout.FAMILY_MATCH_HOMOLOGATED) {
+            ScoutWhoDialog(state, profiles, pictures, activeId, viewModel, onDismiss = { choosing = null })
+        } else {
+            LaunchedEffect(Unit) { choosing = null }
+        }
     }
 
-    rating?.let { pick ->
+    rating?.takeIf { state.row.any { visible -> visible.key == it.key } }?.let { pick ->
         val first = remember { FocusRequester() }
         val id = "tmdb:${pick.tmdbId}"
         NuvioDialog(onDismiss = { rating = null }, title = pick.name) {
             ScoutRateRow(
                 current = scoutProfile.rating(id),
                 onRate = {
-                    ratings.setRating(ScoutTitle(id, if (pick.tv) "series" else "movie", pick.name, pick.poster), it)
+                    if (viewModel.canOpenRecommendation(pick)) {
+                        ratings.setRating(ScoutTitle(id, if (pick.tv) "series" else "movie", pick.name, pick.poster), it)
+                    }
                     rating = null
                 },
                 firstFocus = first
@@ -504,10 +559,28 @@ fun ScoutScreen(
     }
 
     val optionsState by posterOptions.controller.state.collectAsState()
-    PosterOptionsHost(
+    discovery?.let { audience ->
+        val revision by viewModel.discoverySelectionRevision.collectAsStateWithLifecycle()
+        val limits by viewModel.discoveryRatingLimits.collectAsStateWithLifecycle()
+        val profileLimit = scoutRecommendationLimit(limits[activeId], audience.others.mapNotNull(limits::get), audience.family)
+        if (audience.owner.profileId == activeId && audience.owner.revision == revision &&
+            audience.limit == profileLimit && viewModel.discoveryAudience() == audience) {
+            ScoutDiscoveryDialog(viewModel, audience) { discovery = null }
+        } else {
+            LaunchedEffect(audience) { discovery = null }
+        }
+    }
+    val optionsPick = state.row.firstOrNull { "tmdb:" + it.tmdbId == optionsState.originalItemId }
+    val optionsCurrent = optionsPick?.let(viewModel::canOpenRecommendation) == true
+    LaunchedEffect(optionsState.target, optionsCurrent) {
+        if (optionsState.target != null && !optionsCurrent) posterOptions.controller.dismiss()
+    }
+    if (optionsCurrent) PosterOptionsHost(
         state = optionsState,
         controller = posterOptions.controller,
-        onNavigateToDetail = { id, type, _ -> onOpenTitle(id, type) },
+        onNavigateToDetail = { id, type, _ ->
+            if (optionsPick?.let(viewModel::canOpenRecommendation) == true) onOpenTitle(id, type)
+        },
         onMoreLike = { item ->
             state.row.firstOrNull { "tmdb:${it.tmdbId}" == item.id }?.let { viewModel.moreLike(it) }
         }
@@ -565,7 +638,6 @@ private fun scoutTabItems(state: ScoutScreenState, listEmojis: Boolean): List<Sc
                 stringResource(mood.labelRes), com.nuvio.tv.core.scout.scoutMoodEmoji(mood), listEmojis
             ), tab == ScoutTab.Feeling(mood)))
         }
-        add(ScoutTabItem(TAB_SURPRISE, stringResource(R.string.scout_tile_surprise), false))
         add(ScoutTabItem(TAB_FILTERS, stringResource(R.string.scout_more_filters), false))
     }
 }
@@ -582,10 +654,33 @@ private fun ScoutTopWords(
     onLength: () -> Unit,
     onWho: () -> Unit,
     onTaste: Boolean,
+    tasteSection: String,
+    onSection: (String) -> Unit,
     onOpenTaste: () -> Unit,
     mixesOn: Boolean,
     onMixes: () -> Unit
 ) {
+    if (onTaste) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically) {
+            ScoutProfileSectionBadge(
+                label = stringResource(R.string.scout_your_taste),
+                icon = Icons.Default.FavoriteBorder,
+                selected = tasteSection == TAB_TASTE,
+                modifier = focus(TAB_TASTE),
+                onClick = { onSection(TAB_TASTE) }
+            )
+            ScoutProfileSectionBadge(
+                label = stringResource(R.string.dp401_history),
+                icon = Icons.Default.History,
+                selected = tasteSection != TAB_TASTE,
+                modifier = focus("taste_history"),
+                onClick = { onSection("taste_history") }
+            )
+        }
+        return
+    }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         ScoutWatch.entries.forEach { watch ->
             ScoutWord(
@@ -598,33 +693,119 @@ private fun ScoutTopWords(
         if (com.nuvio.tv.domain.model.ScoutMixes.available) {
             ScoutWord(stringResource(R.string.scout_premix_word), onMixes, focus(WORD_MIXES), on = mixesOn)
         }
-        Spacer(Modifier.weight(1f))
         ScoutWord(stringResource(answers.time.labelRes), onLength, focus("word_length"), on = answers.time != ScoutTime.ANY)
-        ScoutWord(stringResource(R.string.scout_your_taste), onOpenTaste, focus(TAB_TASTE), on = onTaste)
-        val joined = profiles.filter { it.id in others }
-        val active = profiles.firstOrNull { it.id == activeId }
-        ScoutWord(
-            label = when {
-                joined.isEmpty() -> stringResource(R.string.scout_just_me)
-                joined.size == 1 -> stringResource(R.string.scout_who_and, joined.first().name)
-                else -> stringResource(R.string.scout_who_count, joined.size + 1)
-            },
-            onClick = onWho,
-            modifier = focus("word_who").padding(end = FOCUS_ROOM - NuvioTheme.spacing.md),
-            on = joined.isNotEmpty() || answers.family,
-            leading = {
-                (listOfNotNull(active) + joined).take(AVATARS_SHOWN).forEach { profile ->
-                    NuvioAvatar(AvatarModel(profile.id.toString(), profile.name, profile.avatarColorHex, pictures[profile.id]), NuvioTheme.spacing.xl)
+        Spacer(Modifier.weight(1f))
+        ScoutHistoryAccess(onClick = onOpenTaste, modifier = focus(TAB_TASTE))
+        if (com.nuvio.tv.core.scout.FAMILY_MATCH_HOMOLOGATED) {
+            val joined = profiles.filter { it.id in others }
+            val active = profiles.firstOrNull { it.id == activeId }
+            ScoutWord(
+                label = when {
+                    joined.isEmpty() -> stringResource(R.string.scout_just_me)
+                    joined.size == 1 -> stringResource(R.string.scout_who_and, joined.first().name)
+                    else -> stringResource(R.string.scout_who_count, joined.size + 1)
+                },
+                onClick = onWho,
+                modifier = focus("word_who").padding(end = FOCUS_ROOM - NuvioTheme.spacing.md),
+                on = joined.isNotEmpty() || answers.family,
+                leading = {
+                    (listOfNotNull(active) + joined).take(AVATARS_SHOWN).forEach { profile ->
+                        NuvioAvatar(AvatarModel(profile.id.toString(), profile.name, profile.avatarColorHex, pictures[profile.id]), NuvioTheme.spacing.xl)
+                    }
                 }
+            )
+        }
+    }
+}
+
+/** Personal profile navigation is independent of the recommendation filters. */
+@Composable
+internal fun ScoutProfileSectionBadge(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val gold = Color(0xFFD4AF37)
+    val champagne = Color(0xFFF3E5AB)
+    val shape = RoundedCornerShape(12.dp)
+    val isSelected = selected
+    val surface = if (selected) Color(0xFF302A20) else Color(0xFF151D2E)
+    Card(
+        onClick = onClick,
+        modifier = modifier.widthIn(min = 144.dp)
+            .semantics { this.selected = isSelected },
+        shape = CardDefaults.shape(shape = shape),
+        colors = CardDefaults.colors(containerColor = surface, focusedContainerColor = Color(0xFF26334B)),
+        border = CardDefaults.border(
+            border = Border(androidx.compose.foundation.BorderStroke(1.dp,
+                if (selected) gold else Color(0xFF455164)), shape = shape),
+            focusedBorder = Border(androidx.compose.foundation.BorderStroke(2.dp, champagne), shape = shape)
+        ),
+        scale = CardDefaults.scale(focusedScale = 1f, pressedScale = 1f)
+    ) {
+        Row(Modifier.heightIn(min = 40.dp).padding(horizontal = 14.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, Modifier.size(18.dp), tint = if (selected) gold else champagne)
+            Text(label, style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold, color = if (selected) champagne else Color(0xFFE5E7EB),
+                maxLines = 1)
+        }
+    }
+}
+
+/** Signature shortcut: same Taste destination, compact gold clock and two-line label. */
+@Composable
+private fun ScoutHistoryAccess(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val gold = Color(0xFFD4AF37)
+    val champagne = Color(0xFFF3E5AB)
+    val shape = RoundedCornerShape(12.dp)
+    var focused by remember { mutableStateOf(false) }
+    Card(
+        onClick = onClick,
+        modifier = modifier.padding(start = 6.dp, end = 4.dp)
+            .onFocusChanged { focused = it.isFocused },
+        shape = CardDefaults.shape(shape = shape),
+        colors = CardDefaults.colors(
+            containerColor = Color(0xFF151D2E),
+            focusedContainerColor = Color(0xFF302A20)
+        ),
+        border = CardDefaults.border(
+            border = Border(androidx.compose.foundation.BorderStroke(1.dp, gold), shape = shape),
+            focusedBorder = Border(androidx.compose.foundation.BorderStroke(2.dp, champagne), shape = shape)
+        ),
+        scale = CardDefaults.scale(focusedScale = 1f, pressedScale = 1f)
+    ) {
+        Row(
+            modifier = Modifier
+                .background(Brush.horizontalGradient(
+                    listOf(Color(0xFF342D20), Color(0xFF151D2E))
+                ), shape)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Default.History, null, Modifier.size(24.dp),
+                tint = if (focused) champagne else gold)
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(stringResource(R.string.scout_signature_history_title),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold, color = champagne, maxLines = 1)
+                Text(stringResource(R.string.scout_signature_history_sub),
+                    style = MaterialTheme.typography.labelSmall, color = Color(0xFFCAC6BE),
+                    maxLines = 1)
             }
-        )
+            Icon(Icons.Default.KeyboardArrowRight, null, Modifier.size(16.dp), tint = gold)
+        }
     }
 }
 
 @Composable
 private fun ScoutLengthDialog(answers: ScoutAnswers, onChoose: (ScoutTime) -> Unit, onDismiss: () -> Unit) {
     val first = remember { FocusRequester() }
-    NuvioDialog(onDismiss = onDismiss, title = stringResource(R.string.scout_q_how_long)) {
+    NuvioDialog(onDismiss = onDismiss, title = stringResource(R.string.scout_q_how_long), cinematicPageSurface = true) {
         Column(verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xs)) {
             ScoutTime.choicesFor(answers.watch).forEach { time ->
                 ScoutOptionRow(
@@ -649,7 +830,8 @@ private fun ScoutWhoDialog(
     onDismiss: () -> Unit
 ) {
     val first = remember { FocusRequester() }
-    NuvioDialog(onDismiss = onDismiss, title = stringResource(R.string.scout_q_who), subtitle = stringResource(R.string.scout_who_hint)) {
+    NuvioDialog(onDismiss = onDismiss, title = stringResource(R.string.scout_q_who),
+        subtitle = stringResource(R.string.scout_who_hint), cinematicPageSurface = true) {
         Column(verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xs)) {
             profiles.sortedBy { it.id != activeId }.forEachIndexed { index, profile ->
                 val own = profile.id == activeId
@@ -679,7 +861,6 @@ private fun ScoutHeroBlock(
     shown: ScoutShownPick,
     logo: String?,
     compact: Boolean,
-    watched: Boolean,
     ratingsOn: Boolean,
     rating: ScoutRating?,
     focus: (String) -> Modifier,
@@ -693,11 +874,8 @@ private fun ScoutHeroBlock(
     val scope = rememberCoroutineScope()
     var inLibrary by remember(pick.key) { mutableStateOf(false) }
     LaunchedEffect(pick.key) { inLibrary = controller.isInLibrary(pick.toPreview()) }
-    Column(verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.md)) {
-        Box {
-            ScoutHeroLogo(logo, pick.name, if (compact) LOGO_SMALL else LOGO_TALL)
-            if (watched) ScoutWatchedMark(Modifier.align(Alignment.TopEnd))
-        }
+    Column(verticalArrangement = Arrangement.spacedBy(if (compact) NuvioTheme.spacing.xs else NuvioTheme.spacing.sm)) {
+        ScoutHeroLogo(logo, pick.name, if (compact) LOGO_SMALL else LOGO_TALL)
         Row(horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm), modifier = Modifier.focusGroup()) {
             ScoutChip(stringResource(R.string.hero_play), primary = !v2, onClick = onPlay, modifier = focus("hero_play"), icon = {
                 Icon(Icons.Default.PlayArrow, null, Modifier.size(18.dp))
@@ -717,24 +895,33 @@ private fun ScoutHeroBlock(
         }
         Text(
             text = scoutReasonLine(shown),
-            style = MaterialTheme.typography.titleLarge,
+            style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
-            color = NuvioTheme.colors.TextPrimary,
+            color = Color(0xFFE6BC68),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth(.62f)
         )
         pick.overview?.takeIf { it.isNotBlank() }?.let { overview ->
-            Text(
-                text = overview,
-                style = MaterialTheme.typography.bodyMedium.copy(textDirection = overview.contentTextDirection()),
-                color = NuvioTheme.colors.TextPrimary,
-                maxLines = if (compact) 1 else 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth(.5f)
-            )
+            ScoutSynopsis(pick.name, overview, modifier = Modifier.fillMaxWidth(.58f), maxLines = 3)
         }
-        Text(scoutMetaLine(shown), style = MaterialTheme.typography.bodySmall, color = NuvioTheme.colors.TextSecondary, maxLines = 1)
+        val detail = shown.detail
+        MediaMetadataChips(
+            item = pick.toPreview().copy(
+                runtime = detail?.minutes?.toString(),
+                ageRating = detail?.rating,
+                seasonCount = detail?.seasons,
+                status = detail?.status ?: "Ended".takeIf { detail?.ended == true },
+                genres = detail?.genres.orEmpty()
+            ),
+            modifier = Modifier.fillMaxWidth(.86f),
+            episodeCount = detail?.episodeCount,
+            lastAirYear = detail?.lastAirDate,
+            maxLines = 1,
+            onArtwork = true,
+            includeGenres = true,
+            filmHours = true
+        )
     }
 }
 
@@ -763,7 +950,10 @@ private fun ScoutMoodLine(
     state: ScoutScreenState,
     watchDisplay: ScoutWatchDisplay?,
     onToggleWatched: () -> Unit,
+    onSurprise: () -> Unit,
+    onAdvanced: () -> Unit,
     onAsk: (() -> Unit)?,
+    onOpenAsk: (() -> Unit)?,
     focus: (String) -> Modifier
 ) {
     val otherTitle = when {
@@ -786,19 +976,18 @@ private fun ScoutMoodLine(
     val fill = remember(colors.Secondary) {
         Brush.horizontalGradient(listOf(colors.Secondary.copy(alpha = .16f), Color.Transparent))
     }
-    FlowRow(
+    Row(
         modifier = Modifier.fillMaxWidth()
             .padding(horizontal = FOCUS_ROOM)
             .background(colors.BackgroundCard, shape)
             .background(fill, shape)
             .border(1.dp, colors.TextPrimary.copy(alpha = .14f), shape)
-            .padding(horizontal = NuvioTheme.spacing.md, vertical = NuvioTheme.spacing.xs),
-        horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.md, Alignment.End),
-        verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xs),
-        itemVerticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
         Row(
-            modifier = Modifier.weight(1f).widthIn(min = 224.dp).heightIn(min = 44.dp),
+            modifier = Modifier.heightIn(min = 44.dp),
             horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -808,38 +997,67 @@ private fun ScoutMoodLine(
             Text(
                 text = stringResource(R.string.scout_mood_question),
                 modifier = Modifier.semantics { heading() },
-                style = MaterialTheme.typography.headlineMedium,
+                style = MaterialTheme.typography.titleLarge,
                 color = colors.TextPrimary,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
-        if (onAsk != null) {
-            ScoutChip(
-                label = stringResource(R.string.scout_or_just_ask),
-                onClick = onAsk,
-                modifier = focus("ask"),
-                icon = { Icon(Icons.Default.Mic, null, Modifier.size(18.dp)) }
-            )
-        }
-        if (watchDisplay != null) {
-            ScoutWatchedButton(
-                showWatched = watchDisplay.showWatched,
-                onClick = onToggleWatched,
-                modifier = focus("show_watched")
-            )
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()).focusGroup(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (onAsk != null) {
+                    ScoutChip(
+                        label = stringResource(R.string.ml10_ask_short),
+                        onClick = onAsk,
+                        modifier = focus("ask"),
+                        compact = true,
+                        icon = { Icon(Icons.Default.Mic, null, Modifier.size(18.dp)) }
+                    )
+                }
+                if (onOpenAsk != null) {
+                    ScoutChip(
+                        label = stringResource(R.string.scout_signature_ask),
+                        onClick = onOpenAsk,
+                        modifier = focus("ask_full"),
+                        compact = true,
+                        icon = { Icon(Icons.Default.QuestionAnswer, null, Modifier.size(18.dp)) }
+                    )
+                }
+                ScoutChip(
+                    stringResource(R.string.scout_tile_surprise),
+                    onClick = onSurprise,
+                    modifier = focus("tab_surprise"),
+                    primary = LocalV2Appearance.current == null,
+                    compact = true,
+                    icon = { Icon(Icons.Default.Shuffle, null, Modifier.size(16.dp)) }
+                )
+                if (watchDisplay != null) {
+                    ScoutChip(stringResource(R.string.ml10_filters_short), onAdvanced, focus("advanced_filters"), compact = true)
+                    ScoutWatchedButton(
+                        showWatched = watchDisplay.showWatched,
+                        onClick = onToggleWatched,
+                        modifier = focus("show_watched"),
+                        compact = true
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-internal fun ScoutWatchedButton(showWatched: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun ScoutWatchedButton(showWatched: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, compact: Boolean = false) {
     val colors = NuvioTheme.colors
     val state = stringResource(if (showWatched) R.string.scout_watched_yes else R.string.scout_watched_no)
     ScoutChip(
-        label = stringResource(R.string.scout_show_watched_question),
+        label = stringResource(if (compact) R.string.ml10_watched_short else R.string.scout_show_watched_question),
         onClick = onClick,
         modifier = modifier.semantics { stateDescription = state },
+        compact = compact,
         icon = {
             Icon(if (showWatched) Icons.Default.Visibility else Icons.Default.VisibilityOff, null, Modifier.size(18.dp))
         },
@@ -896,16 +1114,20 @@ private fun ScoutPickRow(
             horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xl)
         ) {
             items(shownRow, key = { it.key }) { pick ->
+                val watched = watchDisplay?.isWatched(pick) == true
                 ScoutWideTile(
                     picture = pick.backdrop ?: pick.poster,
                     title = pick.name,
                     line = scoutReasonLine(ScoutShownPick(pick, null, pick.key in state.everyone, pick.aiReason.takeIf { state.asking })),
                     height = height,
-                    onClick = { onOpenTitle("tmdb:${pick.tmdbId}", if (pick.tv) "series" else "movie") },
-                    onLongClick = { onLongPress(pick) },
+                    onClick = {
+                        if (viewModel.canOpenRecommendation(pick)) onOpenTitle("tmdb:${pick.tmdbId}", if (pick.tv) "series" else "movie")
+                    },
+                    onLongClick = { if (viewModel.canOpenRecommendation(pick)) onLongPress(pick) },
                     onFocused = { viewModel.focusPick(pick) },
                     modifier = Modifier.focusProperties { canFocus = !state.rowLoading }.then(focus("pick_${pick.key}")),
-                    corner = if (watchDisplay?.isWatched(pick) == true) {
+                    dimArtwork = watched,
+                    corner = if (watched) {
                         { ScoutWatchedMark(Modifier.align(Alignment.TopEnd)) }
                     } else null
                 )
@@ -929,12 +1151,15 @@ private fun ScoutPickRow(
 
 @Composable
 private fun ScoutWatchedMark(modifier: Modifier = Modifier) {
-    Icon(
-        Icons.Default.Check,
-        contentDescription = stringResource(R.string.d12_watched),
-        tint = Color(0xFF63CFE9),
-        modifier = modifier.padding(8.dp).size(20.dp)
-    )
+    Box(
+        modifier = modifier.padding(8.dp).size(28.dp)
+            .background(Color(0xE6070B19), CircleShape)
+            .border(1.dp, Color(0xFFB89448), CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(Icons.Default.Check, contentDescription = stringResource(R.string.d12_watched),
+            tint = Color(0xFFFFE2A0), modifier = Modifier.size(18.dp))
+    }
 }
 
 private fun ScoutPick.toPreview() = MetaPreview(
@@ -953,33 +1178,6 @@ private fun ScoutPick.toPreview() = MetaPreview(
     voteCount = votes,
     genres = emptyList()
 )
-
-@Composable
-private fun scoutMetaLine(shown: ScoutShownPick): String {
-    val pick = shown.pick
-    val detail: ScoutPickDetail? = shown.detail
-    val parts = buildList {
-        pick.released?.take(4)?.let(::add)
-        detail?.seasons?.let { seasons ->
-            add(
-                pluralStringResource(
-                    if (detail.ended) R.plurals.scout_meta_seasons_finished else R.plurals.scout_meta_seasons,
-                    seasons,
-                    seasons
-                )
-            )
-        }
-        detail?.minutes?.takeIf { it > 0 }?.let { minutes ->
-            add(
-                if (minutes < 60) stringResource(R.string.scout_meta_minutes, minutes)
-                else stringResource(R.string.scout_meta_hours, minutes / 60, minutes % 60)
-            )
-        }
-        detail?.rating?.let(::add)
-        pick.rating?.takeIf { it > 0f }?.let { add(String.format(Locale.getDefault(), "%.1f", it)) }
-    }
-    return parts.joinToString(BULLET)
-}
 
 @Composable
 private fun scoutReasonLine(shown: ScoutShownPick): String = shown.reason?.takeIf { it.isNotBlank() } ?: when (val why = scoutWhy(shown.pick, shown.detail, shown.suitsEveryone)) {
@@ -1005,14 +1203,16 @@ internal fun ScoutPageTitle(
     ) {
         Icon(rememberRawSvgPainter(R.raw.sidebar_scout), null, Modifier.size(28.dp), tint = NuvioTheme.colors.Secondary)
         Text(stringResource(R.string.scout_title), style = MaterialTheme.typography.headlineMedium, color = NuvioTheme.colors.TextPrimary, maxLines = 1, modifier = Modifier.alignByBaseline())
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.titleMedium.copy(textDirection = subtitle.contentTextDirection()),
-            color = NuvioTheme.colors.TextSecondary,
-            maxLines = subtitleLines,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).alignByBaseline()
-        )
+        if (subtitle.isNotBlank()) {
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.titleMedium.copy(textDirection = subtitle.contentTextDirection()),
+                color = NuvioTheme.colors.TextSecondary,
+                maxLines = subtitleLines,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).alignByBaseline()
+            )
+        } else Spacer(Modifier.weight(1f))
         end()
     }
 }
@@ -1073,6 +1273,7 @@ internal fun ScoutChip(
     primary: Boolean = false,
     enabled: Boolean = true,
     icon: (@Composable () -> Unit)? = null,
+    compact: Boolean = false,
     trailing: (@Composable (focused: Boolean) -> Unit)? = null
 ) {
     val secondary = NuvioTheme.colors.Secondary
@@ -1089,7 +1290,8 @@ internal fun ScoutChip(
             else -> null
         }
         val edge = if (on && !primary) Modifier.border(1.dp, secondary, shape) else Modifier
-        NuvioActionPill(onClick = press, modifier = chip.then(edge), stationary = true, containerColor = fill) {
+        NuvioActionPill(onClick = press, modifier = chip.then(edge), stationary = true, containerColor = fill,
+            contentPadding = if (compact) PaddingValues(horizontal = 14.dp, vertical = 10.dp) else PaddingValues(horizontal = 22.dp, vertical = 14.dp)) {
             ScoutChipContent(label, icon, MaterialTheme.typography.labelMedium, if (primary) NuvioTheme.colors.OnSecondary else null)
             trailing?.let {
                 Spacer(Modifier.width(8.dp))
@@ -1118,7 +1320,7 @@ internal fun ScoutChip(
             border = if (on) Border(androidx.compose.foundation.BorderStroke(1.dp, secondary), shape = shape) else Border.None,
             focusedBorder = Border(NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs), shape = shape)
         ),
-        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)
+        contentPadding = PaddingValues(horizontal = if (compact) 14.dp else 18.dp, vertical = 10.dp)
     ) {
         ScoutChipContent(label, icon, MaterialTheme.typography.labelLarge, null)
         trailing?.let {

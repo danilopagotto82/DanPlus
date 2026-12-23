@@ -22,6 +22,7 @@ import com.nuvio.tv.domain.model.skipStep
 import com.nuvio.tv.domain.model.stableKey
 import com.nuvio.tv.domain.model.WatchedItem
 import com.nuvio.tv.domain.model.supportsExtra
+import com.nuvio.tv.core.player.PlayerSessionTracker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
@@ -71,18 +72,11 @@ internal fun HomeViewModel.observeCollectionsPipeline() {
 
 internal fun HomeViewModel.loadHomeCatalogOrderPreferencePipeline() {
     viewModelScope.launch {
-        layoutPreferenceDataStore.homeCatalogOrderKeys.collectLatest { keys ->
-            homeCatalogOrderKeys = keys
-            rebuildCatalogOrder(addonsCache)
-            scheduleUpdateCatalogRows()
-        }
-    }
-}
-
-internal fun HomeViewModel.loadFollowAddonsOrderPipeline() {
-    viewModelScope.launch {
-        layoutPreferenceDataStore.followAddonsOrder.collectLatest { enabled ->
-            followAddonsOrderEnabled = enabled
+        layoutPreferenceDataStore.observeHomeDisplayOrder().collectLatest { order ->
+            if (order.owner != layoutPreferenceDataStore.homeOrderOwner()) return@collectLatest
+            homeCatalogOrderKeys = order.keys
+            followAddonsOrderEnabled = order.followAddonsOrder
+            homeManualOrderEnabled = order.manualOrder
             rebuildCatalogOrder(addonsCache)
             scheduleUpdateCatalogRows()
         }
@@ -312,7 +306,7 @@ internal suspend fun HomeViewModel.loadAllCatalogsPipeline(
             val typeLabel = when (catalog.apiType.lowercase()) {
                 "movie" -> strTypeMovie.ifBlank { catalog.apiType.replaceFirstChar { it.uppercase() } }
                 "series" -> strTypeSeries.ifBlank { catalog.apiType.replaceFirstChar { it.uppercase() } }
-                else -> catalog.apiType.replaceFirstChar { it.uppercase() }
+                else -> com.nuvio.tv.ui.util.formatAddonTypeLabel(catalog.apiType)
             }
             return "$catalogName - $typeLabel"
         }
@@ -1273,6 +1267,10 @@ internal fun HomeViewModel.startReservedHeadroomSweep(generation: Long) {
                 delay(CATALOG_SWEEP_YIELD_POLL_MS)
                 continue
             }
+            if (PlayerSessionTracker.isOpenNow) {
+                PlayerSessionTracker.isSessionOpen.first { !it }
+                continue
+            }
             val next = pullNextSweepCatalog() ?: break
             catalogSweepInFlight.incrementAndGet()
             pendingCatalogLoads = pendingCatalogLoads + 1
@@ -1392,6 +1390,7 @@ private fun HomeViewModel.scheduleFailedCatalogRetry() {
     if (failedCatalogRetryJob?.isActive == true) return
     failedCatalogRetryJob = viewModelScope.launch {
         delay(FAILED_CATALOG_RETRY_DELAY_MS)
+        PlayerSessionTracker.isSessionOpen.first { !it }
         refreshVisibleCatalogsPipeline(failedOnly = true)
     }
 }

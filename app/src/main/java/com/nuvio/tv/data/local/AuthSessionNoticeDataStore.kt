@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
-import androidx.datastore.preferences.core.edit
+import com.nuvio.tv.core.backup.editWithRestore as edit
 import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -16,7 +16,10 @@ import javax.inject.Singleton
 
 private val Context.authSessionNoticeDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "auth_session_notice_store",
-    corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler { androidx.datastore.preferences.core.emptyPreferences() }
+    corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler {
+        if (com.nuvio.tv.core.backup.OnlineRestoreWindow.protecting) throw it
+        androidx.datastore.preferences.core.emptyPreferences()
+    }
 )
 
 internal fun isKeptDataOfAnotherAccount(keptOwner: String?, userId: String): Boolean =
@@ -36,6 +39,10 @@ class AuthSessionNoticeDataStore @Inject constructor(
     private val pendingNuvioNoticeKey = booleanPreferencesKey("pending_nuvio_notice")
     private val lastNuvioUserKey = stringPreferencesKey("last_nuvio_user")
     private val keptDataUserKey = stringPreferencesKey("kept_data_user")
+
+    internal suspend fun localBackupOwner(): String? = context.authSessionNoticeDataStore.data.first().let {
+        it[keptDataUserKey] ?: it[lastNuvioUserKey]
+    }
 
     private val hadTraktAuthKey = booleanPreferencesKey("had_trakt_auth")
     private val traktExplicitLogoutKey = booleanPreferencesKey("trakt_explicit_logout")

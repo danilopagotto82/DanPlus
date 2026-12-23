@@ -239,7 +239,11 @@ internal fun SettingsSearchContent(
                                 )
                             }
                         },
-                        onClick = { onOpen(item.entry, item.title, item.doc.key) },
+                        onClick = {
+                            val focusTitle = item.entry.focusTitle.takeIf { it != 0 }
+                                ?.let { context.getString(it) } ?: item.title
+                            onOpen(item.entry, focusTitle, item.doc.key)
+                        },
                         jumpAnchor = false,
                         modifier = if (initialFocusRequester != null && item.doc.key == returnKey) {
                             Modifier.focusRequester(initialFocusRequester)

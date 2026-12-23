@@ -6,6 +6,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.nuvio.tv.R
+import com.nuvio.tv.BuildConfig
 import com.nuvio.tv.core.torrent.TorrentCacheClearResult
 import com.nuvio.tv.core.torrent.TorrentCacheSize
 import com.nuvio.tv.core.torrent.TorrentCacheState
@@ -16,6 +17,7 @@ internal data class P2pSettingsUi(
     val hideStats: Boolean = false,
     val profile: TorrentProfile = TorrentProfile.BALANCED,
     val cacheSize: TorrentCacheSize = TorrentCacheSize.GB_2,
+    val preferRamCache: Boolean = false,
     val cacheSummary: String = "",
     val cacheClearEnabled: Boolean = false
 )
@@ -51,6 +53,14 @@ internal fun PlaybackP2pSection(
         value = stringResource(profileLabel(p2p.profile)),
         onClick = { onOpenDialog(PlaybackDialog.TORRENT_PROFILE) }
     )
+    if (BuildConfig.SIGNATURE_LAB) {
+        SettingsToggleRow(
+            title = stringResource(R.string.settings_p2p_ram_preference_title),
+            subtitle = stringResource(R.string.settings_p2p_ram_preference_description),
+            checked = p2p.preferRamCache,
+            onToggle = { onUpdate { setTorrentPreferRam(!p2p.preferRamCache) } }
+        )
+    }
     SettingsActionRow(
         title = stringResource(R.string.settings_p2p_cache_size_title),
         subtitle = stringResource(R.string.settings_p2p_cache_size_description),

@@ -36,7 +36,7 @@ class SubtitleLanguagePreferencesTest {
     private val forcedKey = booleanPreferencesKey("subtitle_use_forced_subtitles")
 
     private fun settings(initial: Preferences, block: suspend (PlayerSettingsDataStore, MemoryStore) -> Unit) = runBlocking {
-        val manager = mockk<ProfileManager> { every { activeProfileId } returns MutableStateFlow(0) }
+        val manager = mockk<ProfileManager> { every { activeProfileId } returns MutableStateFlow(0); every { activeProfileReady } returns MutableStateFlow(true); every { profileSelectionRevision } returns MutableStateFlow(0L) }
         val store = MemoryStore(initial)
         val factory = mockk<ProfileDataStoreFactory>()
         every { factory.get(any(), "player_settings") } returns store

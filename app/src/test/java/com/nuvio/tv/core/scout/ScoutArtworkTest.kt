@@ -88,4 +88,16 @@ class ScoutArtworkTest {
         assertEquals("寒い場所", unquoted("「寒い場所」"))
         assertEquals("Filme wie Inception", unquoted("„Filme wie Inception“"))
     }
+    @Test
+    fun blankPrimaryCannotSuppressEnrichedArtwork() {
+        assertEquals("enriched", scoutArtworkFallback(" ", "enriched"))
+        assertEquals("enriched", scoutArtworkFallback(null, "enriched"))
+        assertEquals("primary", scoutArtworkFallback("primary", "enriched"))
+        assertEquals(null, scoutArtworkFallback("", " "))
+        val shown = title().withChosenArt(null, null,
+            scoutArtworkFallback("", "enriched-backdrop"),
+            scoutArtworkFallback(" ", "enriched-logo"))
+        assertEquals("enriched-backdrop", shown.background)
+        assertEquals("enriched-logo", shown.logo)
+    }
 }

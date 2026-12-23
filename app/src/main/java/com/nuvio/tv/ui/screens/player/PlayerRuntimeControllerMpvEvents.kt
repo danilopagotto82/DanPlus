@@ -132,6 +132,7 @@ internal fun PlayerRuntimeController.registerMpvEventRelay(view: NuvioMpvSurface
 }
 
 internal fun PlayerRuntimeController.unregisterMpvEventRelay() {
+    replayMpvObservation = null
     val relay = mpvEventRelay ?: return
     mpvEventRelay = null
     relay.active.set(false)
@@ -151,7 +152,11 @@ internal fun PlayerRuntimeController.onMpvEvent(eventId: Int, data: MPVNode) {
 }
 
 private fun PlayerRuntimeController.onMpvStartFile(data: MPVNode) {
-    mpvActivePlaylistEntryId = data.asMap()?.get("playlist_entry_id")?.asInt()
+    val entry = data.asMap()?.get("playlist_entry_id")?.asInt()
+    val previous = mpvActivePlaylistEntryId
+    mpvActivePlaylistEntryId = entry
+    // Do not rearm on a duplicated start event for the same native entry.
+    if (entry != previous || entry == null) beginReplayMpv(entry)
     mpvIdleActiveTicks = 0
 }
 
@@ -161,6 +166,7 @@ private fun PlayerRuntimeController.onMpvEndFile(data: MPVNode) {
         "MPV_END_FILE: reason=${event.reason.ifBlank { "n/a" }} " +
             "file_error=${event.fileError ?: "n/a"} entry=${event.playlistEntryId ?: -1}"
     )
+    finishReplayMpv(event)
     if (!event.isPlaybackError) return
     if (isStaleMpvEndFile(mpvActivePlaylistEntryId, event.playlistEntryId)) return
 
@@ -172,6 +178,7 @@ private fun PlayerRuntimeController.onMpvEndFile(data: MPVNode) {
 }
 
 private fun PlayerRuntimeController.onMpvCoreShutdown() {
+    replayMpvObservation = null
     playbackAnalyticsDiagnostics.recordRawEventLine("MPV_SHUTDOWN: core terminated")
     if (hasRenderedFirstFrame) return
     if (currentStreamUrl.isBlank()) return
@@ -202,7 +209,7 @@ internal fun PlayerRuntimeController.handleMpvPlaybackError(
     allowEngineFailover: Boolean = true
 ) {
     if (!isUsingMpvEngine()) return
-    if (isReleasingPlayer) return
+    if (isReleasingPlayer || sourceFailoverJob?.isActive == true || debridResolveJob?.isActive == true) return
     if (startupEngineFailoverTriggered) return
     if (mpvErrorRecoveryArmed) return
     if (_uiState.value.error != null) return
@@ -251,7 +258,7 @@ internal fun PlayerRuntimeController.handleMpvPlaybackError(
         )
         playbackAnalyticsDiagnostics.recordRawEventLine(
             "MPV_PLAYBACK_ERROR: source=$source mpvErrorCode=$mpvErrorCode " +
-                "httpStatus=${mpvHttpStatusCodeFromLog()} detail=${detailedError.take(200)}"
+                "httpStatus=${mpvHttpStatusCodeFromLog()} detail=${detailedError.redactLinksForLog().take(200)}"
         )
         com.nuvio.tv.core.report.PlaybackRecorder.event(
             com.nuvio.tv.core.report.RecorderEvent.ERROR,
@@ -275,7 +282,7 @@ internal fun PlayerRuntimeController.handleMpvPlaybackError(
 
         if (isMpvDeadLinkHttpStatus(httpCode) &&
             isMpvHttpErrorFresh(mpvLastHttpErrorAtMs, SystemClock.elapsedRealtime()) &&
-            advanceToNextLiveSource(detailedError)
+            advanceToNextLiveSource(detailedError, allowAfterFirstFrame = true)
         ) {
             return
         }
@@ -297,6 +304,7 @@ internal fun PlayerRuntimeController.handleMpvPlaybackError(
         }
         val retryCanHelp = httpCode == null || !isPermanentHttpStatus(httpCode)
         if (retryCanHelp && attemptMpvAutoRetry(detailedError = detailedError, savedPosition = savedPosition)) return
+        if (startupFailed && attemptStartupExhaustedSourceFailover(detailedError)) return
 
         finishLoadingDiagnostics("mpv_error")
         cancelNextEpisodeAutoPlayOnFatalError()

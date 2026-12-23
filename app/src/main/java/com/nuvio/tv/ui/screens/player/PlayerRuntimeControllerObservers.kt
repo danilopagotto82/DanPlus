@@ -1,5 +1,7 @@
 package com.nuvio.tv.ui.screens.player
 
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 import android.util.Log
 import com.nuvio.tv.core.build.IssueReports
 import com.nuvio.tv.core.player.OpenSubtitlesHasher
@@ -35,6 +37,7 @@ internal data class SubtitleFetchRequest(
 )
 
 internal fun PlayerRuntimeController.buildSubtitleFetchRequest(): SubtitleFetchRequest? {
+    if (!allowsSharedTimeline) return null
     val id = contentId ?: return null
     val type = contentType ?: return null
     return SubtitleFetchRequest(
@@ -56,7 +59,7 @@ internal suspend fun PlayerRuntimeController.fetchAddonSubtitlesNow(
     // Confirm against the store before denying; zero cost when already enabled.
     if (!addonSubtitlesEnabled) {
         addonSubtitlesEnabled =
-            playerSettingsDataStore.playerSettings.firstOrNull()?.addonSubtitlesEnabled == true
+            effectivePlayerSettings().addonSubtitlesEnabled
         // Stream sidecar subtitles ride on the stream itself,
         // not on an addon fetch, so they are surfaced even when addon subtitles are off.
         if (!addonSubtitlesEnabled) return withStreamSidecarSubtitles(emptyList())
@@ -146,7 +149,7 @@ internal fun PlayerRuntimeController.fetchAddonSubtitles() {
         // The gate check runs inside the coroutine so it can
         // suspend to confirm against the store (see fetchAddonSubtitlesNow).
         if (!addonSubtitlesEnabled &&
-            playerSettingsDataStore.playerSettings.firstOrNull()?.addonSubtitlesEnabled != true
+            !effectivePlayerSettings().addonSubtitlesEnabled
         ) {
             publishStreamSidecarSubtitlesWithoutAddonFetch()
             return@launch
@@ -367,6 +370,7 @@ internal fun PlayerRuntimeController.observeEpisodeOptionsOverlayStyle() {
 }
 
 internal fun PlayerRuntimeController.observeEpisodeWatchProgress() {
+    if (!allowsSharedTimeline) return
     val id = contentId ?: return
     val type = contentType ?: return
     if (!type.equals("series", true) && !type.equals("tv", true)) return
@@ -382,6 +386,8 @@ internal fun PlayerRuntimeController.observeEpisodeWatchProgress() {
 internal fun PlayerRuntimeController.observeSubtitleSettings() {
     scope.launch {
         playerSettingsDataStore.runtimePlayerSettings
+            .filter { !languageChoice.usesSessionTracks || (it.profileId == profileId && playbackProfileCurrent()) }
+            .map { it.copy(settings = languageChoice.playerSettings(it.settings)) }
             .onEach { snapshot ->
                 currentPlayerSettingsForReport = snapshot.settings
                 hasObservedPlayerSettings = true
@@ -391,6 +397,9 @@ internal fun PlayerRuntimeController.observeSubtitleSettings() {
             .collect { snapshot ->
             val settings = snapshot.settings
             val currentState = _uiState.value
+            if (currentState.subtitleStyle.ass.size != settings.subtitleStyle.ass.size) {
+                _exoPlayer?.getAssHandlerCompat()?.applyAssFontScale(settings.subtitleStyle.ass.size)
+            }
             val showOnlyPreferredLanguagesChanged =
                 currentState.subtitleStyle.showOnlyPreferredLanguages != settings.subtitleStyle.showOnlyPreferredLanguages
             val wasRememberingAudioDelayPerDevice = rememberAudioDelayPerDeviceEnabled
@@ -610,10 +619,13 @@ internal fun PlayerRuntimeController.observeSubtitleSettings() {
 }
 
 internal fun PlayerRuntimeController.loadSavedProgressFor(season: Int?, episode: Int?) {
+    if (!allowsSharedTimeline) return
     val isCloudLibraryPlayback = contentType.equals("cloud", ignoreCase = true)
     val progressContentId = contentId
     if (!isCloudLibraryPlayback && progressContentId == null) return
 
+    val sourceUrl = currentStreamUrl
+    val requestKey = currentSourceRequestKey()
     scope.launch {
         pendingResumeProgress = null
         val progress = if (isCloudLibraryPlayback) {
@@ -629,8 +641,11 @@ internal fun PlayerRuntimeController.loadSavedProgressFor(season: Int?, episode:
             watchProgressRepository.getProgress(progressContentId!!, profileId).firstOrNull()
         }
 
-        progress?.let { saved ->
+        if (sourceUrl != currentStreamUrl || requestKey != currentSourceRequestKey() ||
+            activeProfileId.value != profileId || sourceSwitchStartPositionMs != null
+        ) return@launch
 
+        progress?.let { saved ->
             if (saved.isInProgress()) {
                 pendingResumeProgress = saved
                 if (isUsingMpvEngine()) {
@@ -660,6 +675,7 @@ internal fun PlayerRuntimeController.loadSavedProgressFor(season: Int?, episode:
  * player lifecycle and can lose the resume position entirely.
  */
 internal suspend fun PlayerRuntimeController.loadSavedProgressSuspend(season: Int?, episode: Int?) {
+    if (!allowsSharedTimeline) return
     val isCloudLibraryPlayback = contentType.equals("cloud", ignoreCase = true)
     val progressContentId = contentId
     if (!isCloudLibraryPlayback && progressContentId == null) return
@@ -751,6 +767,7 @@ private fun PlayerRuntimeController.loadCloudLibraryResumeProgress(): WatchProgr
 }
 
 internal fun PlayerRuntimeController.fetchSkipIntervals(id: String?, season: Int?, episode: Int?) {
+    if (!allowsSharedTimeline) return
     if (!skipIntroEnabled) return
     if (id.isNullOrBlank()) return
 
@@ -1096,6 +1113,7 @@ internal fun PlayerRuntimeController.scheduleStartupWatchdog() {
                 }
                 is StartupWatchdogDecision.Step.Fire -> Unit
             }
+            if (returnToDiscFeature(discPlaybackSession?.extraSession?.ticket, failed = true)) return@launch
             val stateName = when (livePlayer.playbackState) {
                 Player.STATE_IDLE -> "IDLE"
                 Player.STATE_BUFFERING -> "BUFFERING"
@@ -1549,6 +1567,7 @@ internal fun PlayerRuntimeController.handleVc1PlaybackFailure(errorMessage: Stri
     cancelStableProgressReset()
     errorRetryJob?.cancel()
     errorRetryJob = null
+    if (advanceToNextLiveSource(displayMessage, offerMpvOnExhaustion = true)) return
     releasePlayer(flushPlaybackState = false)
     cancelNextEpisodeAutoPlayOnFatalError()
     _uiState.update {

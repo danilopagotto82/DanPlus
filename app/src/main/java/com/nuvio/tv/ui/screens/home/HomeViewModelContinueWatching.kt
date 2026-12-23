@@ -16,6 +16,7 @@ import com.nuvio.tv.domain.model.WatchProgress
 import com.nuvio.tv.domain.model.normalizeLanguageCode
 import com.nuvio.tv.domain.model.countryToLanguageCode
 import com.nuvio.tv.ui.util.parseEpisodeReleaseDate
+import com.nuvio.tv.core.util.sortedByEpisodeRelease
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -1777,25 +1778,8 @@ internal fun sortContinueWatchingItems(
                 }
             }
 
-            val sortedUnreleased = unreleased.sortedWith { a, b ->
-                val dateA = parseEpisodeReleaseDate(
-                    when (a) {
-                        is ContinueWatchingItem.InProgress -> null
-                        is ContinueWatchingItem.NextUp -> a.info.released
-                    }
-                )
-                val dateB = parseEpisodeReleaseDate(
-                    when (b) {
-                        is ContinueWatchingItem.InProgress -> null
-                        is ContinueWatchingItem.NextUp -> b.info.released
-                    }
-                )
-                when {
-                    dateA == null && dateB == null -> 0
-                    dateA == null -> 1 // unknown dates go to the end
-                    dateB == null -> -1
-                    else -> dateA.compareTo(dateB) // ascending: soonest first
-                }
+            val sortedUnreleased = unreleased.sortedByEpisodeRelease { item ->
+                (item as? ContinueWatchingItem.NextUp)?.info?.released
             }
 
             sortedReleased + sortedUnreleased
@@ -1850,20 +1834,8 @@ internal fun splitUpcomingItems(
     val (upcoming, main) = unique.partition { item ->
         item is ContinueWatchingItem.NextUp && !item.info.hasAired
     }
-    // Sort upcoming by release date ascending (soonest first)
-    val sortedUpcoming = upcoming.sortedWith { a, b ->
-        val dateA = parseEpisodeReleaseDate(
-            (a as? ContinueWatchingItem.NextUp)?.info?.released
-        )
-        val dateB = parseEpisodeReleaseDate(
-            (b as? ContinueWatchingItem.NextUp)?.info?.released
-        )
-        when {
-            dateA == null && dateB == null -> 0
-            dateA == null -> 1
-            dateB == null -> -1
-            else -> dateA.compareTo(dateB)
-        }
+    val sortedUpcoming = upcoming.sortedByEpisodeRelease { item ->
+        (item as? ContinueWatchingItem.NextUp)?.info?.released
     }
     return main to sortedUpcoming
 }
@@ -2015,12 +1987,11 @@ private suspend fun HomeViewModel.enrichInProgressItem(
     ) {
         val addonRating = resolveVideoForProgress(item.progress, meta)?.rating?.toFloat()
         val externalRating = run {
-            val imdbId = extractImdbIdFromContentId(item.progress.contentId)
             val tmdbIdStr = runCatching { tmdbService.ensureTmdbId(item.progress.contentId, item.progress.contentType) }.getOrNull()
             val tmdbIdInt = tmdbIdStr?.toIntOrNull()
-            if (imdbId != null || tmdbIdInt != null) {
+            if (tmdbIdInt != null) {
                 runCatching {
-                    imdbEpisodeRatingsRepository.getEpisodeRatings(imdbId, tmdbIdInt)
+                    imdbEpisodeRatingsRepository.getEpisodeRatings(tmdbIdInt)
                 }.getOrNull()?.get(item.progress.season!! to item.progress.episode!!)?.toFloat()
             } else null
         }
@@ -2119,12 +2090,11 @@ private suspend fun HomeViewModel.enrichNextUpItem(
         val e = video?.episode ?: item.info.episode
         val addonRating = video?.rating?.toFloat()
         val externalRating = run {
-            val imdbId = extractImdbIdFromContentId(item.info.contentId)
             val tmdbIdStr = runCatching { tmdbService.ensureTmdbId(item.info.contentId, item.info.contentType) }.getOrNull()
             val tmdbIdInt = tmdbIdStr?.toIntOrNull()
-            if (imdbId != null || tmdbIdInt != null) {
+            if (tmdbIdInt != null) {
                 runCatching {
-                    imdbEpisodeRatingsRepository.getEpisodeRatings(imdbId, tmdbIdInt)
+                    imdbEpisodeRatingsRepository.getEpisodeRatings(tmdbIdInt)
                 }.getOrNull()?.get(s to e)?.toFloat()
             } else null
         }
@@ -3384,31 +3354,15 @@ internal fun HomeViewModel.removeContinueWatchingPipeline(
         }
         return
     }
+    val profileId = profileManager.activeProfileId.value
+    val revision = profileManager.profileSelectionRevision.value
+    val selected = (_uiState.value.continueWatchingItems + _uiState.value.upcomingItems)
+        .filterIsInstance<ContinueWatchingItem.InProgress>()
+        .firstOrNull { it.progress.contentId == contentId && it.progress.season == season && it.progress.episode == episode }
+        ?: return
     viewModelScope.launch {
-        // Optimistic UI: remove the item from the CW list immediately
-        // so the user sees instant feedback while the DataStore write propagates.
-        _uiState.update { state ->
-            state.copy(
-                continueWatchingItems = state.continueWatchingItems.filterNot { item ->
-                    when (item) {
-                        is ContinueWatchingItem.InProgress -> item.progress.contentId == contentId
-                        is ContinueWatchingItem.NextUp -> item.info.contentId == contentId
-                    }
-                },
-                upcomingItems = state.upcomingItems.filterNot { item ->
-                    when (item) {
-                        is ContinueWatchingItem.InProgress -> item.progress.contentId == contentId
-                        is ContinueWatchingItem.NextUp -> item.info.contentId == contentId
-                    }
-                }
-            )
-        }
-        val targetSeason = if (isNextUp) season else null
-        val targetEpisode = if (isNextUp) episode else null
-        watchProgressRepository.removeProgress(
-            contentId = contentId,
-            season = targetSeason,
-            episode = targetEpisode
-        )
+        if (profileManager.activeProfileId.value != profileId ||
+            profileManager.profileSelectionRevision.value != revision) return@launch
+        watchProgressRepository.removePartialProgress(selected.progress, profileId)
     }
 }

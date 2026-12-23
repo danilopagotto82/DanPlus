@@ -97,6 +97,7 @@ import com.nuvio.tv.domain.model.AddonCatalogCollectionSource
 import com.nuvio.tv.domain.model.CollectionFolder
 import com.nuvio.tv.domain.model.CollectionSource
 import com.nuvio.tv.domain.model.FolderViewMode
+import com.nuvio.tv.domain.model.CollectionCardFormat
 import com.nuvio.tv.domain.model.PosterShape
 import com.nuvio.tv.domain.model.TmdbCollectionFilters
 import com.nuvio.tv.domain.model.TmdbCollectionMediaType
@@ -208,10 +209,15 @@ fun CollectionEditorScreen(
                     modifier = Modifier.weight(1f),
                     placeholder = stringResource(R.string.collections_editor_placeholder_name)
                 )
-                val canSaveCollection = uiState.title.isNotBlank() && uiState.folders.isNotEmpty()
+                val canSaveCollection = uiState.title.isNotBlank() && uiState.folders.isNotEmpty() &&
+                    !uiState.isSaving && !uiState.saveBlocked
                 NuvioButton(onClick = { viewModel.save { onBack() } }, enabled = canSaveCollection) {
                     Text(stringResource(R.string.collections_editor_save))
                 }
+            }
+            uiState.saveNotice?.let { message ->
+                Spacer(modifier = Modifier.height(NuvioTheme.spacing.sm))
+                Text(stringResource(message), color = NuvioTheme.colors.TextSecondary)
             }
             Spacer(modifier = Modifier.height(NuvioTheme.spacing.lg))
         }
@@ -446,6 +452,37 @@ fun CollectionEditorScreen(
             }
         }
 
+        item(key = "content_card_format") {
+            Text(
+                text = stringResource(R.string.danplus_collection_card_format),
+                style = MaterialTheme.typography.labelLarge,
+                color = NuvioTheme.colors.TextSecondary
+            )
+            Spacer(modifier = Modifier.height(NuvioTheme.spacing.sm))
+            Row(horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)) {
+                val choices = listOf(
+                    CollectionCardFormat.INHERIT to stringResource(R.string.danplus_collection_format_inherit),
+                    CollectionCardFormat.NATIVE to stringResource(R.string.danplus_collection_format_native),
+                    CollectionCardFormat.PORTRAIT to stringResource(R.string.danplus_collection_format_portrait),
+                    CollectionCardFormat.LANDSCAPE to stringResource(R.string.danplus_collection_format_landscape)
+                )
+                choices.forEach { (format, label) ->
+                    val isSelected = uiState.contentCardFormat == format
+                    Button(
+                        onClick = { viewModel.setContentCardFormat(format) },
+                        modifier = Modifier.semantics { role = Role.RadioButton; selected = isSelected },
+                        colors = ButtonDefaults.colors(
+                            containerColor = if (isSelected) NuvioTheme.colors.Secondary.copy(alpha = 0.3f) else NuvioTheme.colors.BackgroundCard,
+                            contentColor = if (isSelected) NuvioTheme.colors.Secondary else NuvioTheme.colors.TextSecondary,
+                            focusedContainerColor = NuvioTheme.colors.FocusBackground,
+                            focusedContentColor = NuvioTheme.colors.Primary
+                        )
+                    ) { Text(label) }
+                }
+            }
+            Spacer(modifier = Modifier.height(NuvioTheme.spacing.md))
+        }
+
         item(key = "view_mode") {
             Text(
                 text = stringResource(R.string.collections_editor_view_mode),
@@ -458,7 +495,8 @@ fun CollectionEditorScreen(
                 FolderViewMode.ROWS to stringResource(R.string.collections_editor_view_mode_rows),
                 FolderViewMode.FOLLOW_LAYOUT to stringResource(R.string.collections_editor_view_mode_follow),
                 FolderViewMode.PREVIEW_GRID to stringResource(R.string.dan_folder_preview_grid),
-                FolderViewMode.SHOWCASE to stringResource(R.string.dan_folder_showcase)
+                FolderViewMode.SHOWCASE to stringResource(R.string.dan_folder_showcase),
+                FolderViewMode.SIGNATURE to stringResource(R.string.dan_folder_signature)
             )
             viewModes.chunked(3).forEach { modes ->
                 Row(
@@ -497,6 +535,38 @@ fun CollectionEditorScreen(
                 }
             }
             Spacer(modifier = Modifier.height(NuvioTheme.spacing.md))
+        }
+
+        if (uiState.viewMode == FolderViewMode.SIGNATURE) {
+            item(key = "signature_presentation") {
+                Text(stringResource(R.string.dan_signature_hero), style = MaterialTheme.typography.labelLarge,
+                    color = NuvioTheme.colors.TextSecondary)
+                Spacer(Modifier.height(NuvioTheme.spacing.sm))
+                Row(horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)) {
+                    for ((dynamic, label) in listOf(false to R.string.dan_signature_fixed, true to R.string.dan_signature_dynamic)) {
+                        val chosen = uiState.signatureDynamicHero == dynamic
+                        Button(onClick = { viewModel.setSignatureDynamicHero(dynamic) },
+                            modifier = Modifier.semantics { role = Role.RadioButton; selected = chosen },
+                            colors = ButtonDefaults.colors(
+                                containerColor = if (chosen) NuvioTheme.colors.Secondary.copy(alpha = .3f) else NuvioTheme.colors.BackgroundCard,
+                                contentColor = if (chosen) NuvioTheme.colors.Secondary else NuvioTheme.colors.TextSecondary,
+                                focusedContainerColor = NuvioTheme.colors.FocusBackground,
+                                focusedContentColor = NuvioTheme.colors.Primary
+                            )) {
+                            Text((if (chosen) "✓ " else "") + stringResource(label))
+                        }
+                    }
+                }
+                Spacer(Modifier.height(NuvioTheme.spacing.sm))
+                Text(stringResource(R.string.dan_signature_logo), style = MaterialTheme.typography.labelLarge)
+                NuvioTextField(value = uiState.signatureLogoUrl, onValueChange = viewModel::setSignatureLogoUrl,
+                    modifier = Modifier.fillMaxWidth(), placeholder = stringResource(R.string.dan_signature_logo))
+                Spacer(Modifier.height(NuvioTheme.spacing.sm))
+                Text(stringResource(R.string.dan_signature_description), style = MaterialTheme.typography.labelLarge)
+                NuvioTextField(value = uiState.signatureDescription, onValueChange = viewModel::setSignatureDescription,
+                    modifier = Modifier.fillMaxWidth(), placeholder = stringResource(R.string.dan_signature_description))
+                Spacer(Modifier.height(NuvioTheme.spacing.md))
+            }
         }
 
         if (uiState.viewMode.usesTabs) {

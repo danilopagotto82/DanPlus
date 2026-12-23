@@ -1,0 +1,54 @@
+{
+  "schema": "danplus.fontes.v1",
+  "updatedAt": "2026-12-20T12:48:48.543456+00:00",
+  "status": "R09_OC_GPT_STATIC_DELTA_PREBUILD",
+  "worktree": "D:/APK/Worktrees/DanPlus_YT_EXTRAS_01_20261217",
+  "branch": "feat/danplus-yt-extras-01-20261217",
+  "head": "dc891a3f5d7373baa2ab6a2ecad2b2a67a4ea4a9",
+  "configSources": {
+    "localPropertiesKeys": [
+      "DANPLUS_YOUTUBE_DATA_API_KEY",
+      "DANPLUS_DRIVE_CLIENT_ID",
+      "DANPLUS_DRIVE_CLIENT_SECRET"
+    ],
+    "localDevPropertiesPresent": false,
+    "exampleProperties": "local.example.properties"
+  },
+  "keyAuthAndQrSources": [
+    "app/build.gradle.kts",
+    "app/src/main/java/com/nuvio/tv/domain/model/ServerConfiguration.kt",
+    "app/src/main/java/com/nuvio/tv/data/local/ServerConfigurationStore.kt",
+    "app/src/main/java/com/nuvio/tv/data/remote/ServerDiscovery.kt",
+    "app/src/main/java/com/nuvio/tv/core/auth/AuthManager.kt",
+    "app/src/main/java/com/nuvio/tv/ui/screens/account/AccountViewModel.kt",
+    "app/src/main/java/com/nuvio/tv/ui/screens/account/AuthQrSignInScreen.kt",
+    "app/src/main/java/com/nuvio/tv/core/backup/DriveSyncRuntime.kt",
+    "app/src/main/java/com/nuvio/tv/data/trailer/OfficialTrailerAndroidAccess.kt",
+    "app/src/main/java/com/nuvio/tv/data/repository/TraktAuthService.kt",
+    "app/src/main/java/com/nuvio/tv/core/di/WeTrakrModule.kt",
+    "app/src/main/java/com/nuvio/tv/data/repository/SkipIntroRepository.kt"
+  ],
+  "checkpointsAndAudits": [
+    "CHECKPOINT_CONTINUIDADE.md",
+    "docs/danplus/4.0/CHECKPOINT_CONTINUIDADE.md",
+    "AUDITORIA_ATUAL.md",
+    "docs/danplus/PONTE_OTA_2_0_2_PRE_HOMOLOGACAO.md",
+    "danplus-live-status.json",
+    "MANIFEST_DANPLUS_LAB_1665.json",
+    "HANDOFF.json"
+  ],
+  "handoffChronology": {
+    "guide": "D:\\APK\\Evidencias\\DANPLUS_R09_CENTRAL_IA_20261220\\OC_GPT_FECHAMENTO_R09_20261220\\GEMINI_HANDOFF_CRONOLOGICO_V1.md",
+    "guard": "D:\\APK\\Evidencias\\DANPLUS_R09_CENTRAL_IA_20261220\\OC_GPT_FECHAMENTO_R09_20261220\\VERIFICAR_HANDOFF_CRONOLOGICO.py",
+    "ledger": "D:\\APK\\Evidencias\\DANPLUS_R09_CENTRAL_IA_20261220\\OC_GPT_FECHAMENTO_R09_20261220\\LEDGER_CRONOLOGICO_R09.json",
+    "runBeforeAnyPatch": "python \"D:\\APK\\Evidencias\\DANPLUS_R09_CENTRAL_IA_20261220\\OC_GPT_FECHAMENTO_R09_20261220\\VERIFICAR_HANDOFF_CRONOLOGICO.py\" --ledger \"D:\\APK\\Evidencias\\DANPLUS_R09_CENTRAL_IA_20261220\\OC_GPT_FECHAMENTO_R09_20261220\\LEDGER_CRONOLOGICO_R09.json\"",
+    "rule": "Chronological receipts, immutable baseline, validate all accumulated paths; update ledger only with new receipt.",
+    "latestFeedbackCheckpoint": "D:\\APK\\Evidencias\\DANPLUS_R09_CENTRAL_IA_20261220\\OC_GPT_FECHAMENTO_R09_20261220\\VISUAL_POLIMENTO_R09_FB10\\CHECKPOINT_CONTINUIDADE.md",
+    "latestPerformanceReceipt": "D:\\APK\\Evidencias\\DANPLUS_R09_CENTRAL_IA_20261220\\OC_GPT_FECHAMENTO_R09_20261220\\OC_PERFORMANCE_R09_FB01\\RECIBO_PATCH.json",
+    "latestVisualReceipt": "D:\\APK\\Evidencias\\DANPLUS_R09_CENTRAL_IA_20261220\\OC_GPT_FECHAMENTO_R09_20261220\\OC_R09_FECHAMENTO_VISUAL\\RECIBO_PATCH.json",
+    "latestIntegrationVisualReceipt": "D:\\APK\\Evidencias\\DANPLUS_R09_CENTRAL_IA_20261220\\OC_GPT_FECHAMENTO_R09_20261220\\INTEGRACOES_R09_FB07_FINAL\\RECIBO_PATCH.json",
+    "latestActivityReceipt": "D:\\APK\\Evidencias\\DANPLUS_R09_CENTRAL_IA_20261220\\OC_GPT_FECHAMENTO_R09_20261220\\MINHA_ATIVIDADE_R09_FB08\\RECIBO_PATCH.json",
+    "latestSettingsSignatureReceipt": "D:\\APK\\Evidencias\\DANPLUS_R09_CENTRAL_IA_20261220\\OC_GPT_FECHAMENTO_R09_20261220\\SETTINGS_SIGNATURE_R09_FB09_FINAL\\RECIBO_PATCH.json",
+    "latestVisualPolishReceipt": "D:\\APK\\Evidencias\\DANPLUS_R09_CENTRAL_IA_20261220\\OC_GPT_FECHAMENTO_R09_20261220\\VISUAL_POLIMENTO_R09_FB10\\RECIBO_PATCH.json"
+  }
+}

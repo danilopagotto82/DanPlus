@@ -102,6 +102,19 @@ class TrackingLibraryMembershipTest {
         assertTrue(simkl.lastConfirmed)
     }
 
+    @Test
+    fun `library lookup preserves media type and independent snapshots`() {
+        val entry = LibraryEntry("tt123", "movie", "Fixture", poster = null, background = null,
+            logo = null, description = null, releaseInfo = null, imdbRating = null,
+            genres = emptyList(), addonBaseUrl = null)
+        val saved = libraryMembershipLookupOf(listOf(entry))
+        val removed = libraryMembershipLookupOf(emptyList())
+        assertTrue(saved.contains("tt123", "MOVIE"))
+        assertFalse(saved.contains("tt123", "series"))
+        assertFalse(saved.contains("tt124", "movie"))
+        assertFalse(removed.contains("tt123", "movie"))
+    }
+
     private fun statusTab(
         key: String,
         contentTypes: Set<String>,

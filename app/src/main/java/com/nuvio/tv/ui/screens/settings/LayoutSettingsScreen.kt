@@ -21,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -118,7 +119,8 @@ fun LayoutSettingsContent(
                                     }
                                 },
                                 focusRequester = if (section == sections.first()) initialFocusRequester else null,
-                                modifier = Modifier.testTag(LayoutSettingsTestTags.section(section))
+                                modifier = Modifier.testTag(LayoutSettingsTestTags.section(section)),
+                                signatureAccent = Color(0xFF77B9FF)
                             ) {
                                 LayoutSectionContent(
                                     section = section,

@@ -2,7 +2,13 @@
 
 package com.nuvio.tv.ui.screens.settings
 
-import android.util.Log
+import android.os.SystemClock
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
+import com.nuvio.tv.ui.v2.diagnostics.LocalUiDiagnosticPreview
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -40,18 +46,40 @@ internal fun UiDiagnosticsSettingsRow() {
     val glass = com.nuvio.tv.ui.v2.quality.LocalGlassTokens.current
     val launchFocus = remember { FocusRequester() }
     val closeFocus = remember { FocusRequester() }
-    var report by remember { mutableStateOf<String?>(null) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var preview by remember { mutableStateOf<LocalUiDiagnosticPreview?>(null) }
     var restoreFocus by remember { mutableStateOf(false) }
     fun capture() {
-        report = deviceUiDiagnosticReport(context, activityView, scale.percent, scale.reason) +
-            "\nVisual quality: ${quality.tier} / ${quality.reason}" +
-            "\nLive glass: ${glass.liveBlur} / radius ${glass.blurRadiusDp} dp / input ${glass.inputScale}"
-        Log.i("NuvioUiDiagnostics", report.orEmpty())
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
+        val report = deviceUiDiagnosticReport(context, activityView, scale.percent, scale.reason) +
+            "\n" + context.getString(R.string.v2_ui_diag_quality, quality.tier.name, quality.reason) +
+            "\n" + context.getString(R.string.v2_ui_diag_glass,
+                context.getString(if (glass.liveBlur) R.string.v2_ui_diag_yes else R.string.v2_ui_diag_no),
+                glass.blurRadiusDp.toString(), glass.inputScale.toString())
+        preview = LocalUiDiagnosticPreview.create(report, SystemClock.elapsedRealtime())
     }
     fun dismiss() {
-        report = null
+        preview = null
         restoreFocus = true
     }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                if (preview != null) dismiss()
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            preview = null
+        }
+    }
+    LaunchedEffect(preview) {
+        val current = preview ?: return@LaunchedEffect
+        delay(current.remainingMs(SystemClock.elapsedRealtime()))
+        if (preview === current) dismiss()
+    }
+    val report = preview?.visibleAt(SystemClock.elapsedRealtime())
     LaunchedEffect(report != null, restoreFocus) {
         if (report != null) closeFocus.requestFocusAfterFrames()
         else if (restoreFocus) {

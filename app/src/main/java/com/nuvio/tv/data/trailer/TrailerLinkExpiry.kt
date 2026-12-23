@@ -6,14 +6,20 @@ import java.time.Instant
 internal val TRAILER_LINK_TTL: Duration = Duration.ofHours(3)
 internal val TRAILER_LINK_EXPIRY_MARGIN: Duration = Duration.ofMinutes(15)
 
-private val QUERY_EXPIRE_REGEX = Regex("[?&]expires?=(\\d+)", RegexOption.IGNORE_CASE)
+private val QUERY_EXPIRE_REGEX = Regex("(?:^|&)expires?=(\\d+)(?=&|$)", RegexOption.IGNORE_CASE)
 private val PATH_EXPIRE_REGEX = Regex("/expire/(\\d+)(?:/|$)")
 
 /** YouTube links carry `expire=` (or `/expire/N/`), IMDb CloudFront links carry `Expires=`. */
 internal fun trailerUrlExpiresAt(url: String): Instant? {
-    val match = QUERY_EXPIRE_REGEX.find(url) ?: PATH_EXPIRE_REGEX.find(url) ?: return null
-    val value = match.groupValues[1].toLongOrNull() ?: return null
-    return if (value > 100_000_000_000L) Instant.ofEpochMilli(value) else Instant.ofEpochSecond(value)
+    val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return null
+    return (QUERY_EXPIRE_REGEX.findAll(uri.rawQuery.orEmpty()) +
+        PATH_EXPIRE_REGEX.findAll(uri.rawPath.orEmpty()))
+        .mapNotNull { match ->
+            val value = match.groupValues[1].toLongOrNull() ?: return@mapNotNull null
+            runCatching {
+                if (value > 100_000_000_000L) Instant.ofEpochMilli(value) else Instant.ofEpochSecond(value)
+            }.getOrNull()
+        }.minOrNull()
 }
 
 internal fun TrailerPlaybackSource.expiresAt(): Instant? =

@@ -10,10 +10,16 @@ import com.nuvio.tv.data.local.WatchProgressSource
 import com.nuvio.tv.data.local.WatchedItemsPreferences
 import com.nuvio.tv.data.local.WatchedSeriesStateHolder
 import com.nuvio.tv.domain.model.LibrarySourceMode
+import com.nuvio.tv.data.simkl.SimklAuthRepository
+import com.nuvio.tv.data.simkl.SimklAuthScope
 import android.util.Log
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -59,6 +65,35 @@ class TrackingSourceController @Inject constructor(
         connectedProviderIds: Set<TrackingProviderId>
     ): TrackingSourceSelection = mutationMutex.withLock {
         val profileId = profileManager.activeProfileId.value
+        val change = reconcilePreferences(connectedProviderIds, profileId)
+        applyReconciledSources(change, profileId)
+        change.effective
+    }
+
+    internal suspend fun reconcileConnectedProviders(
+        connectedProviderIds: Set<TrackingProviderId>,
+        owner: SimklAuthScope,
+        authRepository: SimklAuthRepository
+    ) = mutationMutex.withLock {
+        val current = {
+            profileManager.activeProfileId.value == owner.profileId &&
+                authRepository.matchesConnection(owner, TrackingProviderId.SIMKL in connectedProviderIds)
+        }
+        val change = profileManager.selectionMutex.withLock selection@{
+            if (!current() || profileManager.savedActiveProfileId() != owner.profileId) return@selection null
+            authRepository.withScopeLock {
+                if (!current()) return@withScopeLock null
+                currentCoroutineContext().ensureActive()
+                withContext(NonCancellable) { reconcilePreferences(connectedProviderIds, owner.profileId) }
+            }
+        }
+        if (change != null && current()) applyReconciledSources(change, owner.profileId, current)
+    }
+
+    private suspend fun reconcilePreferences(
+        connectedProviderIds: Set<TrackingProviderId>,
+        profileId: Int
+    ): SourceReconciliation {
         val stored = TrackingSourceSelection(
             watchProgressSource = settingsDataStore.getWatchProgressSource(profileId),
             librarySourceMode = settingsDataStore.getLibrarySourceMode(profileId)
@@ -74,7 +109,7 @@ class TrackingSourceController @Inject constructor(
             } ?: stored.librarySourceMode
         )
         val effective = effectiveTrackingSourceSelection(requested, connectedProviderIds)
-        if (profileManager.activeProfileId.value != profileId) return@withLock effective
+        if (profileManager.activeProfileId.value != profileId) return SourceReconciliation(effective, effective)
         if (stored.watchProgressSource != effective.watchProgressSource) {
             when {
                 effective.watchProgressSource == rememberedProgress ->
@@ -82,7 +117,7 @@ class TrackingSourceController @Inject constructor(
                 stored.watchProgressSource.providerId != null ->
                     settingsDataStore.setRememberedWatchProgressSource(stored.watchProgressSource, profileId)
             }
-            applyWatchProgressSource(effective.watchProgressSource, profileId)
+            settingsDataStore.setWatchProgressSource(effective.watchProgressSource, profileId)
         }
         if (stored.librarySourceMode != effective.librarySourceMode) {
             when {
@@ -91,16 +126,42 @@ class TrackingSourceController @Inject constructor(
                 stored.librarySourceMode.providerId != null ->
                     settingsDataStore.setRememberedLibrarySourceMode(stored.librarySourceMode, profileId)
             }
-            applyLibrarySourceMode(effective.librarySourceMode, profileId)
+            settingsDataStore.setLibrarySourceMode(effective.librarySourceMode, profileId)
         }
-        effective
+        return SourceReconciliation(stored, effective)
+    }
+
+    private data class SourceReconciliation(
+        val stored: TrackingSourceSelection,
+        val effective: TrackingSourceSelection
+    )
+
+    private suspend fun applyReconciledSources(
+        change: SourceReconciliation,
+        profileId: Int,
+        isCurrent: () -> Boolean = { profileManager.activeProfileId.value == profileId }
+    ) {
+        if (change.stored.watchProgressSource != change.effective.watchProgressSource && isCurrent()) {
+            onWatchProgressSourceChanged(change.effective.watchProgressSource, profileId, isCurrent)
+        }
+        if (change.stored.librarySourceMode != change.effective.librarySourceMode && isCurrent()) {
+            onLibrarySourceModeChanged(change.effective.librarySourceMode, isCurrent)
+        }
     }
 
     private suspend fun applyWatchProgressSource(source: WatchProgressSource, profileId: Int) {
         settingsDataStore.setWatchProgressSource(source, profileId)
-        if (profileManager.activeProfileId.value != profileId) return
+        onWatchProgressSourceChanged(source, profileId) { profileManager.activeProfileId.value == profileId }
+    }
+
+    private suspend fun onWatchProgressSourceChanged(
+        source: WatchProgressSource, profileId: Int, isCurrent: () -> Boolean
+    ) {
+        if (!isCurrent()) return
         continueWatchingEnrichmentCache.saveInProgressSnapshot(emptyList(), force = true)
+        if (!isCurrent()) return
         continueWatchingEnrichmentCache.saveNextUpSnapshot(emptyList(), force = true)
+        if (!isCurrent()) return
         val provider = source.providerId?.let(progressProviders::provider)
         if (provider != null) {
             if (provider.clearsLocalProgressOnSelection) {
@@ -108,12 +169,14 @@ class TrackingSourceController @Inject constructor(
                     provider.retainsLocalProgress(contentId)
                 }
             }
+            if (!isCurrent()) return
             watchedItemsPreferences.clearAll(profileId)
+            if (!isCurrent()) return
             watchedSeriesStateHolder.update(emptySet())
             refreshAfterSwitch { provider.refresh(TrackingRefreshIntent.USER_INITIATED) }
         } else if (source == WatchProgressSource.NUVIO_SYNC) {
             repopulateWatchedItemsFromNuvioSync(profileId)
-            if (profileManager.activeProfileId.value == profileId) {
+            if (isCurrent()) {
                 startupSyncService.requestSyncNow()
             }
         }
@@ -121,7 +184,11 @@ class TrackingSourceController @Inject constructor(
 
     private suspend fun applyLibrarySourceMode(mode: LibrarySourceMode, profileId: Int) {
         settingsDataStore.setLibrarySourceMode(mode, profileId)
-        if (profileManager.activeProfileId.value != profileId) return
+        onLibrarySourceModeChanged(mode) { profileManager.activeProfileId.value == profileId }
+    }
+
+    private suspend fun onLibrarySourceModeChanged(mode: LibrarySourceMode, isCurrent: () -> Boolean) {
+        if (!isCurrent()) return
         val provider = mode.providerId?.let(libraryProviders::provider) ?: return
         refreshAfterSwitch { provider.refresh(TrackingRefreshIntent.USER_INITIATED) }
     }

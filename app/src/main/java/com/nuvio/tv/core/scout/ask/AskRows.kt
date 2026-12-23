@@ -256,7 +256,7 @@ class AskCatalogProvider @Inject constructor(
         extraArgs: Map<String, String>,
         posterPattern: String
     ): CatalogRow {
-        val row = rowsStore.rows.first().firstOrNull { it.id == catalogId }
+        val row = if (ScoutAskFeature.available) rowsStore.rows.first().firstOrNull { it.id == catalogId } else null
         if (row != null && row.dueForRefresh(System.currentTimeMillis())) scope.launch { refresh(row) }
         return CatalogRow(
             addonId = addonId,
@@ -281,7 +281,7 @@ class AskCatalogProvider @Inject constructor(
 
     companion object {
         const val ADDON_ID = "scout-ask"
-        const val ADDON_NAME = "Scout"
+        const val ADDON_NAME = "Surpreenda-me"
         const val BASE_URL = BuiltInCatalogs.BASE_PREFIX + "scout-ask"
 
         fun homeKey(rowId: String): String = catalogRowLegacyKey(ADDON_ID, ROW_TYPE, rowId)

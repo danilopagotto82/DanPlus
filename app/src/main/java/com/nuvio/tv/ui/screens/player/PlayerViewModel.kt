@@ -1,5 +1,7 @@
 package com.nuvio.tv.ui.screens.player
 
+import com.nuvio.tv.core.player.FILM_CUT_CHOOSER_ENABLED
+import com.nuvio.tv.core.player.filmCutHandoff
 import com.nuvio.tv.core.player.DolbyVisionConversionStats
 import com.nuvio.tv.core.player.DoviBridge
 import android.content.Context
@@ -11,6 +13,10 @@ import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.MimeTypes
 import java.net.URI
+import com.nuvio.tv.R
+import com.nuvio.tv.core.logging.ReportHosts
+import com.nuvio.tv.core.player.thumbnail.ThumbnailDiagnostic
+import com.nuvio.tv.data.repository.ReportText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.media3.exoplayer.ExoPlayer
@@ -55,6 +61,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 
@@ -114,10 +123,18 @@ class PlayerViewModel @Inject constructor(
     private val serverPlayback: com.nuvio.tv.data.mediaserver.ServerPlayback,
     private val serverStreams: com.nuvio.tv.data.mediaserver.ServerStreams,
     private val thumbnailCopyDebrid: com.nuvio.tv.core.debrid.ThumbnailCopyDebrid,
+    private val cinemaSettingsStore: com.nuvio.tv.data.local.CinemaSettingsStore,
     profileManager: com.nuvio.tv.core.profile.ProfileManager,
+    private val replayCommitter: com.nuvio.tv.data.local.ReplayEventCommitter,
     savedStateHandle: SavedStateHandle
 ) : ViewModel() {
     val scoutContentId: String? get() = controller.contentId
+
+    internal fun ownedScoutAskTarget(target: com.nuvio.tv.domain.model.ScoutAskTarget?): com.nuvio.tv.domain.model.ScoutAskTarget? =
+        target?.takeIf { controller.feedbackOwnerCurrent() }?.copy(
+            ownerProfileId = controller.profileId,
+            ownerRevision = playbackProfileRevision
+        )
 
 
     private val diagnosticPlaybackLease = com.nuvio.tv.core.network.DiagnosticPlaybackGuard.shared.enterPlayback()
@@ -126,6 +143,21 @@ class PlayerViewModel @Inject constructor(
         // Release trailer player codec resources so the full-screen player can
         // claim hardware decoders without contention (prevents black screen).
         trailerPlayerPool.yield()
+    }
+
+    private val playbackProfileRevision = profileManager.profileSelectionRevision.value
+
+    private val navigationArgs = PlayerNavigationArgs.from(savedStateHandle)
+    private val filmCutGrant = if (FILM_CUT_CHOOSER_ENABLED && profileManager.activeProfileReady.value) navigationArgs.claimFilmCut(
+        filmCutHandoff, profileManager.activeProfileId.value, playbackProfileRevision
+    ) else null
+
+    private val cinemaGrant = if (com.nuvio.tv.core.player.CINEMA_AUTOMATIC_HOMOLOGATED)
+        navigationArgs.claimCinema(profileManager.activeProfileId.value, playbackProfileRevision, profileManager.activeProfileReady.value)
+    else null
+
+    private val replayBinding = replayCommitter.capture()?.takeIf {
+        it.profile.id == (navigationArgs.profileId ?: profileManager.activeProfileId.value)
     }
 
     internal val controller = PlayerRuntimeController(
@@ -170,9 +202,87 @@ class PlayerViewModel @Inject constructor(
         serverStreams = serverStreams,
         profileId = savedStateHandle.get<String>("profileId")?.toIntOrNull()
             ?: profileManager.activeProfileId.value,
+        activeProfileId = profileManager.activeProfileId,
         savedStateHandle = savedStateHandle,
-        scope = viewModelScope
+        scope = viewModelScope,
+        languageProfileRevisionCurrent = {
+            profileManager.activeProfileReady.value && profileManager.profileSelectionRevision.value == playbackProfileRevision
+        },
+        filmCutGrant = filmCutGrant,
+        cinemaGrant = cinemaGrant,
+        cinemaSettingsStore = cinemaSettingsStore,
+        cinemaOwnerReady = { profileManager.activeProfileReady.value && profileManager.profileSelectionRevision.value == playbackProfileRevision },
+        replayOwner = replayBinding?.owner,
+        replayOwnerCurrent = { replayBinding?.let(replayCommitter::isCurrent) == true },
+        saveReplayEvent = { event ->
+            replayBinding?.let { replayCommitter.submit(it, event) }
+            Unit
+        },
+        retainReplayContinuation = { checkpoint ->
+            replayBinding?.let { replayCommitter.retainDurableContinuation(it, checkpoint) }
+            Unit
+        },
+        takeReplayContinuation = { replayBinding?.let { replayCommitter.takeDurableContinuation(it) } }
     )
+
+    /** Count only actual owned playback bytes; never run an active probe or guess the route. */
+    private fun startCinemaDeliveryCapture(profileManager: com.nuvio.tv.core.profile.ProfileManager) {
+        if (!com.nuvio.tv.core.player.CINEMA_AUTOMATIC_HOMOLOGATED || cinemaGrant == null) return
+        fun ownerCurrent() = controller.feedbackOwnerCurrent() && profileManager.activeProfileReady.value &&
+            profileManager.profileSelectionRevision.value == playbackProfileRevision
+        viewModelScope.launch {
+            try {
+                playerSettingsDataStore.cinemaDeliveryConsent(controller.profileId).collectLatest { consent ->
+                    if (!consent || !ownerCurrent()) return@collectLatest
+                    val monitor = com.nuvio.tv.core.network.DiagnosticNetworkMonitor(context)
+                    val capture = CinemaDeliveryCapture()
+                    try {
+                        monitor.start()
+                        while (isActive && ownerCurrent()) {
+                            val url = controller.currentStreamUrl
+                            val video = controller.currentVideoId
+                            val generation = controller.cinemaRuntimeOrigin.generation
+                            fun playbackCurrent() = ownerCurrent() && controller.sourceSelectedAutomatically &&
+                                !controller.isInBackground && !controller.uiState.value.isLive &&
+                                !com.nuvio.tv.core.formatcheck.FormatCheckSession.active &&
+                                controller.currentStreamUrl == url && controller.currentVideoId == video &&
+                                controller.cinemaRuntimeOrigin.generation == generation &&
+                                controller.cinemaRuntimeOrigin.current(video,url) != null
+                            if (!playbackCurrent() || !controller.hasPresentedPlayback || controller.exoPlayer?.isPlaying != true) {
+                                capture.invalidate()
+                            } else {
+                                val before = monitor.token()
+                                val sample = PlaybackByteCounter.snapshotFor(url)
+                                val after = monitor.token()
+                                val route = sample?.endpoint?.let {
+                                    monitor.tracker.deliveryScope(before,after,controller.profileId,playbackProfileRevision,it)
+                                }
+                                val value = capture.observe(route,sample,playbackCurrent())
+                                if (value != null && sample != null && after != null) {
+                                    withTimeoutOrNull(2_000L) {
+                                        playerSettingsDataStore.saveCinemaDelivery(value,android.os.SystemClock::elapsedRealtime) {
+                                            val live = PlaybackByteCounter.snapshotFor(url)
+                                            playbackCurrent() && monitor.token() == after &&
+                                                live?.sessionId == sample.sessionId &&
+                                                live.endpointRevision == sample.endpointRevision && live.endpointVerified
+                                        }
+                                    }
+                                }
+                            }
+                            delay(1_100L)
+                        }
+                    } finally {
+                        capture.invalidate()
+                        monitor.close()
+                    }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Advisory-only collection cannot interfere with playback or emit diagnostic secrets.
+            }
+        }
+    }
 
     private val postPlayRecommendationController = PostPlayRecommendationController(
         playbackController = controller,
@@ -202,6 +312,22 @@ class PlayerViewModel @Inject constructor(
         get() = controller.uiState
 
     init {
+        startCinemaDeliveryCapture(profileManager)
+        if (cinemaGrant != null) viewModelScope.launch {
+            profileManager.activeProfileReady.collect { ready ->
+                if (!ready) controller.cancelSourceSelectionForProfileChange()
+            }
+        }
+        viewModelScope.launch {
+            profileManager.profileSelectionRevision.collect { revision ->
+                if (revision != playbackProfileRevision) controller.cancelSourceSelectionForProfileChange()
+            }
+        }
+        viewModelScope.launch {
+            profileManager.activeProfileId.collect { activeProfileId ->
+                if (activeProfileId != controller.profileId) controller.cancelSourceSelectionForProfileChange()
+            }
+        }
         // OLED screensaver: mirror playback-active (playing or buffering) so the idle
         // dimmer never engages during playback, restarts its clock on pause, and
         // auto-wakes on resume (including MediaSession resumes).
@@ -319,23 +445,41 @@ class PlayerViewModel @Inject constructor(
         displayRateOptions: Int?,
         displayModeWidth: Int?,
         displayModeHeight: Int?,
-        lastPingMs: PlaybackConnectSample?
+        lastPingMs: PlaybackConnectSample?,
+        thumbnailDiagnostic: ThumbnailDiagnostic
     ): PlaybackStatsSample {
         val timeline = controller.playbackTimeline.value
         val positionRow = positionStatsRow(timeline.playbackPosition, timeline.duration, timeline.isLive)
+        val statsUi = controller.uiState.value
+        val stateRes = when {
+            statsUi.error != null -> R.string.playback_stats_state_failed
+            statsUi.isBuffering -> R.string.playback_stats_state_buffering
+            statsUi.isPlaying -> R.string.playback_stats_state_playing
+            else -> R.string.playback_stats_state_paused
+        }
+        val commonRows = listOf(positionRow, StatsRow("Playback state", context.getString(stateRes))) +
+            thumbnailStatsRows(context, thumbnailDiagnostic)
         val engine = controller.currentInternalPlayerEngine
         val mpvActive = controller.isUsingMpvEngine() ||
             (engine == InternalPlayerEngine.AUTO && controller.mpvView != null)
         if (mpvActive) {
+            val media = controller.playerMediaInfo()
+            val rows = commonRows.toMutableList()
+            val size = media.videoWidth?.let { width -> media.videoHeight?.let { "$width×$it" } }
+            listOfNotNull(media.videoCodec, size).joinToString(" · ").takeIf { it.isNotBlank() }
+                ?.let { rows += StatsRow("Video", it) }
+            media.hdr.takeIf { it.isNotEmpty() }?.let { rows += StatsRow("HDR", it.joinToString(" · ")) }
+            listOfNotNull(media.audioCodec, media.audioChannels?.let { "${it}ch" }).joinToString(" · ")
+                .takeIf { it.isNotBlank() }?.let { rows += StatsRow("Audio", it) }
             return PlaybackStatsSample(
                 isExoPlayer = false,
                 engineLabel = "libmpv",
-                sections = buildStatsSections(listOf(positionRow))
+                sections = buildStatsSections(rows)
             )
         }
         val t = PlaybackStatsThresholds
         val nowMs = android.os.SystemClock.elapsedRealtime()
-        val rows = mutableListOf(positionRow)
+        val rows = commonRows.toMutableList()
         val player = controller.exoPlayer
         val hud = controller.playbackAnalyticsDiagnostics.hudSample()
         val streamUrl = runCatching { controller.getCurrentStreamUrl() }.getOrNull()
@@ -407,28 +551,23 @@ class PlayerViewModel @Inject constructor(
 
         }
 
-        // Server + file (informational). The file name comes from the stream
-        // URL's last path segment (the addon's stream label is a marketing
-        // string, not the file); fall back to the label when the URL doesn't
-        // end in something filename-shaped.
+        // Source descriptions can contain private addresses or credentials.
         val host = streamUrl?.let { runCatching { URI(it).host }.getOrNull() }
         // Add-on + provider. Add-on is retained UI state; provider is parsed
         // from the stream's marketing label (debrid store / library / host).
-        val statsUi = controller.uiState.value
-        statsUi.currentStreamAddonName?.takeIf { it.isNotBlank() }
+        ReportText.clean(statsUi.currentStreamAddonName, 80)
             ?.let { rows += StatsRow("Add-on", it) }
         (controller.serverProviderLabel() ?: resolveStreamProvider(
             streamName = statsUi.currentStreamName,
             streamDescription = controller.currentStreamDescription,
             addonName = statsUi.currentStreamAddonName,
-            host = host,
+            host = ReportHosts.knownService(host),
             servingHost = hud.transfer.endpoint?.host
-        ))?.let { rows += StatsRow("Provider", it) }
+        ))?.let { ReportText.clean(it, 80) }?.let { rows += StatsRow("Provider", it) }
         // Resolved only by this media source's network data sources; background calls cannot set it.
-        hud.transfer.endpoint?.let { rows += StatsRow("Server", it.display) }
-            ?: host?.let { rows += StatsRow("Source host", "$it · serving endpoint unavailable") }
-        controller.playingFileName()
-            ?.let { rows += StatsRow("File", it.replace("\n", " \u00b7 "), marquee = true) }
+        ReportHosts.label(hud.transfer.endpoint?.host)?.let { rows += StatsRow("Server", it) }
+            ?: ReportHosts.label(host)?.let { rows += StatsRow("Source host", it) }
+        ReportText.clean(controller.currentFilename, 160)?.let { rows += StatsRow("File", it, marquee = true) }
 
         // File size, whenever the source declared a content length at open(). It also
         // yields the exact average mux rate (size / duration), which needs no
@@ -690,6 +829,10 @@ class PlayerViewModel @Inject constructor(
         }
         // A zero is an idle counted interval, not proof of starvation or a full buffer.
         rows += StatsRow("Speed", speedText, StatsDot.NONE)
+        transferRate.observedDeliveryBps?.let { observed ->
+            rows += StatsRow("Observed delivery", String.format("%.1f Mbit/s · %d windows",
+                observed / 1_000_000.0, transferRate.observedWindows), StatsDot.NONE)
+        }
         rows += StatsRow("Connections", PlaybackLanes.connectionsText(hud.lanes), StatsDot.NONE)
         PlaybackLanes.requestsText(hud.lanes?.takeIf { it.auto }?.let { AutoSpeedup.hud() })?.let {
             rows += StatsRow("Requests", it, StatsDot.NONE, marquee = true)
@@ -1182,6 +1325,10 @@ class PlayerViewModel @Inject constructor(
         resumePositionMs: Long,
         onResult: (Boolean) -> Unit
     ) {
+        if (controller.hasRestrictedFilmCut) {
+            onResult(false)
+            return
+        }
         val url = controller.getCurrentStreamUrl()
         if (url.isBlank()) {
             onResult(false)

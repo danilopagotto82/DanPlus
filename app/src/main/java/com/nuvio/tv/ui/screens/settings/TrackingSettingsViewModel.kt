@@ -13,6 +13,7 @@ import com.nuvio.tv.data.local.TraktAuthDataStore
 import com.nuvio.tv.data.local.TraktSettingsDataStore
 import com.nuvio.tv.data.local.WatchProgressSource
 import com.nuvio.tv.data.simkl.SimklAnimeIdPreference
+import com.nuvio.tv.data.simkl.SimklAuthRepository
 import com.nuvio.tv.data.simkl.SimklSyncRepository
 import com.nuvio.tv.data.mdblist.MdbListAuthStore
 import com.nuvio.tv.domain.model.LibrarySourceMode
@@ -47,18 +48,37 @@ class TrackingSettingsViewModel @Inject constructor(
     traktAuthDataStore: TraktAuthDataStore,
     mdbListAuth: MdbListAuthStore,
     weTrakrAuth: com.nuvio.tv.data.wetrakr.WeTrakrAuthStore,
-    profiles: ProfileManager
+    profiles: ProfileManager,
+    simklAuthRepository: SimklAuthRepository
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(TrackingSettingsUiState())
     val uiState: StateFlow<TrackingSettingsUiState> = _uiState.asStateFlow()
 
     init {
         viewModelScope.launch {
-            val connected = combine(traktAuthDataStore.state, mdbListAuth.state, weTrakrAuth.state, profiles.activeProfileId) { trakt, mdblist, wetrakr, profileId ->
-                if (mdblist.scope.profileId != profileId) null else buildSet<TrackingProviderId> {
-                    if (trakt.isAuthenticated) add(TrackingProviderId.TRAKT)
-                    if (mdblist.isAuthenticated) add(TrackingProviderId.MDBLIST)
-                    if (wetrakr.isAuthenticated && wetrakr.scope.profileId == profileId) add(TrackingProviderId.WETRAKR)
+            val connected = combine(
+                traktAuthDataStore.state,
+                mdbListAuth.state,
+                weTrakrAuth.state,
+                profiles.activeProfileId,
+                simklAuthRepository.observeActiveProfile(profiles.activeProfileId)
+            ) { trakt, mdblist, wetrakr, profileId, simkl ->
+                val simklOwner = simkl.owner
+                if (mdblist.scope.profileId != profileId || simklOwner == null || simklOwner.profileId != profileId) {
+                    null
+                } else {
+                    val providers = buildSet<TrackingProviderId> {
+                        if (trakt.isAuthenticated) add(TrackingProviderId.TRAKT)
+                        if (mdblist.isAuthenticated) add(TrackingProviderId.MDBLIST)
+                        if (wetrakr.isAuthenticated && wetrakr.scope.profileId == profileId) add(TrackingProviderId.WETRAKR)
+                        if (simkl.state.isAuthenticated &&
+                            simklAuthRepository.matchesConnection(simklOwner, true) &&
+                            simklOwner.profileId == profiles.activeProfileId.value
+                        ) {
+                            add(TrackingProviderId.SIMKL)
+                        }
+                    }
+                    simklOwner to providers
                 }
             }
             combine(
@@ -66,23 +86,27 @@ class TrackingSettingsViewModel @Inject constructor(
                 sourceController.librarySourceMode,
                 connected,
                 settingsDataStore.simklAnimeIdPreference
-            ) { watchProgressSource, librarySourceMode, connectedProviderIds, animeIdPref ->
-                if (connectedProviderIds == null) return@combine TrackingSettingsUiState()
+            ) { watchProgressSource, librarySourceMode, connection, animeIdPref ->
+                if (connection == null) return@combine null to TrackingSettingsUiState()
+                val (owner, connectedProviderIds) = connection
                 val effective = effectiveTrackingSourceSelection(
                     requested = TrackingSourceSelection(watchProgressSource, librarySourceMode),
                     connectedProviderIds = connectedProviderIds
                 )
-                TrackingSettingsUiState(
+                owner to TrackingSettingsUiState(
                     watchProgressSource = effective.watchProgressSource,
                     librarySourceMode = effective.librarySourceMode,
                     connectedProviderIds = connectedProviderIds,
                     simklAnimeIdPreference = animeIdPref,
                     isReady = true
                 )
-            }.collect { state ->
-                _uiState.value = state
-                if (state.isReady && mdbListAuth.scope().profileId == profiles.activeProfileId.value) {
-                    sourceController.reconcileConnectedProviders(state.connectedProviderIds)
+            }.collect { (owner, state) ->
+                val current = owner != null && owner.profileId == profiles.activeProfileId.value &&
+                    mdbListAuth.scope().profileId == owner.profileId &&
+                    simklAuthRepository.matchesConnection(owner, TrackingProviderId.SIMKL in state.connectedProviderIds)
+                _uiState.value = if (current) state else TrackingSettingsUiState()
+                if (current && owner != null) {
+                    sourceController.reconcileConnectedProviders(state.connectedProviderIds, owner, simklAuthRepository)
                 }
             }
         }

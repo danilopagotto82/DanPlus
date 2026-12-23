@@ -1,12 +1,11 @@
 package com.nuvio.tv.data.wetrakr
 
-import android.util.Log
 import com.nuvio.tv.core.profile.ProfileManager
-import com.nuvio.tv.core.tracking.TRACKING_SCROBBLE_DIAGNOSTIC_TAG
 import com.nuvio.tv.core.tracking.TrackingCapability
 import com.nuvio.tv.core.tracking.TrackingExternalIds
 import com.nuvio.tv.core.tracking.TrackingHistoryItem
 import com.nuvio.tv.core.tracking.TrackingHistoryWriter
+import com.nuvio.tv.core.tracking.LibraryMembershipLookup
 import com.nuvio.tv.core.tracking.TrackingLibraryProvider
 import com.nuvio.tv.core.tracking.TrackingMediaKind
 import com.nuvio.tv.core.tracking.TrackingMediaReference
@@ -18,11 +17,12 @@ import com.nuvio.tv.core.tracking.TrackingProvider
 import com.nuvio.tv.core.tracking.TrackingProviderDescriptor
 import com.nuvio.tv.core.tracking.TrackingProviderId
 import com.nuvio.tv.core.tracking.TrackingRefreshIntent
+import com.nuvio.tv.core.tracking.TrackingScrobbleAccount
 import com.nuvio.tv.core.tracking.TrackingScrobbleAction
 import com.nuvio.tv.core.tracking.TrackingScrobbleEvent
+import com.nuvio.tv.core.tracking.TrackingScrobbleOutcome
 import com.nuvio.tv.core.tracking.TrackingScrobbler
 import com.nuvio.tv.core.tracking.parseTrackingExternalIds
-import com.nuvio.tv.core.tracking.scrobbleDiagnosticSummary
 import com.nuvio.tv.data.local.LayoutPreferenceDataStore
 import com.nuvio.tv.domain.model.LibraryEntry
 import com.nuvio.tv.domain.model.LibraryEntryInput
@@ -77,17 +77,29 @@ class WeTrakrTrackingScrobbler @Inject constructor(
     private val service: WeTrakrScrobbleService
 ) : TrackingScrobbler {
     override val providerId = TrackingProviderId.WETRAKR
+    override val completionPercent = WeTrakrProgressProjection.COMPLETION_PERCENT.toDouble()
 
-    override suspend fun scrobble(action: TrackingScrobbleAction, event: TrackingScrobbleEvent) {
-        if (!auth.state.value.isAuthenticated) return
-        try {
+    override suspend fun currentScrobbleAccount(): TrackingScrobbleAccount? =
+        auth.state.value.takeIf { it.isAuthenticated }?.scope?.let {
+            TrackingScrobbleAccount(it.profileId, it.generation)
+        }
+
+    override suspend fun scrobble(
+        action: TrackingScrobbleAction,
+        event: TrackingScrobbleEvent
+    ): TrackingScrobbleOutcome {
+        val authorization = auth.state.value
+        if (!authorization.isAuthenticated) return TrackingScrobbleOutcome.UNAVAILABLE
+        val owner = authorization.scope
+        if (!event.belongsTo(TrackingScrobbleAccount(owner.profileId, owner.generation))) {
+            return TrackingScrobbleOutcome.OWNER_CHANGED
+        }
+        return try {
             sync.ensureLoaded()
-            service.scrobble(sync.currentScope(), action, event)
-        } catch (error: WeTrakrAccountChangedException) {
-            Log.d(TRACKING_SCROBBLE_DIAGNOSTIC_TAG, "wetrakr adapter skipped action=${action.wireValue} reason=account_changed")
-        } catch (error: Throwable) {
-            Log.w(TRACKING_SCROBBLE_DIAGNOSTIC_TAG, "wetrakr adapter failed action=${action.wireValue} error=${error.javaClass.simpleName} ${event.scrobbleDiagnosticSummary()}")
-            throw error
+            val outcome = service.scrobble(owner, action, event)
+            if (auth.scope() == owner) outcome else TrackingScrobbleOutcome.OWNER_CHANGED
+        } catch (_: WeTrakrAccountChangedException) {
+            TrackingScrobbleOutcome.OWNER_CHANGED
         }
     }
 }
@@ -280,6 +292,20 @@ internal fun WeTrakrSnapshot.listsOf(contentId: String, contentType: String): Se
     }.keys
 }
 
+// The existing poster-options contract excludes watched-only entries and does not
+// count custom-list-only entries as default membership. Keep the same typed aliases.
+internal fun WeTrakrSnapshot.savedMarkerLookup(): LibraryMembershipLookup {
+    val savedLists = weTrakrTabDefinitions.filter { it.key != "wetrakr:status:watched" }
+        .flatMap { it.lists }.toSet()
+    val keys = lists.filterKeys { it in savedLists }.values.flatten().flatMap { entry ->
+        entry.title.ids.aliases().map { alias -> entry.title.type to alias }
+    }.toHashSet()
+    return LibraryMembershipLookup { id, type ->
+        val mediaType = if (type.lowercase() in setOf("movie", "film")) WeTrakrType.MOVIE else WeTrakrType.SHOW
+        (mediaType to id) in keys
+    }
+}
+
 @Singleton
 class WeTrakrTrackingLibraryProvider @Inject constructor(
     private val sync: WeTrakrSyncRepository,
@@ -313,6 +339,18 @@ class WeTrakrTrackingLibraryProvider @Inject constructor(
         weTrakrTabDefinitions.any { it.key == key } || key.startsWith(WETRAKR_CUSTOM_LIST_PREFIX)
 
     override fun countsAsInLibrary(listKey: String): Boolean = listKey != "wetrakr:status:watched"
+
+    override fun observeMembershipLookup(): Flow<LibraryMembershipLookup> =
+        combine(sync.state, isAuthenticated) { state, authenticated ->
+            val snapshot = state.snapshot
+            val owner = state.scope
+            val lookup = snapshot?.savedMarkerLookup()
+            LibraryMembershipLookup { id, type ->
+                authenticated && snapshot != null && owner != null &&
+                    runCatching { sync.currentScope() == owner }.getOrDefault(false) &&
+                    sync.currentSnapshot() === snapshot && lookup?.contains(id, type) == true
+            }
+        }.onStart { sync.refreshAsync(TrackingRefreshIntent.AUTOMATIC) }
 
     override fun observeMembership(itemId: String, itemType: String): Flow<Set<String>> = sync.state.map { state ->
         val lists = state.snapshot?.listsOf(itemId, itemType).orEmpty()

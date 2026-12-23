@@ -74,6 +74,7 @@ fun PlaybackSettingsContent(
         hideStats = torrentSettings.hideTorrentStats,
         profile = torrentSettings.torrentProfile,
         cacheSize = torrentSettings.cacheSize,
+        preferRamCache = torrentSettings.preferRamCache,
         cacheSummary = torrentCacheSummary(
             cacheState = torrentCacheState,
             clearAvailable = torrentCacheClearAvailable,
@@ -148,6 +149,9 @@ fun PlaybackSettingsContent(
                 releaseDecoderOnBackground = releaseDecoderOnBackground,
                 onUpdate = onUpdate,
                 onOpenDialog = { openDialog = it },
+                assStyleEditor = {
+                    AssSubtitleSettingsRow(viewModel, playerSettings.playerPreference != com.nuvio.tv.data.local.PlayerPreference.EXTERNAL)
+                },
                 onMemorySettingChanged = { memoryUsageTrigger++ },
                 onClearTorrentCache = {
                     torrentCacheClearResult = null

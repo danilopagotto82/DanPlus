@@ -84,6 +84,7 @@ class PlaybackSettingsViewModel @Inject constructor(
     fun setHideTorrentStats(enabled: Boolean) = torrentSettings.setHideTorrentStats(enabled)
     fun setTorrentProfile(profile: TorrentProfile) = torrentSettings.setTorrentProfile(profile)
     fun setTorrentCacheSize(size: TorrentCacheSize) = torrentSettings.setCacheSize(size)
+    fun setTorrentPreferRam(enabled: Boolean) = torrentSettings.setPreferRamCache(enabled)
     suspend fun clearTorrentCache(): TorrentCacheClearResult = torrentService.clearCache()
 
     val lastPlaybackDiagnostics: Flow<LastPlaybackDiagnostics> = playerSettingsDataStore.lastPlaybackDiagnostics
@@ -411,6 +412,14 @@ class PlaybackSettingsViewModel @Inject constructor(
         playerSettingsDataStore.setSubtitleStripSdh(enabled)
     }
 
+    suspend fun setAssSubtitleStyle(profileId: Int, style: com.nuvio.tv.data.local.AssSubtitleStyleSettings, revision: Long? = null) {
+        playerSettingsDataStore.setAssSubtitleStyle(profileId, style, revision)
+    }
+
+    internal fun assStyleOwner() = playerSettingsDataStore.assStyleOwner()
+
+    internal suspend fun readAssStyle(profileId: Int) = playerSettingsDataStore.readAssStyle(profileId)
+
     suspend fun setSubtitleSize(size: Int) {
         playerSettingsDataStore.setSubtitleSize(size)
     }
@@ -635,6 +644,16 @@ class PlaybackSettingsViewModel @Inject constructor(
         val maxChunk = MemoryBudget.maxChunkMb(bufferMb, current.parallelConnectionCount)
         val clampedChunkKb = kb.coerceAtMost(maxChunk * 1024)
         playerSettingsDataStore.setParallelChunkSizeKb(clampedChunkKb)
+    }
+
+    internal fun languageEditors() = playerSettingsDataStore.languageEditors()
+    internal suspend fun saveLanguage(editor: PlayerSettingsDataStore.LanguageEditor, value: String) =
+        playerSettingsDataStore.saveLanguage(editor, value)
+    internal suspend fun savePreviewLanguage(editor: PlayerSettingsDataStore.LanguageEditor, value: String) =
+        playerSettingsDataStore.savePreviewLanguage(editor, value)
+
+    suspend fun setAskPlaybackLanguage(enabled: Boolean) {
+        playerSettingsDataStore.setAskPlaybackLanguage(enabled)
     }
 
     suspend fun setStreamAutoPlayMode(mode: StreamAutoPlayMode) {

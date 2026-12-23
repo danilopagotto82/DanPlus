@@ -15,4 +15,11 @@ class FocusMarqueeTextTest {
     fun `the focus marquee stops on its own`() {
         assertTrue("marquee must be bounded", MarqueeIterations in 1..5)
     }
+    @Test fun onlyFocusedAndFinitePositiveMotionAllowsMarquee() {
+        assertTrue(marqueeAllowed(true,1f))
+        for (scale in listOf(0f,-1f,Float.NaN,Float.POSITIVE_INFINITY)) {
+            org.junit.Assert.assertFalse(marqueeAllowed(true,scale))
+        }
+        org.junit.Assert.assertFalse(marqueeAllowed(false,1f))
+    }
 }

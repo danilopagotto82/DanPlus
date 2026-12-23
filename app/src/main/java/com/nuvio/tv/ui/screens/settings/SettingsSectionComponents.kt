@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -53,6 +54,7 @@ internal fun SettingsCollapsibleSection(
     icon: ImageVector? = null,
     focusRequester: FocusRequester? = null,
     onFocused: () -> Unit = {},
+    signatureAccent: Color? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Column(
@@ -67,7 +69,9 @@ internal fun SettingsCollapsibleSection(
             leadingIcon = icon,
             trailingIcon = if (expanded) Icons.Default.ExpandMore else Icons.AutoMirrored.Filled.KeyboardArrowRight,
             modifier = if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier,
-            onFocused = onFocused
+            onFocused = onFocused,
+            shape = if (signatureAccent != null) RoundedCornerShape(12.dp) else null,
+            signatureAccent = signatureAccent
         )
 
         if (expanded) {
@@ -75,6 +79,21 @@ internal fun SettingsCollapsibleSection(
                 content()
             }
         }
+    }
+}
+
+/** A flat, non-focusable section divider. No shaders, artwork or runtime work. */
+@Composable
+internal fun SettingsSignatureHeading(
+    text: String,
+    modifier: Modifier = Modifier,
+    accent: Color = Color(0xFFD4AF37)
+) {
+    Column(modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(accent.copy(alpha = 0.55f)))
+        Text(text, style = MaterialTheme.typography.titleSmall,
+            color = NuvioTheme.colors.TextPrimary)
     }
 }
 
@@ -143,7 +162,7 @@ internal fun SettingsRailDivider() {
             .fillMaxWidth()
             .padding(start = SettingsRowContentInset, end = SettingsRowContentInset, bottom = 10.dp)
             .height(NuvioTheme.spacing.hairline)
-            .background(NuvioTheme.colors.Border)
+            .background(Color(0xFFD4AF37).copy(alpha = 0.5f))
     )
 }
 
@@ -154,7 +173,7 @@ internal fun SettingsTopBarDivider() {
             .padding(end = NuvioTheme.spacing.sm)
             .width(NuvioTheme.spacing.hairline)
             .height(20.dp)
-            .background(NuvioTheme.colors.Border)
+            .background(Color(0xFFD4AF37).copy(alpha = 0.5f))
     )
 }
 

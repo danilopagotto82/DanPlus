@@ -34,7 +34,7 @@ class TrackPreferenceDataStore @Inject constructor(
         private const val PLAYBACK_SPEED = "playback_speed"
     }
 
-    private fun store() = factory.get(profileManager.activeProfileId.value, FEATURE)
+    private fun store(profileId: Int = profileManager.activeProfileId.value) = factory.get(profileId, FEATURE)
 
     private fun key(field: String, contentId: String) =
         stringPreferencesKey("$field|$contentId")
@@ -99,15 +99,15 @@ class TrackPreferenceDataStore @Inject constructor(
      * release/encode rarely transfers to the next episode. Keying by videoId
      * scopes the delay to exactly the video it was synced against. See #1063.
      */
-    suspend fun saveSubtitleDelayMs(videoId: String, delayMs: Int?) {
-        store().edit { prefs ->
+    suspend fun saveSubtitleDelayMs(videoId: String, delayMs: Int?, profileId: Int = profileManager.activeProfileId.value) {
+        store(profileId).edit { prefs ->
             val k = intKey(SUB_DELAY_MS, videoId)
             if (delayMs != null && delayMs != 0) prefs[k] = delayMs else prefs.remove(k)
         }
     }
 
-    suspend fun loadSubtitleDelayMs(videoId: String): Int? {
-        return store().data.first()[intKey(SUB_DELAY_MS, videoId)]
+    suspend fun loadSubtitleDelayMs(videoId: String, profileId: Int = profileManager.activeProfileId.value): Int? {
+        return store(profileId).data.first()[intKey(SUB_DELAY_MS, videoId)]
     }
 
     suspend fun savePlaybackSpeed(contentId: String, speed: Float?) {

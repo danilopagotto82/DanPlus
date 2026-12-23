@@ -1,5 +1,8 @@
 package com.nuvio.tv.ui.screens.collection
 
+import kotlinx.coroutines.ensureActive
+import com.nuvio.tv.core.tmdb.TmdbEnrichment
+import com.nuvio.tv.domain.model.MetaCastMember
 import com.nuvio.tv.data.mediaserver.ServerCatalog
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
@@ -22,17 +25,25 @@ import com.nuvio.tv.data.trailer.trailerPreviewMissTimestamp
 import com.nuvio.tv.data.trailer.trailerPreviewYtIds
 import com.nuvio.tv.data.local.CollectionsDataStore
 import com.nuvio.tv.data.local.LayoutPreferenceDataStore
+import com.nuvio.tv.data.local.CollectionOwner
+import com.nuvio.tv.data.local.CollectionPersonalEdit
+import com.nuvio.tv.domain.model.CollectionSourceIdentity
+import com.nuvio.tv.domain.model.CollectionWatchedFilter
+import com.nuvio.tv.domain.model.CollectionLoadedOrder
+import com.nuvio.tv.domain.model.collectionWatchedFilter
 import com.nuvio.tv.domain.model.AddonCatalogCollectionSource
 import com.nuvio.tv.domain.model.CatalogRow
 import com.nuvio.tv.domain.model.CollectionSource
 import com.nuvio.tv.domain.model.CollectionFolder
 import com.nuvio.tv.domain.model.FocusedPosterTrailerPlaybackTarget
 import com.nuvio.tv.domain.model.FolderViewMode
+import com.nuvio.tv.domain.model.CollectionCardFormat
 import com.nuvio.tv.domain.model.HomeImdbRatingsVisibility
 import com.nuvio.tv.domain.model.HomeLayout
 import com.nuvio.tv.domain.model.MetaPreview
 import com.nuvio.tv.domain.model.TmdbCollectionSource
 import com.nuvio.tv.domain.model.TraktCollectionSource
+import com.nuvio.tv.domain.model.ScoutThemeCollectionSource
 import com.nuvio.tv.domain.model.enabledAddons
 import com.nuvio.tv.domain.model.findCollectionCatalog
 import com.nuvio.tv.domain.model.mergeCatalogPage
@@ -70,11 +81,58 @@ import kotlinx.coroutines.launch
 import java.time.Instant
 import javax.inject.Inject
 
-internal data class FolderPreviewCredits(val director: String?, val cast: List<String>)
+internal data class FolderPreviewCredits(
+    val director: String? = null,
+    val creator: String? = null,
+    val cast: List<MetaCastMember> = emptyList(),
+    val episodeCount: Int? = null,
+    val logo: String? = null,
+    val directorMembers: List<MetaCastMember> = emptyList()
+)
+
+internal fun TmdbEnrichment.toFolderPreviewCredits(logo: String? = null) = FolderPreviewCredits(
+    director = directors.firstOrNull(String::isNotBlank),
+    creator = creators.firstOrNull(String::isNotBlank),
+    cast = castMembers,
+    episodeCount = episodeCount,
+    logo = logo,
+    directorMembers = directorMembers.filter { member -> directors.any { it.trim().equals(member.name.trim(), true) } }
+)
+
+internal data class FolderPortrait(val member: MetaCastMember, val role: Int)
+
+internal fun folderPortraits(credits: FolderPreviewCredits?, fallbackDirector: String?): List<FolderPortrait> {
+    val director = credits?.director?.takeIf(String::isNotBlank) ?: fallbackDirector?.takeIf(String::isNotBlank)
+    val leading = director ?: credits?.creator?.takeIf(String::isNotBlank)
+    val result = mutableListOf<FolderPortrait>()
+    if (leading != null) {
+        val member = (credits?.directorMembers.orEmpty() + credits?.cast.orEmpty()).firstOrNull { it.name.trim().equals(leading.trim(), true) && !it.photo.isNullOrBlank() }
+            ?: MetaCastMember(leading)
+        result += FolderPortrait(member, if (director != null) R.string.cast_role_director else R.string.cast_role_creator)
+    }
+    credits?.cast.orEmpty().filter { it.name.isNotBlank() && !it.character.equals("Director", true) && !it.character.equals("Writer", true) }
+        .distinctBy { it.name.trim().lowercase(java.util.Locale.ROOT) }
+        .filterNot { it.name.trim().equals(leading?.trim(), true) }
+        .take(3 - result.size).forEach { result += FolderPortrait(it, R.string.danplus_folder_actor) }
+    return result
+}
+
+enum class VitrineOrder { SAVED, PROVIDER, ADDED_ASC, ADDED_DESC, NAME_ASC, NAME_DESC }
+
+data class VitrineFacets(
+    val genre: String? = null,
+    val kind: String = "all",
+    val year: Int? = null,
+    val order: VitrineOrder = VitrineOrder.SAVED
+)
 
 data class FolderDetailUiState(
     val folder: CollectionFolder? = null,
     val collectionTitle: String = "",
+    val collectionBackdrop: String? = null,
+    val signatureDynamicHero: Boolean = false,
+    val signatureDescription: String? = null,
+    val signatureLogoUrl: String? = null,
     val viewMode: FolderViewMode = FolderViewMode.TABBED_GRID,
     val homeLayout: HomeLayout = HomeLayout.MODERN,
     val homeImdbRatingsVisibility: HomeImdbRatingsVisibility = HomeImdbRatingsVisibility.SHOW_ALL,
@@ -84,6 +142,7 @@ data class FolderDetailUiState(
     val hideUnreleasedContent: Boolean = false,
     val showFullReleaseDate: Boolean = true,
     val modernLandscapePostersEnabled: Boolean = false,
+    val contentCardFormat: CollectionCardFormat = CollectionCardFormat.INHERIT,
     val modernHeroFullScreenBackdropEnabled: Boolean = false,
     val alwaysShowLandscapeClearlogo: Boolean = false,
     val focusedPosterBackdropExpandEnabled: Boolean = false,
@@ -100,7 +159,19 @@ data class FolderDetailUiState(
     val selectedTabIndex: Int = 0,
     val isLoading: Boolean = true,
     val followLayoutHomeState: HomeUiState? = null,
-    val movieWatchedStatus: Map<String, Boolean> = emptyMap()
+    val movieWatchedStatus: Map<String, Boolean> = emptyMap(),
+    val personalOwner: PersonalCollectionOwner? = null,
+    val personalCollectionFilter: com.nuvio.tv.domain.model.CollectionWatchedFilter? = null,
+    val personalFolderFilter: com.nuvio.tv.domain.model.CollectionWatchedFilter? = null,
+    val personalIncompleteKeys: Set<String> = emptySet(),
+    val watchedFilterEnabled: Boolean = false,
+    // Screen lifetime only. Saved list overrides still belong to their original consumers.
+    val displayWatchFilter: CollectionWatchedFilter? = null,
+    val vitrineFacets: VitrineFacets = VitrineFacets(),
+    val displayKind: String = "all",
+    val globalWatchedFilter: CollectionWatchedFilter = CollectionWatchedFilter.ALL,
+    val watchedFilterFailed: Boolean = false,
+    val personalAliases: Map<String, String> = emptyMap()
 )
 
 data class FolderTab(
@@ -112,8 +183,29 @@ data class FolderTab(
     val isLoading: Boolean = true,
     val error: String? = null,
     val isAllTab: Boolean = false,
-    val scoutUnfilteredItems: List<MetaPreview>? = null
+    val scoutUnfilteredItems: List<MetaPreview>? = null,
+    val isPersonalTab: Boolean = false,
+    val filterSource: CollectionSourceIdentity? = null
 )
+
+/** Keep a filtered source reachable until its real pagination is exhausted.
+ * The raw Scout buffer is present even when every item on the page was filtered out.
+ */
+internal fun FolderTab.showInFolderRows(watchedFilterEnabled: Boolean): Boolean {
+    if (isAllTab) return false
+    val row = catalogRow ?: return true
+    if (isLoading || error != null || row.items.isNotEmpty()) return true
+    return row.hasMore && (watchedFilterEnabled || scoutUnfilteredItems != null)
+}
+
+/** Copy presentation metadata only; do not mutate the source or the Home catalog. */
+internal fun CatalogRow.forCollectionFormat(format: CollectionCardFormat): CatalogRow {
+    if (format != CollectionCardFormat.PORTRAIT) return this
+    return copy(items = items.map { item ->
+        val shape = format.presentationShape(item.posterShape)
+        if (shape == item.posterShape) item else item.copy(posterShape = shape)
+    })
+}
 
 data class FolderDetailGridFocusState(
     val verticalScrollIndex: Int = 0,
@@ -146,7 +238,8 @@ class FolderDetailViewModel @Inject constructor(
     private val serverCatalog: ServerCatalog,
     val posterOptions: com.nuvio.tv.ui.components.posteroptions.PosterOptionsController,
     private val builtInCatalogs: com.nuvio.tv.core.catalog.BuiltInCatalogs = com.nuvio.tv.core.catalog.BuiltInCatalogs.None,
-    private val scoutFolders: com.nuvio.tv.core.scout.ScoutFolderSupport? = null
+    private val scoutFolders: com.nuvio.tv.core.scout.ScoutFolderSupport? = null,
+    private val personalCollections: PersonalCollectionAccess? = null
 ) : ViewModel() {
 
     private val collectionId: String = savedStateHandle["collectionId"] ?: ""
@@ -156,8 +249,86 @@ class FolderDetailViewModel @Inject constructor(
     val uiState: StateFlow<FolderDetailUiState> = _uiState.asStateFlow()
 
     private var movieWatchedJob: Job? = null
-    private var scoutWatchFilter = false
-    private var scoutMovieHistory = com.nuvio.tv.core.scout.ScoutWatchedMovies()
+    private var scoutVisibility: com.nuvio.tv.core.scout.ScoutWatchVisibility? = null
+    private val _scoutThemeVisibility = MutableStateFlow<com.nuvio.tv.core.scout.ScoutWatchVisibility?>(null)
+    internal val scoutThemeVisibility = _scoutThemeVisibility.asStateFlow()
+    private var scoutThemeFilterJob: Job? = null
+    private var scoutThemeOwner: CollectionOwner? = null
+    private var themeReferenceOwner: CollectionOwner? = null
+
+    private fun themeReferenceAllowed(owner: CollectionOwner): Boolean =
+        com.nuvio.tv.data.local.COLLECTION_PERSONAL_TITLES_HOMOLOGATED &&
+            collectionsDataStore.collectionOwnerCurrent(owner) &&
+            runCatching { scoutRatingGate?.let { it.limitFor(owner.profileId) == null } == true }.getOrDefault(false)
+
+    internal fun themeReferenceTarget(): String? {
+        val owner = themeReferenceOwner ?: return null
+        if (!themeReferenceAllowed(owner)) return null
+        return (_uiState.value.folder?.sources?.singleOrNull() as? ScoutThemeCollectionSource)?.themeId
+            ?.takeIf(com.nuvio.tv.core.scout.ScoutSlices::supportsWatchFilter)
+    }
+
+    internal suspend fun confirmThemeReferenceTarget(expected: String): String? {
+        val owner = themeReferenceOwner ?: return null
+        if (themeReferenceTarget() != expected) return null
+        val current = collectionsDataStore.isScoutThemeReferenceCurrent(owner,collectionId,folderId,expected)
+        return expected.takeIf { current && themeReferenceOwner == owner &&
+            themeReferenceTarget() == expected && themeReferenceAllowed(owner) }
+    }
+
+    internal fun canCreateThemeReference(): Boolean =
+        scoutSliceId != null && scoutThemeOwnerCurrent() &&
+            scoutThemeOwner?.let(::themeReferenceAllowed) == true
+
+    internal suspend fun openThemeReferencePicker(): com.nuvio.tv.data.local.CollectionEditorSession {
+        check(canCreateThemeReference())
+        val owner = requireNotNull(scoutThemeOwner)
+        return collectionsDataStore.openEditor(owner).also { check(canCreateThemeReference() && scoutThemeOwner == owner) }
+    }
+
+    internal suspend fun addThemeReference(session: com.nuvio.tv.data.local.CollectionEditorSession,
+        collectionId: String?, collectionName: String, stillCurrent: () -> Boolean) {
+        val id = requireNotNull(scoutSliceId)
+        check(canCreateThemeReference() && session.owner == scoutThemeOwner && stillCurrent())
+        val title = requireNotNull(com.nuvio.tv.core.scout.ScoutSlices.byId(id))
+            .title { res, args -> appContext.getString(res,*args) }
+        collectionsDataStore.createScoutThemeReference(session,collectionId,collectionName,id,title) {
+            stillCurrent() && canCreateThemeReference() && session.owner == scoutThemeOwner && scoutSliceId == id
+        }
+    }
+
+    internal val themeMosaicMembership: kotlinx.coroutines.flow.Flow<Boolean>?
+        get() = scoutSliceId?.let { scoutFolders?.mosaicMembership(it) }
+    internal suspend fun changeThemeMosaic(expected: Boolean) {
+        check(scoutThemeOwnerCurrent())
+        val id = requireNotNull(scoutSliceId)
+        val owner = requireNotNull(scoutThemeOwner)
+        check(scoutFolders?.setMosaicMembership(id,expected,owner.profileId,owner.selectionRevision) {
+            scoutThemeOwner == owner && scoutThemeOwnerCurrent()
+        } == true)
+    }
+    private var scoutThemeLimit: com.nuvio.tv.core.ratinglimit.RatingLimit? = null
+    private val scoutRatingGate by lazy {
+        runCatching { com.nuvio.tv.core.ratinglimit.ratingLimitGateOrNull(appContext) }.getOrNull()
+    }
+
+    private fun scoutThemeOwnerCurrent(): Boolean {
+        val owner = scoutThemeOwner ?: return false
+        val gate = scoutRatingGate ?: return false
+        return collectionsDataStore.collectionOwnerCurrent(owner) &&
+            runCatching { gate.limitFor(owner.profileId) == scoutThemeLimit }.getOrDefault(false)
+    }
+
+    private fun invalidateScoutTheme() {
+        scoutThemeOwner = null
+        scoutThemeFilterJob?.cancel()
+        scoutVisibility = null
+        _scoutThemeVisibility.value = null
+        _uiState.update { it.copy(folder = null, tabs = emptyList(), isLoading = false,
+            movieWatchedStatus = emptyMap(), followLayoutHomeState = null, watchedFilterFailed = false) }
+    }
+    internal val scoutHasThemeOverride: Boolean
+        get() = scoutSliceId?.let { scoutFolders?.supportsThemeOverride(it) } == true
     private var enrichFocusJob: Job? = null
     private val enrichedItemIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
     private val backgroundMetaPrefetchedIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
@@ -207,9 +378,15 @@ class FolderDetailViewModel @Inject constructor(
     private val _tabFocusStates = MutableStateFlow<Map<Int, FolderDetailGridFocusState>>(emptyMap())
     val tabFocusStates: StateFlow<Map<Int, FolderDetailGridFocusState>> = _tabFocusStates.asStateFlow()
 
+    private var personalTabJob: Job? = null
+    private var personalFilterJob: Job? = null
+    private var watchedFilterOwner: CollectionOwner? = null
+
     init {
         posterOptions.bind(viewModelScope)
         loadFolder()
+        if (com.nuvio.tv.data.local.COLLECTION_PERSONAL_TITLES_HOMOLOGATED) observePersonalCollections()
+        observeWatchedFilters()
         observeWatchedStatusCombined()
         if (scoutSliceId != null) observeScoutVisibility()
         observeTrailerPlaybackFailures()
@@ -233,6 +410,7 @@ class FolderDetailViewModel @Inject constructor(
             ) { movieHistory, seriesWatchedIds, allItems ->
                 Triple(movieHistory, seriesWatchedIds, allItems)
             }.collectLatest { (movieHistory, seriesWatchedIds, allItems) ->
+                if (watchedFilterOwner?.let { !collectionsDataStore.collectionOwnerCurrent(it) } == true) return@collectLatest
                 val (movieWatchedIds, scoutWatched) = movieHistory
                 val newStatus = mutableMapOf<String, Boolean>()
                 allItems.forEach { item ->
@@ -269,13 +447,67 @@ class FolderDetailViewModel @Inject constructor(
         if (scoutSliceId != null) viewModelScope.launch { scoutFolders?.toggleShowWatched() }
     }
 
+    internal fun cycleScoutThemeFilter() {
+        val scout = scoutFolders ?: return
+        val slice = scoutSliceId ?: return
+        val visible = scoutVisibility ?: return
+        if (!scoutThemeOwnerCurrent() || !scout.isCurrentVisibility(visible) || scoutThemeFilterJob?.isActive == true) return
+        scoutThemeFilterJob = viewModelScope.launch {
+            _uiState.update { it.copy(watchedFilterFailed = false) }
+            try {
+                check(scout.cycleThemeFilter(slice, visible))
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                if (scout.isCurrentVisibility(visible)) _uiState.update { it.copy(watchedFilterFailed = true) }
+            }
+        }
+    }
+
+    internal fun setVitrineFacets(expected: PersonalCollectionOwner, facets: VitrineFacets) {
+        val state = _uiState.value
+        val owner = watchedFilterOwner ?: return
+        if (state.personalOwner != expected || state.folder == null || !state.watchedFilterEnabled ||
+            !collectionsDataStore.collectionOwnerCurrent(owner)) return
+        if (facets.kind !in setOf("all", "movie", "series")) return
+        _uiState.update { current ->
+            if (current.personalOwner != expected || current.folder == null) current
+            else current.copy(vitrineFacets = facets)
+        }
+        rebuildFollowLayoutState()
+    }
+
+    internal fun setDisplayFilter(filter: CollectionWatchedFilter, kind: String) {
+        val current = _uiState.value
+        if (current.folder == null || kind !in setOf("all", "movie", "series")) return
+        if (scoutSliceId == null) {
+            val owner = watchedFilterOwner ?: return
+            if (!current.watchedFilterEnabled || !collectionsDataStore.collectionOwnerCurrent(owner)) return
+            _uiState.update { it.copy(displayWatchFilter = filter) }
+        } else {
+            val visibility = scoutVisibility ?: return
+            if (!scoutThemeOwnerCurrent() || scoutFolders?.isCurrentVisibility(visibility) != true) return
+            _uiState.update { state ->
+                state.copy(displayWatchFilter = filter, displayKind = kind, tabs = state.tabs.map { tab ->
+                    val row = tab.catalogRow ?: return@map tab
+                    val raw = tab.scoutUnfilteredItems ?: return@map tab
+                    tab.copy(catalogRow = row.copy(items = scoutVisible(raw, filter, kind)))
+                })
+            }
+            rebuildAllTab()
+        }
+        rebuildFollowLayoutState()
+    }
+
     private fun observeScoutVisibility() {
         val scout = scoutFolders ?: return
+        val slice = scoutSliceId ?: return
         viewModelScope.launch {
-            combine(scout.showWatched, scout.watchedMovies) { show, history -> show to history }
-                .collect { (show, history) ->
-                    scoutWatchFilter = !show
-                    scoutMovieHistory = history
+            scout.themeVisibility(slice) { profileId ->
+                layoutPreferenceDataStore.watchedTitlesModeForProfile(profileId).map { it.collectionWatchedFilter() }
+            }.collect { visibility ->
+                    if (!scout.isCurrentVisibility(visibility) || !scoutThemeOwnerCurrent()) return@collect
+                    scoutVisibility = visibility
+                    _scoutThemeVisibility.value = visibility
                     _uiState.update { state ->
                         state.copy(tabs = state.tabs.map { tab ->
                             val raw = tab.scoutUnfilteredItems
@@ -289,35 +521,91 @@ class FolderDetailViewModel @Inject constructor(
         }
     }
 
-    private fun scoutVisible(items: List<MetaPreview>): List<MetaPreview> =
-        if (!scoutWatchFilter) items else items.filterNot { item ->
-            item.apiType == "movie" && scoutMovieHistory.contains(item.id, item.name, item.releaseInfo, item.imdbId)
+    private fun scoutVisible(items: List<MetaPreview>,
+        filter: CollectionWatchedFilter? = _uiState.value.displayWatchFilter,
+        kind: String = _uiState.value.displayKind
+    ): List<MetaPreview> {
+        if (!scoutThemeOwnerCurrent()) return emptyList()
+        val current = scoutVisibility?.takeIf { scoutFolders?.isCurrentVisibility(it) == true } ?: return emptyList()
+        val visible = if (filter == null) current else current.copy(themeFilter = filter)
+        return items.filter { item ->
+            (kind == "all" || item.apiType == kind || (kind == "series" && item.apiType == "tv")) && !visible.hides(item)
         }
+    }
 
     private val hasAllTab: Boolean
         get() {
             val state = _uiState.value
-            val folder = state.folder ?: return false
-            return state.tabs.firstOrNull()?.isAllTab == true && folder.sources.size >= 2
+            if (state.folder == null) return false
+            return state.tabs.firstOrNull()?.isAllTab == true && state.tabs.size >= 3
         }
 
     private fun loadFolder() {
         viewModelScope.launch {
-            val collections = collectionsDataStore.collections.first()
+            val filterOwner = collectionsDataStore.captureCollectionOwner()
+            if (scoutSliceId != null) {
+                val gate = scoutRatingGate
+                if (filterOwner == null || gate == null) {
+                    invalidateScoutTheme()
+                    return@launch
+                }
+                try {
+                    scoutThemeLimit = gate.limitFor(filterOwner.profileId)
+                } catch (_: Exception) {
+                    invalidateScoutTheme()
+                    return@launch
+                }
+                scoutThemeOwner = filterOwner
+                viewModelScope.launch {
+                    gate.limits.collect {
+                        if (scoutThemeOwner != null && !scoutThemeOwnerCurrent()) invalidateScoutTheme()
+                    }
+                }
+            }
+            val owner = if (com.nuvio.tv.data.local.COLLECTION_PERSONAL_TITLES_HOMOLOGATED) personalCollections?.owner() else null
+            val collections = if (filterOwner != null) collectionsDataStore.getCollections(filterOwner.profileId)
+                else collectionsDataStore.collections.first()
             val collection = collections.find { it.id == collectionId }
                 ?: builtInCatalogs.collectionForFolders(collectionId)
-            val folder = collection?.folders?.find { it.id == folderId }?.let { found ->
+            val dynamicTheme = if (scoutSliceId != null && collection?.id == collectionId &&
+                collectionId == com.nuvio.tv.core.scout.ScoutCatalogProvider.TILES_COLLECTION_ID &&
+                collections.none { it.id == collectionId }) {
+                (builtInCatalogs.provider(com.nuvio.tv.core.scout.ScoutCatalogProvider.BASE_URL)
+                    as? com.nuvio.tv.core.scout.ScoutCatalogProvider)?.folderForThemeId(folderId)
+            } else null
+            val folder = (collection?.folders?.find { it.id == folderId } ?: dynamicTheme)?.let { found ->
                 val scout = scoutFolders
                 if (scout?.sliceId(collectionId, folderId) != null) {
                     found.copy(title = scout.displayTitle(folderId, found.title))
                 } else found
             }
 
-            if (folder == null || folder.sources.isEmpty()) {
+            // A theme reference is a navigation slot, not a provider query. No flattening,
+            // automatic publication, metadata request, or mixed-source execution.
+            if (folder?.sources?.any { it is ScoutThemeCollectionSource } == true) {
+                if (filterOwner == null || !collectionsDataStore.collectionOwnerCurrent(filterOwner) ||
+                    collections.none { it.id == collectionId }) {
+                    _uiState.update { it.copy(folder = null,tabs = emptyList(),isLoading = false) }
+                    return@launch
+                }
+                themeReferenceOwner = filterOwner
+                _uiState.update { it.copy(folder = folder,collectionTitle = collection?.title.orEmpty(),
+                    tabs = emptyList(),isLoading = false) }
+                return@launch
+            }
+
+            val personalOwner = owner?.takeIf { collection != null && collections.any { c -> c.id == collectionId } && personalCollections?.owner() == it }
+            if (owner != null && personalCollections?.owner() != owner) return@launch
+            val hasPersonal = personalOwner != null && folder != null
+            if (folder == null || (folder.sources.isEmpty() && !hasPersonal && personalOwner == null)) {
                 _uiState.update {
                     it.copy(
                         folder = folder,
                         collectionTitle = collection?.title ?: "",
+                        collectionBackdrop = collection?.backdropImageUrl,
+                        signatureDynamicHero = collection?.signatureDynamicHero == true,
+                        signatureDescription = collection?.signatureDescription,
+                        signatureLogoUrl = collection?.signatureLogoUrl,
                         viewMode = collection?.viewMode ?: FolderViewMode.TABBED_GRID,
                         isLoading = false
                     )
@@ -333,7 +621,8 @@ class FolderDetailViewModel @Inject constructor(
             val catalogTypeSuffixEnabled = layoutPreferenceDataStore.catalogTypeSuffixEnabled.first()
             val hideUnreleasedContent = layoutPreferenceDataStore.hideUnreleasedContent.first()
             val showFullReleaseDate = layoutPreferenceDataStore.showFullReleaseDate.first()
-            val modernLandscapePosters = layoutPreferenceDataStore.landscapePosterScope.first().onAllScreens
+            val contentCardFormat = collection?.contentCardFormat ?: CollectionCardFormat.INHERIT
+            val modernLandscapePosters = contentCardFormat.resolveLandscape(layoutPreferenceDataStore.landscapePosterScope.first().onAllScreens)
             val modernFullScreenBackdrop = layoutPreferenceDataStore.modernHeroFullScreenBackdropEnabled.first()
             val alwaysShowLandscapeClearlogo = layoutPreferenceDataStore.alwaysShowLandscapeClearlogo.first()
             val focusedPosterBackdropExpandEnabled = layoutPreferenceDataStore.focusedPosterBackdropExpandEnabled.first()
@@ -347,8 +636,8 @@ class FolderDetailViewModel @Inject constructor(
             val posterCardHeightDp = layoutPreferenceDataStore.posterCardHeightDp.first()
             val posterCardCornerRadiusDp = layoutPreferenceDataStore.posterCardCornerRadiusDp.first()
             val viewMode = collection?.viewMode ?: FolderViewMode.TABBED_GRID
-            val showAll = viewMode != FolderViewMode.SHOWCASE &&
-                (collection?.showAllTab ?: true) && folder.sources.size >= 2
+            val showAll = !viewMode.usesShowcase &&
+                (collection?.showAllTab ?: true) && folder.sources.size + (if (hasPersonal) 1 else 0) >= 2
             val useShimmerPlaceholders = viewMode == FolderViewMode.FOLLOW_LAYOUT &&
                 (homeLayout == HomeLayout.MODERN || homeLayout == HomeLayout.CLASSIC)
 
@@ -362,6 +651,7 @@ class FolderDetailViewModel @Inject constructor(
                         val labels = buildAddonTabLabels(source, catalog?.name)
                         Triple(labels.first, labels.second, catalog?.apiType ?: source.type)
                     }
+                    is ScoutThemeCollectionSource -> error("Theme reference is not a source tab")
                     is TmdbCollectionSource -> Triple(source.title, buildTmdbTypeLabel(source), source.mediaType.value.toCollectionRawType())
                     is TraktCollectionSource -> Triple(source.title, buildTraktTypeLabel(source), source.mediaType.value.toCollectionRawType())
                 }
@@ -372,6 +662,7 @@ class FolderDetailViewModel @Inject constructor(
                             val baseUrl = addons.find { it.id == source.addonId }?.baseUrl ?: ""
                             Triple(source.addonId, source.catalogId, baseUrl)
                         }
+                        is ScoutThemeCollectionSource -> error("Theme reference is not a provider")
                         is TmdbCollectionSource -> Triple("tmdb", buildTmdbSourceKey(source), "")
                         is TraktCollectionSource -> Triple("trakt", buildTraktSourceKey(source), "")
                     }
@@ -408,6 +699,10 @@ class FolderDetailViewModel @Inject constructor(
                 FolderTab(label = name, typeLabel = typeLabel, rawType = rawType, source = source, catalogRow = placeholderRow, isLoading = true)
             }
 
+            if (owner != null && personalCollections?.owner() != owner) return@launch
+            val aliases = if (personalOwner != null) personalCollections?.aliases(personalOwner).orEmpty() else emptyMap()
+            if (owner != null && personalCollections?.owner() != owner) return@launch
+            val personalTabs = if (hasPersonal) listOf(FolderTab(label = appContext.getString(R.string.danplus_personal_titles), isPersonalTab = true)) else emptyList()
             val tabs = if (showAll) {
                 listOf(
                     FolderTab(
@@ -416,15 +711,31 @@ class FolderDetailViewModel @Inject constructor(
                         isLoading = true,
                         isAllTab = true
                     )
-                ) + sourceTabs
+                ) + sourceTabs + personalTabs
             } else {
-                sourceTabs
+                sourceTabs + personalTabs
             }
 
+            val destinationOwner = filterOwner?.takeIf {
+                scoutSliceId == null && collections.any { saved -> saved.id == collectionId }
+            }
+            val globalWatchedFilter = destinationOwner?.let {
+                layoutPreferenceDataStore.watchedTitlesModeForProfile(it.profileId).first().collectionWatchedFilter()
+            } ?: CollectionWatchedFilter.ALL
+            if (filterOwner != null && !collectionsDataStore.collectionOwnerCurrent(filterOwner)) return@launch
+            if (scoutSliceId != null && !scoutThemeOwnerCurrent()) return@launch
+            watchedFilterOwner = destinationOwner
+            val sourceKeys = if (destinationOwner == null) emptyList() else folder.sources.map(collectionsDataStore::sourceIdentity)
+            val sourceCounts = sourceKeys.groupingBy { it }.eachCount()
+            val editableSources = folder.sources.zip(sourceKeys).filter { (_, key) -> sourceCounts[key] == 1 }.toMap()
             _uiState.update {
                 it.copy(
                     folder = folder,
                     collectionTitle = collection?.title ?: "",
+                    collectionBackdrop = collection?.backdropImageUrl,
+                    signatureDynamicHero = collection?.signatureDynamicHero == true,
+                    signatureDescription = collection?.signatureDescription,
+                    signatureLogoUrl = collection?.signatureLogoUrl,
                     viewMode = viewMode,
                     homeLayout = homeLayout,
                     homeImdbRatingsVisibility = homeImdbRatingsVisibility,
@@ -434,6 +745,7 @@ class FolderDetailViewModel @Inject constructor(
                     hideUnreleasedContent = hideUnreleasedContent,
                     showFullReleaseDate = showFullReleaseDate,
                     modernLandscapePostersEnabled = modernLandscapePosters,
+                    contentCardFormat = contentCardFormat,
                     modernHeroFullScreenBackdropEnabled = modernFullScreenBackdrop,
                     alwaysShowLandscapeClearlogo = alwaysShowLandscapeClearlogo,
                     focusedPosterBackdropExpandEnabled = focusedPosterBackdropExpandEnabled,
@@ -446,10 +758,19 @@ class FolderDetailViewModel @Inject constructor(
                     posterCardWidthDp = posterCardWidthDp,
                     posterCardHeightDp = posterCardHeightDp,
                     posterCardCornerRadiusDp = posterCardCornerRadiusDp,
-                    tabs = tabs,
+                    tabs = tabs.map { tab -> tab.copy(filterSource = tab.source?.let(editableSources::get)) },
+                    personalOwner = personalOwner,
+                    personalAliases = aliases,
+                    personalCollectionFilter = collection?.watchedFilter,
+                    personalFolderFilter = folder.watchedFilter,
+                    watchedFilterEnabled = watchedFilterOwner != null,
+                    // Use the persisted hierarchy until an explicit choice in this screen.
+                    displayWatchFilter = null,
+                    globalWatchedFilter = globalWatchedFilter,
                     isLoading = false
                 )
             }
+            watchedFilterOwner?.let(::observeDestinationFilters)
 
             // The offset for source tab indices when "All" tab is present
             val tabOffset = if (showAll) 1 else 0
@@ -459,6 +780,257 @@ class FolderDetailViewModel @Inject constructor(
 
             folder.sources.forEachIndexed { index, source ->
                 loadSourceForTab(index + tabOffset, source)
+            }
+            if (personalOwner != null && hasPersonal) loadPersonalTab(personalOwner, folder)
+        }
+    }
+
+    private fun observeWatchedFilters() {
+        viewModelScope.launch {
+            collectionsDataStore.collectionOwnerChanges().collect { owner ->
+                if (scoutThemeOwner?.let { it != owner || !scoutThemeOwnerCurrent() } == true) invalidateScoutTheme()
+                if (themeReferenceOwner?.let { it != owner || !collectionsDataStore.collectionOwnerCurrent(it) } == true) {
+                    themeReferenceOwner = null
+                    _uiState.update { it.copy(folder = null,tabs = emptyList(),isLoading = false) }
+                }
+                val previous = watchedFilterOwner
+                if (previous != null && owner != previous && !collectionsDataStore.collectionOwnerCurrent(previous)) {
+                    watchedFilterOwner = null
+                    personalFilterJob?.cancel()
+                    _uiState.update { it.copy(
+                        watchedFilterEnabled = false, watchedFilterFailed = false, folder = null, tabs = emptyList(),
+                        movieWatchedStatus = emptyMap(), followLayoutHomeState = null
+                    ) }
+                }
+            }
+        }
+    }
+
+    private fun observeDestinationFilters(owner: CollectionOwner) {
+        viewModelScope.launch {
+            combine(
+                collectionsDataStore.collectionsForProfile(owner.profileId),
+                layoutPreferenceDataStore.watchedTitlesModeForProfile(owner.profileId)
+            ) { collections, mode -> collections to mode.collectionWatchedFilter() }
+                .collect { (collections, global) ->
+                    if (watchedFilterOwner != owner || !collectionsDataStore.collectionOwnerCurrent(owner)) return@collect
+                    val collection = collections.singleOrNull { it.id == collectionId }
+                    val folder = collection?.folders?.singleOrNull { it.id == folderId }
+                    val before = _uiState.value.folder
+                    if (collection == null || folder == null || before == null || before.sources != folder.sources) {
+                        watchedFilterOwner = null
+                        personalFilterJob?.cancel()
+                        _uiState.update { it.copy(watchedFilterEnabled = false, folder = null, tabs = emptyList(),
+                            followLayoutHomeState = null) }
+                        return@collect
+                    }
+                    _uiState.update { it.copy(
+                        folder = before.copy(sourceWatchedFilters = folder.sourceWatchedFilters, loadedTitleOrder = folder.loadedTitleOrder),
+                        personalCollectionFilter = collection.watchedFilter, personalFolderFilter = folder.watchedFilter,
+                        globalWatchedFilter = global
+                    ) }
+                    rebuildFollowLayoutState()
+                }
+        }
+    }
+
+    private fun loadPersonalTab(owner: PersonalCollectionOwner, folder: CollectionFolder) {
+        val access = personalCollections ?: return
+        personalTabJob?.cancel()
+        personalTabJob = viewModelScope.launch {
+            try {
+                val items = access.previews(owner, folder)
+                val aliases = access.aliases(owner)
+                ensureActive()
+                if (access.owner() != owner || _uiState.value.personalOwner != owner ||
+                    !sameManualTitleMembership(_uiState.value.folder?.manualTitles.orEmpty(),folder.manualTitles)) return@launch
+                val label = appContext.getString(R.string.danplus_personal_titles)
+                val row = CatalogRow(addonId = "danplus-personal", addonName = "DanPlus",
+                    addonBaseUrl = "", catalogId = "personal:" + collectionId + ":" + folderId,
+                    catalogName = label, type = com.nuvio.tv.domain.model.ContentType.MOVIE,
+                    items = items, hasMore = false)
+                _uiState.update { state ->
+                    state.copy(personalAliases = aliases, tabs = state.tabs.map { tab ->
+                        if (tab.isPersonalTab) tab.copy(catalogRow = row.filteredForRelease(state.hideUnreleasedContent),
+                            isLoading = false, error = null) else tab
+                    })
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                if (access.owner() == owner && _uiState.value.personalOwner == owner &&
+                    sameManualTitleMembership(_uiState.value.folder?.manualTitles.orEmpty(),folder.manualTitles)) {
+                    _uiState.update { state -> state.copy(tabs = state.tabs.map { tab ->
+                        if (tab.isPersonalTab) tab.copy(isLoading = false, error = appContext.getString(R.string.danplus_personal_failed)) else tab
+                    }) }
+                }
+            }
+            rebuildAllTab()
+            rebuildFollowLayoutState()
+        }
+    }
+
+    private fun observePersonalCollections() {
+        val access = personalCollections ?: return
+        viewModelScope.launch {
+            access.changes.collectLatest {
+                val owner = _uiState.value.personalOwner
+                if (owner != null && access.owner() != owner) {
+                    personalTabJob?.cancel()
+                    personalFilterJob?.cancel()
+                    // Never publish the old owner's collection after a profile change.
+                    _uiState.update { it.copy(personalOwner = null, folder = null, tabs = emptyList(),
+                        movieWatchedStatus = emptyMap(), personalIncompleteKeys = emptySet(), personalAliases = emptyMap(), followLayoutHomeState = null) }
+                }
+            }
+        }
+        // Positive evidence of an unfinished title only; an absent record is not proof.
+        viewModelScope.launch {
+            combine(watchProgressRepository.allProgress, watchProgressRepository.observeRemoteProgressLoaded()) { progress, ready ->
+                if (!ready) emptySet() else progress.filter { it.isInProgress() }.mapTo(mutableSetOf()) {
+                    homeItemStatusKey(it.contentId, it.contentType)
+                }
+            }.collectLatest { keys ->
+                val owner = _uiState.value.personalOwner
+                if (owner != null && access.owner() == owner) {
+                    _uiState.update { it.copy(personalIncompleteKeys = keys) }
+                    rebuildFollowLayoutState()
+                }
+            }
+        }
+        viewModelScope.launch {
+            _uiState.map { it.personalOwner }.distinctUntilChanged().collectLatest { owner ->
+                if (owner == null) return@collectLatest
+                collectionsDataStore.collectionsForProfile(owner.id).collect { collections ->
+                    val state = _uiState.value
+                    if (state.personalOwner != owner || access.owner() != owner) return@collect
+                    val collection = collections.find { it.id == collectionId }
+                    val folder = collection?.folders?.find { it.id == folderId }
+                    val before = state.folder
+                    if (collection == null || folder == null || before == null || folder.sources != before.sources) {
+                        // Source topology changed or the destination was removed. Require a fresh entry.
+                        personalTabJob?.cancel()
+                        personalFilterJob?.cancel()
+                        posterOptions.dismiss()
+                        _uiState.update { it.copy(personalOwner = null, folder = null, tabs = emptyList(),
+                            movieWatchedStatus = emptyMap(), personalIncompleteKeys = emptySet(), personalAliases = emptyMap(),
+                            followLayoutHomeState = null) }
+                        return@collect
+                    }
+                    _uiState.update { current ->
+                        val retained = folder.manualTitles.mapTo(hashSetOf()) {
+                            com.nuvio.tv.domain.model.CollectionPersonalTitles.canonical(it.ref, current.personalAliases)
+                        }
+                        val tabs = if (folder.manualTitles != before.manualTitles) current.tabs.map { tab ->
+                            if (!tab.isPersonalTab) tab else tab.copy(catalogRow = tab.catalogRow?.let { row ->
+                                row.copy(items = row.items.filter { item -> personalIdentity(item, current.personalAliases) in retained })
+                            })
+                        } else current.tabs
+                        current.copy(folder = folder, personalCollectionFilter = collection.watchedFilter,
+                            personalFolderFilter = folder.watchedFilter, tabs = tabs)
+                    }
+                    if (!sameManualTitleMembership(folder.manualTitles,before.manualTitles) && state.tabs.any { it.isPersonalTab }) {
+                        // The current folder snapshot is published before any new metadata request.
+                        loadPersonalTab(owner, folder)
+                    }
+                    rebuildAllTab()
+                    rebuildFollowLayoutState()
+                }
+            }
+        }
+    }
+
+    internal fun showPosterOptions(item: MetaPreview, addonBaseUrl: String?) {
+        posterOptions.showWithCollectionEvidence(item, addonBaseUrl) {
+            val state = _uiState.value
+            val owner = state.personalOwner ?: return@showWithCollectionEvidence null
+            val folder = state.folder ?: return@showWithCollectionEvidence null
+            if (personalCollections?.owner() != owner) return@showWithCollectionEvidence null
+            val observed = state.tabs.filter { !it.isAllTab && !it.isPersonalTab && !it.isLoading }
+                .flatMap { it.catalogRow?.takeUnless { row -> row.isLoading }?.items.orEmpty() }
+                .mapNotNull(::collectionTitleRef)
+            PersonalCollectionEvidence(owner, collectionId, folderId, folder.sources, observed)
+        }
+    }
+
+    internal fun saveManualFolderOrder(expectedOwner: PersonalCollectionOwner, expectedOrder: CollectionLoadedOrder?,
+        expected: List<com.nuvio.tv.domain.model.CollectionManualTitle>,
+        ordered: List<com.nuvio.tv.domain.model.CollectionTitleRef>) {
+        val owner = watchedFilterOwner ?: return
+        val state = _uiState.value
+        if (!com.nuvio.tv.data.local.COLLECTION_PERSONAL_TITLES_HOMOLOGATED ||
+            state.personalOwner != expectedOwner || personalCollections?.owner() != expectedOwner ||
+            state.folder?.loadedTitleOrder != expectedOrder || state.folder?.manualTitles != expected ||
+            !collectionsDataStore.collectionOwnerCurrent(owner) || personalFilterJob?.isActive == true) return
+        if (expectedOrder == CollectionLoadedOrder.MANUAL && expected.map { it.ref } == ordered) return
+        personalFilterJob = viewModelScope.launch {
+            _uiState.update { it.copy(watchedFilterFailed = false) }
+            try {
+                check(collectionsDataStore.editPersonalTitles(owner.profileId,owner.selectionRevision,collectionId,folderId,
+                    CollectionPersonalEdit.ReorderManualTitles(owner,expectedOrder,expected,ordered)) {
+                    personalCollections?.owner() == expectedOwner && _uiState.value.personalOwner == expectedOwner
+                })
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                if (watchedFilterOwner == owner && collectionsDataStore.collectionOwnerCurrent(owner))
+                    _uiState.update { it.copy(watchedFilterFailed = true) }
+            }
+        }
+    }
+
+    internal fun setPersonalFolderOrder(expected: CollectionLoadedOrder?, order: CollectionLoadedOrder) {
+        if (order == CollectionLoadedOrder.MANUAL) return
+        val owner = watchedFilterOwner ?: return
+        val state = _uiState.value
+        val personalOwner = state.personalOwner ?: return
+        val requested = order.takeUnless { it == CollectionLoadedOrder.ORIGINAL }
+        if (state.folder?.loadedTitleOrder != expected || expected == requested ||
+            !com.nuvio.tv.data.local.COLLECTION_PERSONAL_TITLES_HOMOLOGATED ||
+            personalCollections?.owner() != personalOwner || !collectionsDataStore.collectionOwnerCurrent(owner) ||
+            personalFilterJob?.isActive == true) return
+        personalFilterJob = viewModelScope.launch {
+            _uiState.update { it.copy(watchedFilterFailed = false) }
+            try {
+                check(collectionsDataStore.editPersonalTitles(owner.profileId,owner.selectionRevision,collectionId,folderId,
+                    CollectionPersonalEdit.SetLoadedTitleOrder(owner,expected,requested)) {
+                    personalCollections?.owner() == personalOwner && _uiState.value.personalOwner == personalOwner
+                })
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                if (watchedFilterOwner == owner && collectionsDataStore.collectionOwnerCurrent(owner))
+                    _uiState.update { it.copy(watchedFilterFailed = true) }
+            }
+        }
+    }
+
+    internal fun cyclePersonalFilter(folderOnly: Boolean, source: CollectionSourceIdentity? = null) {
+        val owner = watchedFilterOwner ?: return
+        val state = _uiState.value
+        if (!collectionsDataStore.collectionOwnerCurrent(owner) || personalFilterJob?.isActive == true) return
+        if (source != null && state.tabs.none { it.filterSource == source }) return
+        val old = when {
+            source != null -> state.folder?.sourceWatchedFilters?.get(source)
+            folderOnly -> state.personalFolderFilter
+            else -> state.personalCollectionFilter
+        }
+        val next = when (old) {
+            null -> com.nuvio.tv.domain.model.CollectionWatchedFilter.ALL
+            com.nuvio.tv.domain.model.CollectionWatchedFilter.ALL -> com.nuvio.tv.domain.model.CollectionWatchedFilter.WATCHED
+            com.nuvio.tv.domain.model.CollectionWatchedFilter.WATCHED -> com.nuvio.tv.domain.model.CollectionWatchedFilter.UNWATCHED
+            com.nuvio.tv.domain.model.CollectionWatchedFilter.UNWATCHED -> null
+        }
+        personalFilterJob = viewModelScope.launch {
+            _uiState.update { it.copy(watchedFilterFailed = false) }
+            try {
+                check(collectionsDataStore.editPersonalTitles(
+                    owner.profileId, owner.selectionRevision, collectionId, folderId.takeIf { folderOnly },
+                    CollectionPersonalEdit.SetWatchedFilter(owner, source, old, next)
+                ))
+            }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                if (watchedFilterOwner == owner && collectionsDataStore.collectionOwnerCurrent(owner)) {
+                    _uiState.update { it.copy(watchedFilterFailed = true) }
+                }
             }
         }
     }
@@ -479,7 +1051,7 @@ class FolderDetailViewModel @Inject constructor(
 
         val currentAllRow = state.tabs.getOrNull(0)?.catalogRow
 
-        if (scoutSliceId == null && anyLoading && currentAllRow != null && currentAllRow.items.isNotEmpty()) {
+        if (state.personalOwner == null && scoutSliceId == null && anyLoading && currentAllRow != null && currentAllRow.items.isNotEmpty()) {
             _uiState.update { s ->
                 val tabs = s.tabs.toMutableList()
                 tabs[0] = tabs[0].copy(
@@ -495,9 +1067,27 @@ class FolderDetailViewModel @Inject constructor(
         // and APPEND them to the existing ALL tab content (stable scroll position).
         val mergedItems = roundRobinMerge(loadedRows.map { it.items })
         val existingItems = currentAllRow?.items.orEmpty()
-        val existingIds = existingItems.mapTo(mutableSetOf()) { it.id }
-        val newItems = mergedItems.filter { it.id !in existingIds }
-        val finalItems = if (scoutSliceId != null) mergedItems else existingItems + newItems
+        val existingIds = existingItems.mapTo(mutableSetOf()) { it.apiType to it.id }
+        val newItems = mergedItems.filter { (it.apiType to it.id) !in existingIds }
+        val finalItems = when {
+            state.personalOwner != null || state.watchedFilterEnabled -> {
+                val manual = sourceTabs.filter { it.isPersonalTab && !it.isLoading }.flatMap { it.catalogRow?.items.orEmpty() }
+                val automatic = personalRoundRobinRows(sourceTabs.filterNot { it.isPersonalTab }.mapNotNull { tab ->
+                    tab.catalogRow?.takeUnless { it.isLoading }?.let {
+                        if (state.personalOwner != null) personalAutomaticRow(it, state.folder, state.personalAliases) else it
+                    }
+                }, state.personalAliases)
+                // Keep existing real rows during pagination; do not drop other sources while one loads.
+                val pendingRows = sourceTabs.filterNot { it.isPersonalTab }.mapNotNull { tab ->
+                    tab.catalogRow?.takeIf { it.isLoading && it.items.isNotEmpty() }?.let {
+                        if (state.personalOwner != null) personalAutomaticRow(it,state.folder,state.personalAliases) else it
+                    }
+                }
+                personalMergedItems(existingItems, manual, automatic + personalRoundRobinRows(pendingRows,state.personalAliases), state.personalAliases)
+            }
+            scoutSliceId != null -> mergedItems
+            else -> existingItems + newItems
+        }
 
         val templateRow = loadedRows.first()
         val hasMore = sourceTabs.any { tab -> tab.catalogRow?.hasMore == true }
@@ -526,7 +1116,7 @@ class FolderDetailViewModel @Inject constructor(
         val useShimmer = state.homeLayout == HomeLayout.MODERN || state.homeLayout == HomeLayout.CLASSIC
 
         // Build rows including placeholder shimmer rows for tabs still loading (Modern/Classic)
-        val allRows = if (useShimmer) {
+        val rawRows = if (useShimmer) {
             sourceTabs.map { tab ->
                 if (tab.catalogRow != null) {
                     tab.catalogRow
@@ -575,6 +1165,12 @@ class FolderDetailViewModel @Inject constructor(
             loadedRows
         }
 
+        val allRows = rawRows.map { row ->
+            val tab = sourceTabs.firstOrNull { it.catalogRow === row }
+            state.personalDisplayRow(row, automatic = tab?.isPersonalTab != true, source = tab?.filterSource,
+                placeholder = row.isLoading && tab?.isLoading != false)
+                .forCollectionFormat(state.contentCardFormat)
+        }
         if (allRows.isEmpty()) return
 
         val homeRows = allRows.map { HomeRow.Catalog(it) }
@@ -636,6 +1232,12 @@ class FolderDetailViewModel @Inject constructor(
                     context = appContext
                 )
                 _uiState.update { s ->
+                    if ((state.watchedFilterEnabled || state.personalOwner != null) &&
+                        (s.vitrineFacets != state.vitrineFacets || s.displayWatchFilter != state.displayWatchFilter || s.watchedFilterEnabled != state.watchedFilterEnabled || s.globalWatchedFilter != state.globalWatchedFilter ||
+                            s.personalOwner != state.personalOwner || s.tabs != state.tabs || s.personalFolderFilter != state.personalFolderFilter ||
+                            s.personalCollectionFilter != state.personalCollectionFilter || s.movieWatchedStatus != state.movieWatchedStatus ||
+                            s.personalIncompleteKeys != state.personalIncompleteKeys || s.personalAliases != state.personalAliases || s.folder != state.folder)
+                    ) return@update s
                     val homeState = HomeUiState(
                         catalogRows = allRows,
                         homeRows = homeRows,
@@ -799,12 +1401,12 @@ class FolderDetailViewModel @Inject constructor(
 
     private fun roundRobinMerge(lists: List<List<MetaPreview>>): List<MetaPreview> {
         val result = mutableListOf<MetaPreview>()
-        val seen = mutableSetOf<String>()
+        val seen = mutableSetOf<Pair<String, String>>()
         val maxSize = lists.maxOfOrNull { it.size } ?: 0
         for (i in 0 until maxSize) {
             for (list in lists) {
                 val item = list.getOrNull(i) ?: continue
-                if (seen.add(item.id)) {
+                if (seen.add(item.apiType to item.id)) {
                     result.add(item)
                 }
             }
@@ -814,6 +1416,7 @@ class FolderDetailViewModel @Inject constructor(
 
     private fun loadSourceForTab(tabIndex: Int, source: CollectionSource) {
         when (source) {
+            is ScoutThemeCollectionSource -> Unit // Reference slots never load provider data.
             is AddonCatalogCollectionSource -> loadAddonCatalogForTab(tabIndex, source)
             is TmdbCollectionSource -> loadTmdbSourceForTab(tabIndex, source, page = 1, append = false)
             is TraktCollectionSource -> loadTraktSourceForTab(tabIndex, source, page = 1, append = false)
@@ -821,9 +1424,15 @@ class FolderDetailViewModel @Inject constructor(
     }
 
     private fun loadAddonCatalogForTab(tabIndex: Int, source: AddonCatalogCollectionSource) {
+        val requestOwner = watchedFilterOwner
+        fun requestCurrent(): Boolean = requestOwner == null ||
+            (watchedFilterOwner == requestOwner && collectionsDataStore.collectionOwnerCurrent(requestOwner) &&
+                _uiState.value.tabs.getOrNull(tabIndex)?.source == source)
         viewModelScope.launch {
             val addons = addonRepository.getInstalledAddons().first().enabledAddons() + serverCatalog.addons.first()
-            val addon = addons.find { it.id == source.addonId }
+            if (!requestCurrent()) return@launch
+            val addon = if (requestOwner != null) declaredCollectionAddon(addons,source.addonId)
+                else addons.find { it.id == source.addonId }
 
             if (addon == null) {
                 _uiState.update { state ->
@@ -839,9 +1448,25 @@ class FolderDetailViewModel @Inject constructor(
                 return@launch
             }
 
-            var catalog = addon.catalogs.findCollectionCatalog(source.type, source.catalogId)
+            var catalog = if (requestOwner != null) {
+                addon.catalogs.singleOrNull { it.id == source.catalogId &&
+                    com.nuvio.tv.domain.model.catalogTypesMatch(it.apiType, source.type) }
+            } else addon.catalogs.findCollectionCatalog(source.type, source.catalogId)
                 ?: addon.catalogs.findCollectionCatalog(source.type, source.catalogId.substringBefore(","))
-            // If the catalog wasn't found in the declared addon, search all installed addons.
+            // Protected destinations retain their declared source even if it is unavailable.
+            // Keep legacy fallback for non-personal built-in layouts only.
+            if (catalog == null && requestOwner != null) {
+                _uiState.update { state ->
+                    if (!requestCurrent()) return@update state
+                    state.copy(tabs = state.tabs.mapIndexed { index, tab ->
+                        if (index == tabIndex) tab.copy(isLoading = false,
+                            error = appContext.getString(R.string.addon_error_not_found)) else tab
+                    })
+                }
+                rebuildAllTab()
+                rebuildFollowLayoutState()
+                return@launch
+            }
             var effectiveAddon: com.nuvio.tv.domain.model.Addon = addon
             if (catalog == null) {
                 for (a in addons) {
@@ -875,8 +1500,24 @@ class FolderDetailViewModel @Inject constructor(
                 supportsSkip = supportsSkip,
                 posterScreen = com.nuvio.tv.core.poster.CustomPosterScreen.COLLECTIONS
             ).collect { result ->
+                if (!requestCurrent()) return@collect
                 when (result) {
                     is NetworkResult.Success -> {
+                        if (requestOwner != null && (result.data.addonId != addon.id ||
+                                result.data.addonBaseUrl != addon.baseUrl || result.data.catalogId != source.catalogId ||
+                                !com.nuvio.tv.domain.model.catalogTypesMatch(result.data.apiType, source.type) ||
+                                result.data.extraArgs != extraArgs)) {
+                            _uiState.update { state ->
+                                if (!requestCurrent()) return@update state
+                                state.copy(tabs = state.tabs.mapIndexed { index, tab ->
+                                    if (index == tabIndex) tab.copy(isLoading = false,
+                                        error = appContext.getString(R.string.addon_error_not_found)) else tab
+                                })
+                            }
+                            rebuildAllTab()
+                            rebuildFollowLayoutState()
+                            return@collect
+                        }
                         _uiState.update { state ->
                             val tabs = state.tabs.toMutableList()
                             if (tabIndex < tabs.size) {
@@ -936,6 +1577,16 @@ class FolderDetailViewModel @Inject constructor(
             return
         }
 
+        val pageOwner = watchedFilterOwner
+        fun pageCurrent(): Boolean {
+            if (pageOwner == null) return true
+            if (watchedFilterOwner != pageOwner || !collectionsDataStore.collectionOwnerCurrent(pageOwner)) return false
+            val currentTab = _uiState.value.tabs.getOrNull(tabIndex) ?: return false
+            val current = currentTab.catalogRow ?: return false
+            return currentTab.source == tab.source && sameCollectionPageOrigin(row,current) &&
+                current.currentPage == row.currentPage && current.nextSkip == row.nextSkip
+        }
+        if (!pageCurrent()) return
         // Mark the tab's catalogRow as loading
         _uiState.update { s ->
             val tabs = s.tabs.toMutableList()
@@ -965,8 +1616,21 @@ class FolderDetailViewModel @Inject constructor(
                 supportsSkip = row.supportsSkip,
                 posterScreen = com.nuvio.tv.core.poster.CustomPosterScreen.COLLECTIONS
             ).collect { result ->
+                if (!pageCurrent()) return@collect
                 when (result) {
                     is NetworkResult.Success -> {
+                        if (pageOwner != null && !sameCollectionPageOrigin(row,result.data)) {
+                            _uiState.update { s ->
+                                if (!pageCurrent()) return@update s
+                                s.copy(tabs = s.tabs.mapIndexed { index, current ->
+                                    if (index == tabIndex) current.copy(catalogRow = current.catalogRow?.copy(isLoading = false),
+                                        error = appContext.getString(R.string.addon_error_not_found)) else current
+                                })
+                            }
+                            rebuildAllTab()
+                            rebuildFollowLayoutState()
+                            return@collect
+                        }
                         _uiState.update { s ->
                             val currentTab = s.tabs.getOrNull(tabIndex)
                             val currentRow = currentTab?.catalogRow ?: return@update s
@@ -1010,6 +1674,29 @@ class FolderDetailViewModel @Inject constructor(
             row.catalogId == catalogId && row.addonId == addonId && row.apiType == type
         }
         if (tabIndex >= 0) loadMoreItems(tabIndex)
+    }
+
+    internal fun locationCurrent(request: PersonalCollectionLocation): Boolean =
+        com.nuvio.tv.data.local.COLLECTION_PERSONAL_TITLES_HOMOLOGATED &&
+            request.collectionId == collectionId && request.folderId == folderId &&
+            request.owner == _uiState.value.personalOwner && personalCollections?.owner() == request.owner
+
+    internal fun watchedFilterRevealCurrent(request: PersonalCollectionLocation, item: MetaPreview, origin: String): Boolean {
+        if (!locationCurrent(request)) return false
+        val result = watchedFilterReveal(_uiState.value,request) ?: return false
+        return result.item?.id == item.id && result.item.apiType == item.apiType && result.origin == origin
+    }
+
+    internal fun requestCollectionSearchPage(owner: PersonalCollectionOwner, expected: FolderTab, index: Int): Boolean {
+        val state = _uiState.value
+        val filterOwner = watchedFilterOwner ?: return false
+        if (!com.nuvio.tv.data.local.COLLECTION_PERSONAL_TITLES_HOMOLOGATED ||
+            state.personalOwner != owner || personalCollections?.owner() != owner ||
+            !collectionsDataStore.collectionOwnerCurrent(filterOwner) ||
+            nextCollectionSearchPage(state.tabs,1) != index ||
+            !collectionSourcePageCurrent(expected,state.tabs.getOrNull(index),true)) return false
+        loadMoreItems(index)
+        return true
     }
 
     fun selectTab(index: Int) {
@@ -1102,6 +1789,17 @@ class FolderDetailViewModel @Inject constructor(
     }
 
     private fun loadTmdbSourceForTab(tabIndex: Int, source: TmdbCollectionSource, page: Int, append: Boolean) {
+        val isScoutTheme = scoutSliceId != null
+        val requestOwner = scoutThemeOwner
+        val collectionOwner = watchedFilterOwner
+        val expectedTab = _uiState.value.tabs.getOrNull(tabIndex) ?: return
+        fun requestCurrent(): Boolean {
+            if (isScoutTheme && (requestOwner == null || requestOwner != scoutThemeOwner || !scoutThemeOwnerCurrent())) return false
+            if (collectionOwner != null && (watchedFilterOwner != collectionOwner ||
+                !collectionsDataStore.collectionOwnerCurrent(collectionOwner))) return false
+            return collectionSourcePageCurrent(expectedTab,_uiState.value.tabs.getOrNull(tabIndex),append)
+        }
+        if (!requestCurrent()) return
         if (append) {
             _uiState.update { s ->
                 val tabs = s.tabs.toMutableList()
@@ -1114,6 +1812,7 @@ class FolderDetailViewModel @Inject constructor(
         }
         viewModelScope.launch {
             tmdbCollectionSourceResolver.resolve(source, page).collect { result ->
+                if (!requestCurrent()) return@collect
                 when (result) {
                     is NetworkResult.Success -> {
                         val posterPattern = layoutPreferenceDataStore.customPosterUrlPattern.first()
@@ -1124,8 +1823,17 @@ class FolderDetailViewModel @Inject constructor(
                                 hideUnreleased = _uiState.value.hideUnreleasedContent,
                                 treatMissingDateAsUnreleased = true
                             )
-                            scoutFolders?.withoutSeen(visible.items, applyWatchFilter = false) ?: visible.items
+                            val gate = scoutRatingGate ?: return@collect
+                            val limit = scoutThemeLimit
+                            // Apply eligibility before storing a raw buffer that a later filter can reveal.
+                            val allowed = if (limit == null) visible.items else try {
+                                gate.keepFitting(limit,visible.items) { it.id to it.apiType }
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                            catch (_: Exception) { emptyList() }
+                            if (!requestCurrent()) return@collect
+                            allowed
                         } else null
+                        if (!requestCurrent()) return@collect
                         val pattern = com.nuvio.tv.core.poster.patternForScreen(
                             posterPattern, com.nuvio.tv.core.poster.CustomPosterScreen.COLLECTIONS, enabledScreens
                         )
@@ -1185,6 +1893,14 @@ class FolderDetailViewModel @Inject constructor(
     }
 
     private fun loadTraktSourceForTab(tabIndex: Int, source: TraktCollectionSource, page: Int, append: Boolean) {
+        val collectionOwner = watchedFilterOwner
+        val expectedTab = _uiState.value.tabs.getOrNull(tabIndex) ?: return
+        fun requestCurrent(): Boolean {
+            if (collectionOwner != null && (watchedFilterOwner != collectionOwner ||
+                !collectionsDataStore.collectionOwnerCurrent(collectionOwner))) return false
+            return collectionSourcePageCurrent(expectedTab,_uiState.value.tabs.getOrNull(tabIndex),append)
+        }
+        if (!requestCurrent()) return
         if (append) {
             _uiState.update { s ->
                 val tabs = s.tabs.toMutableList()
@@ -1197,10 +1913,12 @@ class FolderDetailViewModel @Inject constructor(
         }
         viewModelScope.launch {
             traktPublicListSourceResolver.resolve(source, page).collect { result ->
+                if (!requestCurrent()) return@collect
                 when (result) {
                     is NetworkResult.Success -> {
                         val posterPattern = layoutPreferenceDataStore.customPosterUrlPattern.first()
                         val enabledScreens = layoutPreferenceDataStore.customPosterEnabledScreens.first()
+                        if (!requestCurrent()) return@collect
                         _uiState.update { s ->
                             val tabs = s.tabs.toMutableList()
                             val currentRow = tabs.getOrNull(tabIndex)?.catalogRow
@@ -1251,7 +1969,7 @@ class FolderDetailViewModel @Inject constructor(
         val typeLabel = when (source.type.lowercase()) {
             "movie" -> appContext.getString(R.string.type_movies)
             "series" -> appContext.getString(R.string.type_series_plural)
-            else -> source.type.replaceFirstChar { it.uppercase() }
+            else -> com.nuvio.tv.ui.util.formatAddonTypeLabel(source.type)
         }
         val baseName = if (!catalogName.isNullOrBlank()) {
             catalogName.replaceFirstChar { it.uppercase() }
@@ -1321,15 +2039,26 @@ class FolderDetailViewModel @Inject constructor(
         return mapOf("genre" to genre)
     }
 
-    private fun savePreviewCredits(item: MetaPreview, directors: List<String>, actors: List<String>) {
+    private fun savePreviewCredits(item: MetaPreview, credits: FolderPreviewCredits) {
         val key = item.apiType to item.id
-        val director = directors.firstOrNull { it.isNotBlank() }
-        val cast = actors.filter { it.isNotBlank() }.distinct().take(3)
-        if (director == null && cast.isEmpty()) return
         _previewCredits.update { previews ->
-            val previous = previews[key]
-            previews + (key to FolderPreviewCredits(previous?.director ?: director, previous?.cast?.takeIf { it.isNotEmpty() } ?: cast))
+            val previous = previews[key] ?: FolderPreviewCredits()
+            previews + (key to FolderPreviewCredits(
+                director = previous.director ?: credits.director,
+                creator = previous.creator ?: credits.creator,
+                cast = (previous.cast + credits.cast).filter { it.name.isNotBlank() }
+                    .groupBy { it.name.trim().lowercase(java.util.Locale.ROOT) }.values
+                    .map { members -> members.firstOrNull { !it.photo.isNullOrBlank() } ?: members.first() }.take(3),
+                episodeCount = credits.episodeCount ?: previous.episodeCount,
+                logo = previous.logo ?: credits.logo,
+                directorMembers = (credits.directorMembers + previous.directorMembers).filter { it.name.isNotBlank() }
+                    .sortedBy { it.photo.isNullOrBlank() }.distinctBy { it.name.trim().lowercase(java.util.Locale.ROOT) }
+            ))
         }
+    }
+
+    internal fun onPreviewFocus(item: MetaPreview?) {
+        if (item == null) enrichFocusJob?.cancel() else onItemFocused(item)
     }
 
     fun onItemFocused(item: MetaPreview) {
@@ -1386,19 +2115,14 @@ class FolderDetailViewModel @Inject constructor(
                 return@launch
             }
 
-            var enrichment: com.nuvio.tv.core.tmdb.TmdbEnrichment? = null
-            if (tmdbEnabled) {
-                val tmdbId = runCatching { tmdbService.ensureTmdbId(item.id, item.apiType) }.getOrNull()
-                if (tmdbId != null) {
-                    enrichment = runCatching {
-                        tmdbMetadataService.fetchEnrichment(
-                            tmdbId = tmdbId,
-                            contentType = item.type,
-                            language = tmdbSettings.language
-                        )
-                    }.getOrNull()
-                }
+            val tmdbId = if (tmdbEnabled) {
+                runCatching { tmdbService.ensureTmdbId(item.id, item.apiType, item.imdbId) }.getOrNull()
+                    .also { ensureActive() }
+            } else null
+            val enrichment = tmdbId?.let { id ->
+                tmdbMetadataService.fetchEnrichment(id, item.type, tmdbSettings.language)
             }
+            ensureActive()
 
             if (enrichment == null && !externalMetaEnabled) {
                 // Mark as failed so the UI can show addon data immediately.
@@ -1408,50 +2132,50 @@ class FolderDetailViewModel @Inject constructor(
                 if (_enrichingItemId.value == item.id) _enrichingItemId.value = null
                 return@launch
             }
-            enrichedItemIds.add(item.id)
+            if (!previewOnly) enrichedItemIds.add(item.id)
 
-            // Apply TMDB enrichment if available.
             if (enrichment != null) {
-                val finalEnrichment = enrichment
-                if (previewOnly) {
-                    savePreviewCredits(item, finalEnrichment.director, finalEnrichment.castMembers.map { it.name })
-                }
-
                 updateItemInTabs(item.id) { merged ->
                     var result = merged
-                if (finalEnrichment != null) {
                     if (tmdbSettings.useBasicInfo) {
                         val isModern = _uiState.value.homeLayout == HomeLayout.MODERN
                         result = result.copy(
-                            name = if (isModern) finalEnrichment.localizedTitle ?: result.name else result.name,
-                            description = finalEnrichment.description ?: result.description,
-                            genres = if (finalEnrichment.genres.isNotEmpty()) finalEnrichment.genres else result.genres
+                            name = if (isModern) enrichment.localizedTitle ?: result.name else result.name,
+                            description = enrichment.description ?: result.description,
+                            genres = enrichment.genres.ifEmpty { result.genres }
                         )
                     }
                     if (tmdbSettings.useArtwork) {
                         result = result.copy(
-                            background = finalEnrichment.backdrop ?: result.background,
-                            logo = finalEnrichment.logo ?: result.logo
+                            background = enrichment.backdrop ?: result.background,
+                            logo = if (previewOnly) result.logo else enrichment.logo ?: result.logo
                         )
                     }
                     if (tmdbSettings.useDetails) {
                         result = result.copy(
-                            runtime = finalEnrichment.runtimeMinutes?.toString() ?: result.runtime,
-                            ageRating = finalEnrichment.ageRating ?: result.ageRating,
-                            status = finalEnrichment.status ?: result.status
+                            runtime = enrichment.runtimeMinutes?.toString() ?: result.runtime,
+                            ageRating = enrichment.ageRating ?: result.ageRating,
+                            status = enrichment.status ?: result.status,
+                            releaseInfo = if (previewOnly) enrichment.releaseInfo ?: result.releaseInfo else result.releaseInfo,
+                            imdbRating = if (previewOnly) result.imdbRating ?: enrichment.rating?.toFloat() else result.imdbRating
                         )
                     }
-                    // Propagate TMDB-fetched localized trailer YT ids onto the item
-                    // so the trailer pipeline can use them as a fallback when the
-                    // direct TMDB videos lookup misses the user locale (e.g. Trakt
-                    // list items that didn't carry trailers from their addon).
-                    val enrichedYtIds = finalEnrichment.trailers.mapNotNull { it.ytId }.distinct()
+                    // The trailer pipeline can reuse localized IDs when its direct lookup misses.
+                    val enrichedYtIds = enrichment.trailers.mapNotNull { it.ytId }.distinct()
                     if (enrichedYtIds.isNotEmpty() && result.trailerYtIds.isEmpty()) {
                         result = result.copy(trailerYtIds = enrichedYtIds)
                     }
+                    result
                 }
-                result
-            }
+                if (previewOnly) {
+                    val credits = enrichment.toFolderPreviewCredits()
+                    savePreviewCredits(item, credits)
+                    if (tmdbSettings.useArtwork) {
+                        val focusLogo = tmdbMetadataService.fetchFocusDockLogo(checkNotNull(tmdbId), item.type, enrichment.language)
+                        ensureActive()
+                        if (focusLogo != null) savePreviewCredits(item, credits.copy(logo = focusLogo))
+                    }
+                }
             }
 
             // If the trailer pipeline already ran for this item without a hit and
@@ -1485,11 +2209,16 @@ class FolderDetailViewModel @Inject constructor(
             if (needsExternalAddon && externalMetaEnabled) {
                 val metaResult = metaRepository.getMetaFromAllAddons(item.apiType, item.id, item.sourceAddonBaseUrl)
                     .first { it is NetworkResult.Success || it is NetworkResult.Error }
+                ensureActive()
                 when {
                     metaResult is NetworkResult.Success -> {
                         val meta = metaResult.data
                         if (previewOnly) {
-                            savePreviewCredits(item, meta.director, meta.castMembers.map { it.name }.ifEmpty { meta.cast })
+                            savePreviewCredits(item, FolderPreviewCredits(
+                                director = meta.director.firstOrNull(String::isNotBlank)?.takeIf { item.apiType == "movie" },
+                                cast = meta.castMembers.ifEmpty { meta.cast.map { MetaCastMember(it) } },
+                                directorMembers = meta.castMembers.filter { member -> meta.director.any { it.trim().equals(member.name.trim(), true) } }
+                            ))
                         }
                         if (artworkStillMissing) {
                             // Only apply artwork — TMDB already provided the rest.
@@ -1538,6 +2267,12 @@ class FolderDetailViewModel @Inject constructor(
             enrichedItemIds.add(item.id)
             rebuildFollowLayoutState()
         }
+    }
+
+    internal fun cancelTrailerPreview() {
+        trailerPreviewJob?.cancel()
+        trailerPreviewRequestVersion++
+        trailerPreviewLoadingIds.clear()
     }
 
     fun requestTrailerPreview(
@@ -1861,7 +2596,7 @@ class FolderDetailViewModel @Inject constructor(
  * lenient behavior because sparse addon metadata often omits dates for
  * released content.
  */
-private fun CatalogRow.filteredForRelease(
+internal fun CatalogRow.filteredForRelease(
     hideUnreleased: Boolean,
     treatMissingDateAsUnreleased: Boolean = false
 ): CatalogRow {

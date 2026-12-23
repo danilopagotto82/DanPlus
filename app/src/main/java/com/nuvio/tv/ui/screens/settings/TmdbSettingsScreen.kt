@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.Text
 import com.nuvio.tv.R
 import com.nuvio.tv.core.build.AppFeaturePolicy
 import com.nuvio.tv.data.local.AVAILABLE_TMDB_LANGUAGES
@@ -40,7 +41,8 @@ import com.nuvio.tv.ui.screens.account.InputField
 @Composable
 fun TmdbSettingsScreen(
     viewModel: TmdbSettingsViewModel = hiltViewModel(),
-    onBackPress: () -> Unit
+    onBackPress: () -> Unit,
+    onManageProfiles: (() -> Unit)? = null
 ) {
     BackHandler { onBackPress() }
 
@@ -48,14 +50,15 @@ fun TmdbSettingsScreen(
         title = stringResource(R.string.tmdb_title),
         subtitle = stringResource(R.string.tmdb_subtitle)
     ) {
-        TmdbSettingsContent(viewModel = viewModel)
+        TmdbSettingsContent(viewModel = viewModel, onManageProfiles = onManageProfiles)
     }
 }
 
 @Composable
 fun TmdbSettingsContent(
     viewModel: TmdbSettingsViewModel = hiltViewModel(),
-    initialFocusRequester: FocusRequester? = null
+    initialFocusRequester: FocusRequester? = null,
+    onManageProfiles: (() -> Unit)? = null
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val keyConfigured by TmdbApiKey.configured.collectAsStateWithLifecycle()
@@ -228,6 +231,16 @@ fun TmdbSettingsContent(
                             }
                         )
                     }
+                }
+
+                item(key = "tmdb_trailer_configuration_status") {
+                    Text(when {
+                        !uiState.enabled -> "Referências TMDB: integração desativada"
+                        !uiState.useTrailers -> "Referências TMDB: trailers desativados"
+                        !keyConfigured -> "Referências TMDB: configuração ausente"
+                        else -> "Referências TMDB: configuradas; conexão ainda não verificada"
+                    }, modifier = Modifier.padding(horizontal = 12.dp),
+                        color = NuvioTheme.colors.TextSecondary)
                 }
 
                 item(key = "tmdb_more_like_this") {

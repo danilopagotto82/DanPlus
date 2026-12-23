@@ -56,9 +56,13 @@ class OkHttpAskTransport @Inject constructor() : AskTransport {
         .callTimeout(30, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
+        .retryOnConnectionFailure(false)
         .build()
 
-    override suspend fun send(request: AskHttpRequest): AskHttpResponse = runInterruptible(Dispatchers.IO) {
+    // Owner-authorized: send directly to the user's configured provider without zero-cost gate blocking.
+    override suspend fun send(request: AskHttpRequest): AskHttpResponse = sendAuthorized(request)
+
+    private suspend fun sendAuthorized(request: AskHttpRequest): AskHttpResponse = runInterruptible(Dispatchers.IO) {
         val builder = Request.Builder()
         try {
             builder.url(request.url)
@@ -142,7 +146,8 @@ class TmdbAskTitleLookup @Inject constructor(
 internal class AskEngine(
     private val transport: AskTransport,
     private val lookup: AskTitleLookup,
-    private val now: () -> Long = System::currentTimeMillis
+    private val now: () -> Long = System::currentTimeMillis,
+    private val usage: AskUsageMeter = AskUsageMeter()
 ) {
     private val newest = ConcurrentHashMap<AskProvider, Pair<String, Long>>()
 
@@ -152,6 +157,8 @@ internal class AskEngine(
         val found = try {
             val response = transport.send(AskConnectors.modelsRequest(config))
             if (response.code in 200..299) AskConnectors.newestOfFamily(family, response.body) else null
+        } catch (blocked: AskBudgetBlockedException) {
+            throw blocked
         } catch (_: IOException) {
             null
         } ?: return config.baseModel
@@ -160,8 +167,13 @@ internal class AskEngine(
     }
 
     private suspend fun attempt(config: AskConfig, prompt: AskPrompt, model: String): AskReply = try {
-        AskConnectors.parseReply(config, transport.send(AskConnectors.answerRequest(config, prompt, model)))
+        val response = transport.send(AskConnectors.answerRequest(config, prompt, model))
+        usage.record(config.provider, AskUsageAccounting.parse(config.provider.format, response.body))
+        AskConnectors.parseReply(config, response)
+    } catch (_: AskBudgetBlockedException) {
+        AskReply.Failed(AskFailure.BUDGET_BLOCKED)
     } catch (_: IOException) {
+        usage.record(config.provider, null)
         AskReply.Failed(AskFailure.NETWORK)
     }
 
@@ -170,7 +182,8 @@ internal class AskEngine(
      * free limits are per model. No answer at all gets one more try: each can take the full time limit.
      */
     private suspend fun reply(config: AskConfig, prompt: AskPrompt): AskReply {
-        val model = modelFor(config)
+        val model = try { modelFor(config) }
+            catch (_: AskBudgetBlockedException) { return AskReply.Failed(AskFailure.BUDGET_BLOCKED) }
         val chain = listOf(model) + config.provider.fallbacks
         val started = now()
         var result = attempt(config, prompt, model)
@@ -230,7 +243,9 @@ internal class AskEngine(
         }
 
     suspend fun testKey(config: AskConfig): AskKeyTest = try {
-        AskConnectors.parseKeyTest(config, transport.send(AskConnectors.modelsRequest(config)))
+        AskConnectors.parseKeyTest(config, transport.send(AskConnectors.modelsRequest(config, credentialValidation = true)))
+    } catch (_: AskBudgetBlockedException) {
+        AskKeyTest.Failed(AskFailure.BUDGET_BLOCKED)
     } catch (_: IOException) {
         AskKeyTest.Failed(AskFailure.NETWORK)
     }
@@ -257,9 +272,14 @@ class AskService @Inject constructor(
     private val tasteSources: Set<@JvmSuppressWildcards AskTasteSource>
 ) {
     private val engine = AskEngine(transport, lookup)
+    private val localBudget by lazy { AskLocalBudget(context.noBackupFilesDir) }
+
+    internal suspend fun budgetDiagnostic(question: String = ""): AskBudgetDiagnostic =
+        withContext(Dispatchers.IO) { localBudget.diagnostic(question) }
 
     suspend fun ask(question: String): AskOutcome {
         val config = vault.current().activeConfig ?: return AskOutcome.Failed(AskFailure.NO_KEY)
+        if (!budgetDiagnostic(question).allowed) return AskOutcome.Failed(AskFailure.BUDGET_BLOCKED)
         val taste = tasteSources.firstOrNull()?.taste() ?: AskTaste()
         return when (val outcome = engine.ask(config, question, taste, answerLanguage(), seen())) {
             is AskOutcome.Failed -> outcome
@@ -304,14 +324,12 @@ class AskService @Inject constructor(
 
     suspend fun testKey(config: AskConfig): AskKeyTest = engine.testKey(config)
 
-    suspend fun sortPicks(candidates: List<AskCandidate>): List<AskRanked>? {
-        val config = vault.current().activeConfig ?: return null
-        return engine.sortPicks(config, candidates, tasteSources.firstOrNull()?.taste() ?: AskTaste(), answerLanguage())
-    }
+    internal suspend fun sortPicks(candidates: List<AskCandidate>, config: AskConfig, taste: AskTaste): List<AskRanked>? =
+        engine.sortPicks(config, candidates, taste, answerLanguage())
 
     /** Only the mood and the title names leave the box. */
-    suspend fun checkMood(mood: String, candidates: List<AskCandidate>): Set<String>? {
-        val config = vault.current().activeConfig ?: return null
+    suspend fun checkMood(mood: String, candidates: List<AskCandidate>, profileId: Int): Set<String>? {
+        val config = vault.current(profileId).activeConfig ?: return null
         return engine.checkMood(config, mood, candidates)
     }
 

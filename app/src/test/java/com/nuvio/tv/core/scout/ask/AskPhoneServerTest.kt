@@ -14,6 +14,10 @@ import org.junit.Test
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+import org.junit.Assert.assertNull
 
 private const val TOKEN = "good-token"
 private const val KEY = "sk-phone-SECRET-987"
@@ -57,7 +61,11 @@ class AskPhoneServerTest {
     fun `the page needs the code from the QR`() {
         assertEquals(403, call("/").first)
         assertEquals(403, call("/?t=wrong").first)
-        assertEquals(200, call("/?t=$TOKEN").first)
+        val (code, body) = call("/?t=$TOKEN")
+        assertEquals(200, code)
+        assertFalse(body.contains("<input"))
+        assertFalse(body.contains("/api/key"))
+        assertFalse(body.contains(KEY))
     }
 
     @Test
@@ -71,24 +79,24 @@ class AskPhoneServerTest {
     }
 
     @Test
-    fun `a key arrives once and is never sent back`() {
-        assertEquals(200, call("/api/key", TOKEN, """{"provider":"groq","key":"$KEY","model":"","baseUrl":""}""").first)
-        assertEquals(KEY, keys.single().key)
+    fun `http refuses even a valid token for key and profile state`() {
+        assertEquals(403, call("/api/key", TOKEN, """{"provider":"groq","key":"$KEY","model":"","baseUrl":""}""").first)
+        assertTrue(keys.isEmpty())
         val (code, body) = call("/api/state", TOKEN)
-        assertEquals(200, code)
+        assertEquals(403, code)
         assertFalse(body.contains(KEY))
-        assertTrue(body.contains("The key works."))
+        assertFalse(body.contains("The key works."))
     }
 
     @Test
-    fun `a question arrives trimmed and bad input is refused`() {
-        assertEquals(200, call("/api/question", TOKEN, """{"question":"  Filme wie Inception  "}""").first)
-        assertEquals("Filme wie Inception", questions.single())
-        assertEquals(400, call("/api/question", TOKEN, """{"question":"   "}""").first)
-        assertEquals(400, call("/api/question", TOKEN, "not json").first)
-        assertEquals(400, call("/api/key", TOKEN, """{"provider":"groq","key":"bad key"}""").first)
-        assertEquals(400, call("/api/key", TOKEN, """{"provider":"groq","key":"${"x".repeat(20_000)}"}""").first)
-        assertEquals(404, call("/api/other", TOKEN).first)
+    fun `http refuses questions and malformed input before callbacks`() {
+        assertEquals(403, call("/api/question", TOKEN, """{"question":"  Filme wie Inception  "}""").first)
+        assertEquals(403, call("/api/question", TOKEN, """{"question":"   "}""").first)
+        assertEquals(403, call("/api/question", TOKEN, "not json").first)
+        assertEquals(403, call("/api/key", TOKEN, """{"provider":"groq","key":"bad key"}""").first)
+        assertEquals(403, call("/api/other", TOKEN).first)
+        assertTrue(keys.isEmpty())
+        assertTrue(questions.isEmpty())
     }
 
     @Test
@@ -109,5 +117,108 @@ class AskPhoneServerTest {
         val script = html.substringAfter("<script>").substringBefore("</script>")
         assertFalse(script.contains("</script"))
         System.getenv("ASK_PAGE_DUMP")?.let { File(it).writeText(html) }
+    }
+}
+
+/** Isolated fixtures; no real keys, HTTP routes, vault writes or provider requests. */
+class AskPhonePairingSessionTest {
+    private val owner = AskKeyOwner(1, 7L, "fixture-profile", 3L)
+    private val provider = AskProvider.GROQ
+    private val now = 1_000L
+    private val nonce = ByteArray(12) { it.toByte() }
+
+    private fun issue() = requireNotNull(AskPhonePairingSession.issue(owner, provider, now))
+
+    private fun encrypt(offer: AskPhonePairingOffer, payload: String): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(offer.keyMaterial, "AES"), GCMParameterSpec(128, nonce))
+        cipher.updateAAD(askPhonePairingAad(offer.sessionId, offer.provider))
+        return cipher.doFinal(payload.toByteArray(Charsets.UTF_8))
+    }
+
+    @Test fun approvedSelectedProviderIsAcceptedExactlyOnce() {
+        val session = issue()
+        val offer = requireNotNull(session.offer(owner, now))
+        val sealed = encrypt(offer, """{"provider":"groq","key":"fixture-key"}""")
+        offer.keyMaterial.fill(0)
+        assertNull(session.accept(owner, now, false, offer.sessionId, nonce, sealed))
+        assertEquals("fixture-key", session.accept(owner, now, true, offer.sessionId, nonce, sealed)?.key)
+        assertNull(session.accept(owner, now, true, offer.sessionId, nonce, sealed))
+        assertNull(session.offer(owner, now))
+    }
+
+    @Test fun expiryProfileChangeAndRevocationFailClosed() {
+        val expired = issue()
+        assertNull(expired.offer(owner, now + AskPhonePairingSession.TTL_MS))
+        val different = issue()
+        assertNull(different.offer(owner.copy(revision = 8L), now))
+        assertNull(different.offer(owner, now))
+        val revoked = issue()
+        revoked.revoke()
+        assertNull(revoked.offer(owner, now))
+        assertNull(AskPhonePairingSession.issue(owner, AskProvider.OTHER, now))
+    }
+
+    @Test fun tamperingIsRejectedAndConsumesTheAttempt() {
+        val session = issue()
+        val offer = requireNotNull(session.offer(owner, now))
+        val sealed = encrypt(offer, """{"provider":"groq","key":"fixture-key"}""")
+        offer.keyMaterial.fill(0)
+        sealed[0] = (sealed[0].toInt() xor 1).toByte()
+        assertNull(session.accept(owner, now, true, offer.sessionId, nonce, sealed))
+        assertNull(session.offer(owner, now))
+    }
+
+    @Test fun wrongProviderAndUnexpectedFieldsNeverReachTheVault() {
+        for (payload in listOf(
+            """{"provider":"gemini","key":"fixture-key"}""",
+            """{"provider":"groq","key":"fixture-key","question":"unexpected"}"""
+        )) {
+            val session = issue()
+            val offer = requireNotNull(session.offer(owner, now))
+            val sealed = encrypt(offer, payload)
+            offer.keyMaterial.fill(0)
+            assertNull(session.accept(owner, now, true, offer.sessionId, nonce, sealed))
+            assertNull(session.offer(owner, now))
+        }
+    }
+
+    @Test fun portalIsExplicitHttpsAndReplyRequiresTvApproval() {
+        for (url in listOf("http://danplus.example/ask-pairing", "https://nuvio.tv/ask-pairing",
+            "https://danplus.example/ask-pairing?x=1", "https://danplus.example/link",
+            "https://user@danplus.example/ask-pairing", "https://127.0.0.1/ask-pairing")) {
+            assertNull(approvedAskPairingPortal(url))
+        }
+        val session = issue()
+        val offer = requireNotNull(session.offer(owner, now))
+        val portal = "https://danplus.example/ask-pairing"
+        assertTrue(requireNotNull(offer.portalQr(portal)).startsWith("$portal#dp1.${offer.sessionId}.groq."))
+        val sealed = encrypt(offer, """{"provider":"groq","key":"fixture-key"}""")
+        offer.keyMaterial.fill(0)
+        fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
+        val reply = "dp1.${offer.sessionId}.${hex(nonce)}.${hex(sealed)}"
+        assertNull(session.acceptReply(owner, now, false, reply))
+        assertEquals("fixture-key", session.acceptReply(owner, now, true, reply)?.key)
+        assertNull(session.acceptReply(owner, now, true, reply))
+    }
+
+    @Test fun malformedUiReplyRevokesWithoutSaving() {
+        val session = issue()
+        assertNull(session.acceptReply(owner, now, true, "dp1.bad"))
+        assertNull(session.offer(owner, now))
+    }
+
+    @Test fun sessionBindingAndOwnerCheckRejectOtherOffers() {
+        val first = issue()
+        val second = issue()
+        val offer = requireNotNull(first.offer(owner, now))
+        val secondOffer = requireNotNull(second.offer(owner, now))
+        val sealed = encrypt(offer, """{"provider":"groq","key":"fixture-key"}""")
+        offer.keyMaterial.fill(0)
+        secondOffer.keyMaterial.fill(0)
+        assertNull(second.accept(owner, now, true, offer.sessionId, nonce, sealed))
+        assertNull(second.accept(owner, now, true, secondOffer.sessionId, nonce, sealed))
+        assertNull(first.accept(owner.copy(historyGeneration = 4L), now, true, offer.sessionId, nonce, sealed))
+        assertNull(first.offer(owner, now))
     }
 }

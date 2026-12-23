@@ -100,6 +100,8 @@ class ScoutMixViewModel @Inject constructor(
     private var ahead: ScoutMixPick.Episode? = null
     private var showing = true
     private val profileId = profiles.activeProfileId.value
+    private val openedSelection = profiles.profileSelectionRevision.value
+    internal val previewSelection = profiles.profileSelectionRevision
 
     private val allMixes = store.observe(profileId).stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val pickSources = store.observePickSources(profileId).stateIn(viewModelScope, SharingStarted.Eagerly, true)
@@ -226,7 +228,15 @@ class ScoutMixViewModel @Inject constructor(
         stopCountdown()
     }
 
+    /** Preview shares the prepared queue and leaves playback history untouched. */
+    fun preview(revision: Long = previewSelection.value): List<ScoutMixPick.Episode> {
+        if (profiles.activeProfileId.value != profileId || revision != openedSelection || revision != previewSelection.value) return emptyList()
+        val current = _state.value
+        return mixQueueTiles(current.pick as? ScoutMixPick.Episode, current.coming)
+    }
+
     fun remix() {
+        if (profiles.activeProfileId.value != profileId) return
         stopCountdown()
         inARow = 0
         noLinkRow = 0
@@ -242,6 +252,7 @@ class ScoutMixViewModel @Inject constructor(
 
     /** Marks the pick as this mix's and hands it to the sources page. */
     fun play(): ScoutMixPick.Episode? {
+        if (profiles.activeProfileId.value != profileId) return null
         stopCountdown()
         val pick = _state.value.pick as? ScoutMixPick.Episode ?: return null
         session.start(profileId, mixId, pick.meta.id, pick.video.id)
@@ -251,6 +262,7 @@ class ScoutMixViewModel @Inject constructor(
 
     /** Plays an episode from the row. The rest of the queue stays as it was. */
     fun playFrom(episode: ScoutMixPick.Episode): ScoutMixPick.Episode? {
+        if (profiles.activeProfileId.value != profileId) return null
         stopCountdown()
         _state.update { it.copy(pick = episode, coming = it.coming.filter { queued -> queued.key != episode.key }) }
         return play()?.also { picked -> mix.value?.let { fillComing(it, picked) } }

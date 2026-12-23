@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="danplus_celebrations_title">Central de Celebrações</string>
+    <string name="danplus_celebrations_hint">Detalhes sazonais estáticos e leves no Início. A abertura e o som usam os controles existentes.</string>
+    <string name="danplus_celebrations_mode">Aparência comemorativa</string>
+    <string name="danplus_celebrations_auto">Automático</string>
+    <string name="danplus_celebrations_original">Original</string>
+    <string name="danplus_celebrations_disabled">Desativado</string>
+    <string name="danplus_celebrations_preview">Prévia da celebração de hoje</string>
+    <string name="danplus_celebrations_no_preview">Nenhuma prévia sazonal disponível hoje.</string>
+    <string name="danplus_celebrations_preview_choose">Escolher tema da prévia</string>
+    <string name="danplus_celebrations_today">Hoje</string>
+    <string name="danplus_celebrations_preview_only">Somente prévia — não altera o Início nem a abertura.</string>
+    <string name="danplus_theme_christmas">Natal</string>
+    <string name="danplus_theme_new_year">Ano Novo</string>
+    <string name="danplus_theme_carnival">Carnaval</string>
+    <string name="danplus_theme_easter">Páscoa</string>
+    <string name="danplus_theme_junina">Festa Junina</string>
+    <string name="danplus_theme_valentines">Dia dos Namorados</string>
+    <string name="danplus_theme_halloween">Halloween</string>
+    <string name="signature_test_intro">Testar abertura</string>
+    <string name="signature_test_home">Testar Home</string>
+    <string name="signature_test_complete">Testar experiência completa</string>
+    <string name="signature_test_back">Prévia - pressione Voltar para retornar aos Ajustes</string>
+    <string name="signature_avatar_history_menu">Minha história</string>
+    <string name="signature_search_sources">Fontes da Busca Universal</string>
+    <string name="signature_search_sources_help">Altera apenas a busca. Mantenha pelo menos uma fonte habilitada.</string>
+    <string name="signature_search_addons">Addons</string>
+    <string name="signature_search_source_error">Não foi possível atualizar as fontes da busca.</string>
+    <string name="signature_avatar_switch_menu">Troca de Perfil</string>
+</resources>

@@ -88,7 +88,8 @@ fun Modifier.nuvioGlass(
     shape: Shape = RoundedCornerShape(20.dp),
     hazeState: HazeState? = null,
     trailingEdgeOnly: Boolean = false,
-    neutralBackdrop: Boolean = false
+    neutralBackdrop: Boolean = false,
+    cinematicPageSurface: Boolean = false
 ): Modifier {
     val appearance = LocalV2Appearance.current
     val clearGlass = usesClearGlassTheme()
@@ -96,8 +97,9 @@ fun Modifier.nuvioGlass(
     val tokens = if (clearGlass) qualityTokens.copy(noise = 0f) else qualityTokens
     val accent = NuvioTheme.colors.Secondary
     val playback = com.nuvio.tv.ui.v2.appearance.LocalResolvedAppearance.current?.playbackActive == true
-    val dark = appearance?.visualStyle == VisualStyle.PURE_LIQUID_DARK
+    val dark = appearance?.visualStyle?.isSolidDark == true
     val playbackGlass = playback && !dark
+    val signatureLiquid = appearance?.visualStyle == VisualStyle.PURE_LIQUID_DARK && !playback && !neutralBackdrop
     // The decoded video is already beneath this surface. Never replace it with
     // the navigation backdrop (which can still contain the last hero artwork).
     val popupBackdrop = LocalPopupGlassBackdrop.current
@@ -138,19 +140,26 @@ fun Modifier.nuvioGlass(
         if (neutralBackdrop) .96f else if (clearGlass) clearGlassBodyAlpha(role, transparency)
             else if (cinematic) glassBodyAlpha(role, playback, legacyAlpha, transparency) else legacyAlpha
     }
-    val background = remember(tokens, dark, neutralGlass, playbackGlass, clearGlass, neutralBackdrop, bodyAlpha) {
+    val background = remember(tokens, dark, neutralGlass, playbackGlass, clearGlass, neutralBackdrop, bodyAlpha, signatureLiquid) {
         val alpha = bodyAlpha
         // A translucent body and lit rim give playback glass depth without copying
         // decoded video or adding a blur pass to the playback surface.
         Brush.verticalGradient(if (neutralBackdrop) listOf(Color(0xFF202125).copy(alpha = alpha), Color(0xFF121317).copy(alpha = alpha))
+            else if (signatureLiquid) listOf(Color(0xFF283D49).copy(alpha = alpha), Color(0xFF101A22).copy(alpha = alpha), Color(0xFF03070A).copy(alpha = alpha))
             else if (clearGlass) listOf(Color.Black.copy(alpha = alpha), Color.Black.copy(alpha = alpha))
             else if (playbackGlass) listOf(Color(0xFF353B40).copy(alpha = alpha), Color(0xFF101418).copy(alpha = alpha))
             else if (neutralGlass) listOf(Color(0xFF1A1D20).copy(alpha = alpha), Color(0xFF080A0C).copy(alpha = alpha))
             else if (dark) listOf(Color(0xFF102332).copy(alpha = alpha), Color(0xFF040D16).copy(alpha = alpha))
             else listOf(Color(0xFF202225).copy(alpha = alpha), Color(0xFF0C0E11).copy(alpha = alpha)))
     }
-    val edge = remember(tokens, dark, playbackGlass, clearGlass) {
-        if (clearGlass) Brush.verticalGradient(listOf(
+    val pageTones = if (cinematicPageSurface && !playback && !neutralBackdrop) {
+        com.nuvio.tv.ui.v2.appearance.cinematicTones()
+    } else null
+    val pageBackground = remember(pageTones) { pageTones?.surfaceBrush(pageTones.opacity) }
+    val edge = remember(tokens, dark, playbackGlass, clearGlass, signatureLiquid) {
+        if (signatureLiquid) Brush.verticalGradient(listOf(Color(0xFFA1CBDF).copy(alpha = .48f),
+            Color(0xFF476879).copy(alpha = .18f), Color(0xFF7899AA).copy(alpha = .30f)))
+        else if (clearGlass) Brush.verticalGradient(listOf(
             Color.White.copy(alpha = .28f), Color.White.copy(alpha = .045f), Color.White.copy(alpha = .14f)
         )) else Brush.verticalGradient(listOf(
             Color.White.copy(alpha = if (playbackGlass) .50f else if (dark) 0.12f else 0.18f),
@@ -162,12 +171,12 @@ fun Modifier.nuvioGlass(
     val smokeFillAlpha = if (smoke != null) smokedGlassFillAlpha(bodyAlpha, transparency) else 0f
     return clip(shape)
             .v2GlassBlur(role, tokens, source, refreshVideo = (popupBackdrop?.liveTrailers ?: 0) > 0)
-            .background(background, shape)
+            .background(pageBackground ?: background, shape)
             .drawWithCache {
                 val outline = shape.createOutline(size, layoutDirection, this)
                 val stroke = Stroke(1.dp.toPx())
                 val accentBrush = com.nuvio.tv.ui.theme.createThemeBrush(accentColors)
-                val reflection = if (clearGlass) Brush.verticalGradient(
+                val reflection = if (signatureLiquid) Brush.linearGradient(0f to Color(0xFFB7E8FF).copy(alpha = .12f), .22f to Color.Transparent, .62f to Color.Transparent, .82f to Color(0xFF82B5CF).copy(alpha = .08f), 1f to Color.Transparent) else if (clearGlass) Brush.verticalGradient(
                     0f to Color.White.copy(alpha = .065f),
                     .10f to Color.Transparent,
                     .92f to Color.Transparent,
@@ -195,13 +204,15 @@ fun Modifier.nuvioGlass(
                         GlassTintMode.ACCENT -> resolvedAccent.copy(alpha = if (focused) .20f else .09f)
                         GlassTintMode.ARTWORK -> artworkColor.copy(alpha = if (focused) .20f else .09f)
                     }
-                    if (tintMode == GlassTintMode.ACCENT) {
-                        drawOutline(outline, accentBrush, alpha = if (focused) .20f else .09f)
-                    } else {
-                        drawOutline(outline, tint)
+                    if (pageTones == null) {
+                        if (tintMode == GlassTintMode.ACCENT) {
+                            drawOutline(outline, accentBrush, alpha = if (focused) .20f else .09f)
+                        } else {
+                            drawOutline(outline, tint)
+                        }
                     }
                     if (focused && !neutralGlass) drawOutline(outline, accentBrush, alpha = .16f)
-                    if (playback || (cinematic && tokens.edgeLayers > 1)) {
+                    if (signatureLiquid || playback || (cinematic && tokens.edgeLayers > 1)) {
                         drawOutline(outline, reflection)
                     }
                     drawContent()
@@ -218,7 +229,10 @@ fun Modifier.nuvioGlass(
                     if (innerOutline != null) translate(rimInset, rimInset) {
                         drawOutline(innerOutline, innerRim, style = stroke)
                     }
-                    if (focused) drawOutline(outline, accentBrush, alpha = if (clearGlass) .18f else .8f, style = stroke)
+                    if (focused && signatureLiquid) {
+                        drawOutline(outline, Color(0xFFB7E8FF), alpha = .12f, style = Stroke(4.dp.toPx()))
+                        drawOutline(outline, Color(0xFFE3F5FF), alpha = .92f, style = stroke)
+                    } else if (focused) drawOutline(outline, accentBrush, alpha = if (clearGlass) .18f else .8f, style = stroke)
                 }
             }
 }

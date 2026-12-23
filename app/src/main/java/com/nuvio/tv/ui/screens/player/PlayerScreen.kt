@@ -67,6 +67,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.padding
@@ -198,8 +199,13 @@ import com.nuvio.tv.core.player.thumbnail.SeekThumbnailPreferences
 import com.nuvio.tv.core.player.thumbnail.NextEpisodeThumbs
 import com.nuvio.tv.core.player.thumbnail.SeekThumbnails
 import com.nuvio.tv.core.player.thumbnail.SeekrPreviews
+import androidx.compose.runtime.key
+import com.nuvio.tv.core.player.thumbnail.SeekrPreviewTrack
+import com.nuvio.tv.core.player.thumbnail.ThumbnailDiagnostic
+import com.nuvio.tv.core.player.thumbnail.ThumbnailOrigin
+import com.nuvio.tv.core.player.thumbnail.ThumbnailState
+import com.nuvio.tv.core.player.thumbnail.chooseThumbnailDiagnostic
 import com.nuvio.tv.core.player.thumbnail.CopyPrePick
-import tv.seekr.previews.android.SeekrTrack
 import com.nuvio.tv.core.player.thumbnail.ThumbSource
 import com.nuvio.tv.data.local.LibassRenderMode
 import com.nuvio.tv.data.local.SubtitleStyleSettings
@@ -258,11 +264,23 @@ fun PlayerScreen(
     onOpenRecommendationDetails: (PostPlayRecommendation) -> Unit = {},
     onOpenPerson: (Int, String, Boolean) -> Unit = { _, _, _ -> }
 ) {
+    val noticeContext = LocalContext.current
+    LaunchedEffect(viewModel) {
+        if (viewModel.controller.hasRestrictedFilmCut && viewModel.controller.playbackProfileCurrent()) {
+            android.widget.Toast.makeText(noticeContext, R.string.film_cut_progress_notice, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+    val runtimeCinemaOffer by viewModel.controller.cinemaRuntimeOffer.collectAsState()
+    runtimeCinemaOffer?.let { offer ->
+        com.nuvio.tv.ui.screens.stream.CinemaFallbackConsentDialog(offer) {
+            viewModel.controller.respondCinemaRuntime(offer, it)
+        }
+    }
     val savedUiState by viewModel.uiState.collectAsState()
     val isV2 = LocalV2Appearance.current != null
     val uiState = savedUiState.copy(controlLayout = com.nuvio.tv.data.local.PlayerControlLayout.effective(savedUiState.controlLayout, isV2))
     val playerBadges = rememberPlayerBadges(viewModel, uiState)
-    PartyPlayerBinding(viewModel)
+    if (!viewModel.controller.hasRestrictedFilmCut) PartyPlayerBinding(viewModel)
     val partyState by rememberPartyRuntime().state.collectAsState()
     val cinematicGlass = LocalV2Appearance.current?.visualStyle == com.nuvio.tv.domain.model.VisualStyle.CINEMATIC_GLASS
     val v2Focus = remember { V2PlayerFocusState() }
@@ -326,26 +344,51 @@ fun PlayerScreen(
 
     val scoutRatings: com.nuvio.tv.ui.scout.ScoutRatingViewModel? =
         if (com.nuvio.tv.domain.model.ScoutFeature.available) hiltViewModel() else null
+    val cinemaContent = viewModel.scoutContentId.takeIf { viewModel.controller.allowsSharedTimeline }
+    var cinemaTicket by remember(viewModel, cinemaContent) {
+        mutableStateOf<com.nuvio.tv.core.scout.CinemaPresenceTicket?>(null)
+    }
+    LaunchedEffect(scoutRatings, cinemaContent) {
+        cinemaTicket = cinemaContent?.let { scoutRatings?.enterCinemaPlayback(it) }
+    }
+    DisposableEffect(scoutRatings, cinemaContent) {
+        onDispose { scoutRatings?.finishCinemaPlayback(cinemaTicket, cinemaContent, completed = false) }
+    }
     val exitPlayer: () -> Unit = exitPlayer@{
         if (exitDispatched) return@exitPlayer
+        if (uiState.discExtraId != null) {
+            viewModel.onEvent(PlayerEvent.OnReturnFromDiscExtra)
+            return@exitPlayer
+        }
         exitDispatched = true
         val timeline = viewModel.playbackTimeline.value
-        viewModel.stopAndRelease()
-        val completed = postPlayRecommendationState.isVisible || uiState.playbackEnded ||
-            (!timeline.isLive &&
-                timeline.duration > 0L &&
-                (timeline.currentPosition.toFloat() / timeline.duration.toFloat()) >= WatchProgress.COMPLETED_THRESHOLD)
-        scoutRatings?.offerAsk(
+        val feedbackAllowed = viewModel.controller.feedbackOwnerCurrent() && viewModel.controller.allowsSharedTimeline
+        val feedbackTarget = viewModel.ownedScoutAskTarget(
             com.nuvio.tv.domain.model.scoutAskTargetFor(
-                completed = completed,
+                completed = feedbackAllowed && !timeline.isLive && !externalHandoffInProgress &&
+                    com.nuvio.tv.domain.model.scoutFeedbackCompletionEligible(
+                        timeline.playbackPosition, timeline.duration,
+                        viewModel.controller.hasPresentedPlayback, uiState.error != null
+                    ),
                 contentId = viewModel.scoutContentId,
                 contentType = uiState.contentType,
                 name = uiState.contentName ?: uiState.title,
                 poster = null,
                 season = uiState.currentSeason,
-                nextEpisodeSeason = uiState.nextEpisode?.takeIf { it.mixName == null }?.season
+                nextEpisodeSeason = uiState.nextEpisode?.takeIf { it.mixName == null }?.season,
+                seasonBoundaryKnown = uiState.isNextEpisodeMetadataResolved && uiState.nextEpisode?.mixName == null
             )
         )
+        viewModel.stopAndRelease()
+        val completed = postPlayRecommendationState.isVisible || uiState.playbackEnded ||
+            (!timeline.isLive &&
+                timeline.duration > 0L &&
+                (timeline.currentPosition.toFloat() / timeline.duration.toFloat()) >= WatchProgress.COMPLETED_THRESHOLD)
+        scoutRatings?.finishCinemaPlayback(
+            cinemaTicket, cinemaContent,
+            completed && !timeline.isLive && !externalHandoffInProgress && uiState.contentType.equals("movie", true)
+        )
+        scoutRatings?.offerAsk(feedbackTarget)
         val (focusSeason, focusEpisode) = uiState.returnFocusSeasonEpisode(completed)
         onBackPress(
             uiState.currentVideoId,
@@ -357,6 +400,10 @@ fun PlayerScreen(
     }
     val exitPlayerFromError: () -> Unit = exitPlayerFromError@{
         if (exitDispatched) return@exitPlayerFromError
+        if (uiState.discExtraId != null) {
+            viewModel.onEvent(PlayerEvent.OnReturnFromDiscExtra)
+            return@exitPlayerFromError
+        }
         exitDispatched = true
         viewModel.stopAndRelease()
         onPlaybackErrorBack()
@@ -496,6 +543,8 @@ fun PlayerScreen(
             viewModel.onEvent(PlayerEvent.OnDismissStillWatchingPrompt)
         } else if (uiState.showControls) {
             viewModel.hideControls()
+        } else if (uiState.discExtraId != null) {
+            viewModel.onEvent(PlayerEvent.OnReturnFromDiscExtra)
         } else {
             exitPlayer()
         }
@@ -503,6 +552,16 @@ fun PlayerScreen(
 
     BackHandler {
         handleBackPress()
+    }
+
+    if (uiState.showDiscTitlePicker) {
+        DiscTitlePicker(
+            titles = uiState.discTitles,
+            featureId = uiState.discFeatureId,
+            extraId = uiState.discExtraId,
+            onSelect = { viewModel.onEvent(PlayerEvent.OnSelectDiscTitle(it)) },
+            onDismiss = { viewModel.onEvent(PlayerEvent.OnDismissDiscTitles) }
+        )
     }
 
     LaunchedEffect(
@@ -551,6 +610,10 @@ fun PlayerScreen(
                 viewModel.consumePendingExitReason()
             }
             shouldDispatchNatural -> {
+                scoutRatings?.finishCinemaPlayback(
+                    cinemaTicket, cinemaContent,
+                    !viewModel.playbackTimeline.value.isLive && !externalHandoffInProgress && uiState.contentType.equals("movie", true)
+                )
                 viewModel.stopAndRelease()
                 val next = uiState.nextEpisode?.takeIf {
                     it.mixName == null && it.hasAired && !(it.released.isNullOrBlank() && it.available == false)
@@ -645,33 +708,39 @@ fun PlayerScreen(
     LaunchedEffect(uiState.error) {
         uiState.error?.let { com.nuvio.tv.core.formatcheck.FormatCheckSession.onError(it) }
     }
-    val seekThumbsEnabled = remember(context) { SeekThumbnailPreferences.enabledFlow(context) }.collectAsState(initial = false)
+    val seekThumbsEnabled = remember(context, viewModel) {
+        if (viewModel.controller.allowsSharedTimeline) SeekThumbnailPreferences.enabledFlow(context)
+        else kotlinx.coroutines.flow.flowOf(false)
+    }.collectAsState(initial = false)
+    val previewHostState by lifecycleOwner.lifecycle.currentStateFlow.collectAsState()
     val thumbsOnMpv = uiState.internalPlayerEngine == InternalPlayerEngine.MVP_PLAYER
     val lastThumbRun = remember { mutableStateOf<Pair<String?, Boolean>?>(null) }
     val seekrConfigured by SeekrPreviews.configured.collectAsState()
     val seekrAllowed by remember(context) { SeekThumbnailPreferences.seekrAllowedFlow(context) }.collectAsState(initial = false)
     val contentIdForSeekr = viewModel.scoutContentId
+    val previewEpisode = Triple(contentIdForSeekr, uiState.currentSeason, uiState.currentEpisode)
     val resolvedSeekrId = uiState.seekrMetadataId.takeIf { uiState.seekrMetadataForContentId == contentIdForSeekr }
     val seekrContent = sequenceOf(contentIdForSeekr, resolvedSeekrId)
         .mapNotNull { SeekrPreviews.content(it, uiState.contentType, uiState.currentSeason, uiState.currentEpisode) }
-        .firstOrNull().takeIf { seekrConfigured && seekrAllowed && !uiState.isLive }
-    val seekrNeedsLocalFallback = remember(uiState.currentStreamUrl, seekrContent, thumbsOnMpv, seekThumbsEnabled.value) {
+        .firstOrNull().takeIf { viewModel.controller.allowsSharedTimeline && seekrConfigured && seekrAllowed && !uiState.isLive }
+    val seekrNeedsLocalFallback = remember(uiState.currentStreamUrl, previewEpisode, seekrContent, thumbsOnMpv, seekThumbsEnabled.value) {
         kotlinx.coroutines.flow.MutableStateFlow(false)
     }
-    var seekrTrack by remember(uiState.currentStreamUrl, seekrContent, seekThumbsEnabled.value, thumbsOnMpv) {
-        mutableStateOf<SeekrTrack?>(null)
+    var seekrTrack by remember(uiState.currentStreamUrl, previewEpisode, seekrContent, seekThumbsEnabled.value, thumbsOnMpv) {
+        mutableStateOf<SeekrPreviewTrack?>(null)
     }
-    var seekrStatus by remember(uiState.currentStreamUrl, seekrContent, seekrAllowed, seekrConfigured) {
+    var seekrStatus by remember(uiState.currentStreamUrl, previewEpisode, seekrContent, seekrAllowed, seekrConfigured) {
         mutableStateOf(when {
-            !seekrAllowed || !seekrConfigured || uiState.isLive -> SeekrPreviews.LookupStatus.Off
+            !viewModel.controller.allowsSharedTimeline || !seekrAllowed || !seekrConfigured || uiState.isLive -> SeekrPreviews.LookupStatus.Off
             seekrContent == null -> SeekrPreviews.LookupStatus.NotFound
             else -> SeekrPreviews.LookupStatus.Checking
         })
     }
-    LaunchedEffect(seekThumbsEnabled.value, uiState.currentStreamUrl, uiState.isTorrentStream, thumbsOnMpv, seekrContent) {
+    LaunchedEffect(seekThumbsEnabled.value, uiState.currentStreamUrl, uiState.isTorrentStream, thumbsOnMpv, seekrContent, previewEpisode) {
         val thumbSourceUrl = uiState.currentStreamUrl
         val previousRun = lastThumbRun.value
         SeekThumbnails.stopSession(handBackPlayer = handsPlayerBackOnRestart(previousRun, thumbSourceUrl, thumbsOnMpv))
+        if (!seekThumbsEnabled.value) NextEpisodeThumbs.cancel()
         val engineChanged = previousRun != null && previousRun.first == thumbSourceUrl && previousRun.second != thumbsOnMpv
         lastThumbRun.value = thumbSourceUrl to thumbsOnMpv
         if ((!seekThumbsEnabled.value && seekrContent == null) || thumbSourceUrl.isNullOrBlank() ||
@@ -728,7 +797,8 @@ fun PlayerScreen(
         }
         val content = seekrContent
         if (content == null) {
-            startNativeThumbnails(allowHold = true)
+            // Metadata may arrive late. Only the initial loading phase can hold playback.
+            startNativeThumbnails(allowHold = uiState.showLoadingOverlay && !uiState.isPlaying)
             return@LaunchedEffect
         }
 
@@ -948,7 +1018,7 @@ fun PlayerScreen(
             }
         }
     }
-    val remoteButtonsReady = uiState.error == null &&
+    val remoteButtonsReady = uiState.error == null && !uiState.showDiscTitlePicker &&
         !uiState.showEpisodesPanel && !uiState.showChaptersPanel && !uiState.showSourcesPanel &&
         !uiState.showAudioOverlay && !uiState.showSubtitleOverlay &&
         !uiState.showSubtitleStylePanel && !uiState.showSpeedDialog &&
@@ -2009,8 +2079,11 @@ fun PlayerScreen(
                 },
                 filename = viewModel.currentFilename.takeIf { uiState.showPlayerLoadingSource },
                 progress = uiState.loadingProgress,
-                previewStatus = if (uiState.showPlayerLoadingStatus && (seekrConfigured || seekThumbsEnabled.value)) {
-                    stringResource(when (seekrStatus) {
+                previewStatus = if (uiState.showPlayerLoadingStatus && (seekrAllowed || seekThumbsEnabled.value)) {
+                    val local = SeekThumbnails.prepareUi.value
+                    if (local is SeekThumbnails.PrepareUi.Generating && local.total > 0) {
+                        stringResource(R.string.assessment_thumbnail_progress, local.done, local.total)
+                    } else stringResource(when (seekrStatus) {
                         SeekrPreviews.LookupStatus.Off -> R.string.seekr_lookup_off
                         SeekrPreviews.LookupStatus.Checking -> R.string.seekr_lookup_checking
                         SeekrPreviews.LookupStatus.Ready -> R.string.seekr_lookup_ready
@@ -2181,7 +2254,16 @@ fun PlayerScreen(
             // probe runs separately so DNS/connect delays cannot stall these samples.
             var playbackStatsSample by remember { mutableStateOf<PlaybackStatsSample?>(null) }
             val statsHostView = LocalView.current
-            LaunchedEffect(uiState.showPlaybackStatsOverlay) {
+            val thumbnailStats by rememberUpdatedState {
+                val remote = seekrTrack?.diagnostic ?: when (seekrStatus) {
+                    SeekrPreviews.LookupStatus.Checking -> ThumbnailDiagnostic(ThumbnailState.GENERATING)
+                    SeekrPreviews.LookupStatus.InvalidKey, SeekrPreviews.LookupStatus.RateLimited,
+                    SeekrPreviews.LookupStatus.Unavailable -> ThumbnailDiagnostic(ThumbnailState.FAILED, ThumbnailOrigin.SEEKR)
+                    else -> null
+                }
+                chooseThumbnailDiagnostic(remote, SeekThumbnails.diagnostic())
+            }
+            LaunchedEffect(uiState.showPlaybackStatsOverlay, uiState.currentStreamUrl, previewEpisode, seekrContent, thumbsOnMpv) {
                 if (!uiState.showPlaybackStatsOverlay) {
                     playbackStatsSample = null
                     return@LaunchedEffect
@@ -2211,14 +2293,15 @@ fun PlayerScreen(
                         displayRateOptions,
                         statsActiveMode?.physicalWidth,
                         statsActiveMode?.physicalHeight,
-                        lastPingMs
+                        lastPingMs,
+                        thumbnailStats()
                     )
                 })
             }
             SeekThumbnailOverlayHost(
                 uiState = uiState,
                 viewModel = viewModel,
-                track = seekrTrack,
+                track = seekrTrack.takeIf { !uiState.isBuffering && previewHostState.isAtLeast(Lifecycle.State.RESUMED) },
                 modifier = Modifier.zIndex(2.65f),
                 onRemotePreviewReady = { seekrStatus = SeekrPreviews.LookupStatus.Ready },
                 onRemotePreviewMissing = { seekrNeedsLocalFallback.value = true }
@@ -2745,13 +2828,22 @@ fun PlayerScreen(
                 exit = slideOutHorizontally(animationSpec = tween(220), targetOffsetX = { it })
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    ChaptersSidePanel(
-                        chapters = uiState.chapters,
-                        currentPositionMs = viewModel.playbackTimeline.value.playbackPosition,
-                        onChapterSelected = { viewModel.onEvent(PlayerEvent.OnSelectChapter(it.startMs)) },
-                        onClose = { viewModel.onEvent(PlayerEvent.OnDismissChaptersPanel) },
-                        modifier = Modifier.align(Alignment.CenterEnd)
-                    )
+                    val timeline = viewModel.playbackTimeline.value
+                    val active = uiState.showChaptersPanel && uiState.error == null && !uiState.isBuffering &&
+                        previewHostState.isAtLeast(Lifecycle.State.RESUMED)
+                    key(uiState.currentStreamUrl, previewEpisode, seekrContent, thumbsOnMpv) {
+                        ChaptersSidePanel(
+                            chapters = uiState.chapters,
+                            currentPositionMs = timeline.playbackPosition,
+                            onChapterSelected = { viewModel.onEvent(PlayerEvent.OnSelectChapter(it.startMs)) },
+                            onClose = { viewModel.onEvent(PlayerEvent.OnDismissChaptersPanel) },
+                            remoteTrack = seekrTrack?.takeIf { it.fitsChapters(timeline.duration) },
+                            previewsActive = active,
+                            localEnabled = seekThumbsEnabled.value && !thumbsOnMpv,
+                            canPrioritizeLocal = !uiState.isPlaying && timeline.duration > 0 && !uiState.isLive,
+                            modifier = Modifier.align(Alignment.CenterEnd)
+                        )
+                    }
                 }
             }
 
@@ -3031,7 +3123,7 @@ private fun MpvPlayerSurface(
         mpvView.applyAspectMode(aspectMode)
     }
 
-    LaunchedEffect(mpvView, subtitleStyle, subtitleLiftPx) {
+    LaunchedEffect(mpvView, subtitleStyle, subtitleLiftPx, subtitleTrackKey) {
         val height = mpvView.height
         mpvView.subtitleLiftFraction = if (subtitleLiftPx > 0f && height > 0) {
             (subtitleLiftPx / height).toDouble()
@@ -4124,10 +4216,12 @@ private fun PlayerControlsOverlay(
                         onFocused = onResetHideTimer
                     )
                     }
-                    if (uiState.chapters.isNotEmpty()) {
+                    if (uiState.chapters.isNotEmpty() || uiState.discTitles.size > 1) {
                     PillControlButton(
                         icon = Icons.Default.Bookmarks,
-                        label = stringResource(R.string.player_chapters),
+                        label = stringResource(
+                            if (uiState.discTitles.size > 1) R.string.player_disc_titles else R.string.player_chapters
+                        ),
                         onClick = onShowChaptersPanel,
                         upFocusRequester = progressBarFocusRequester,
                         onDownKey = onHideControls,
@@ -4181,6 +4275,46 @@ private fun EngineSwitchConfirmDialog(
                 onClick = onDismiss,
                 isPrimary = false
             )
+        }
+    }
+}
+
+@Composable
+private fun DiscTitlePicker(
+    titles: List<DiscTitleOption>,
+    featureId: String?,
+    extraId: String?,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val firstFocus = remember { FocusRequester() }
+    val options = if (extraId == null) titles else titles.filter { it.id == featureId }
+    LaunchedEffect(options.firstOrNull()?.id) {
+        if (options.isNotEmpty()) runCatching { firstFocus.requestFocus() }
+    }
+    NuvioDialog(
+        onDismiss = onDismiss,
+        title = stringResource(R.string.player_disc_titles),
+        subtitle = stringResource(
+            if (featureId == null) R.string.player_disc_select_feature else R.string.player_disc_select_extra
+        )
+    ) {
+        LazyColumn(
+            modifier = Modifier.heightIn(max = 290.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            items(options.size, key = { options[it].id }) { index ->
+                val title = options[index]
+                val duration = title.durationMs / 1_000
+                val clock = String.format(java.util.Locale.ROOT, "%d:%02d", duration / 60, duration % 60)
+                DialogButton(
+                    text = if (extraId != null) stringResource(R.string.player_disc_return)
+                    else stringResource(R.string.player_disc_title_option, title.id, clock),
+                    onClick = { onSelect(title.id) },
+                    isPrimary = title.id == featureId,
+                    modifier = if (index == 0) Modifier.focusRequester(firstFocus) else Modifier
+                )
+            }
         }
     }
 }

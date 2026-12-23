@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import com.nuvio.tv.ui.v2.navigation.behindTopNavigation
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
@@ -44,6 +45,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import com.nuvio.tv.ui.v2.appearance.signatureLiquidReflection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
@@ -216,7 +218,7 @@ internal fun ModernHeroMediaLayer(
       BoxWithConstraints(Modifier.fillMaxSize()) {
         HeroBackdropImages(
             image = preparedImage,
-            modifier = Modifier.fillMaxSize().graphicsLayer {
+            modifier = Modifier.fillMaxSize().behindTopNavigation().graphicsLayer {
                 alpha = if (featheredTrailer) 1f else 1f - transitionProgressState.value
             }.then(if (liveTrailerGlass) Modifier else Modifier.v2GlassSource())
         )
@@ -296,7 +298,8 @@ internal fun ModernHeroGradientLayer(
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val cinematic = com.nuvio.tv.ui.v2.appearance.LocalV2Appearance.current?.visualStyle ==
         com.nuvio.tv.domain.model.VisualStyle.CINEMATIC_GLASS
-    val pureDark = com.nuvio.tv.ui.v2.appearance.LocalV2Appearance.current?.visualStyle ==
+    val pureDark = com.nuvio.tv.ui.v2.appearance.LocalV2Appearance.current?.visualStyle?.isSolidDark == true
+    val signatureLiquid = com.nuvio.tv.ui.v2.appearance.LocalV2Appearance.current?.visualStyle ==
         com.nuvio.tv.domain.model.VisualStyle.PURE_LIQUID_DARK
     val menuLayout = com.nuvio.tv.ui.v2.components.LocalSidebarPageLayout.current.takeIf { !pureDark }
     Box(
@@ -379,6 +382,7 @@ internal fun ModernHeroGradientLayer(
                     )
                 }
             }
+            .then(if (signatureLiquid) Modifier.signatureLiquidReflection(.55f) else Modifier)
     )
 }
 

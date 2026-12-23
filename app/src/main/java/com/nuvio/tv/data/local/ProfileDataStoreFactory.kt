@@ -10,6 +10,11 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStoreFile
 import com.nuvio.tv.domain.model.DiscoverLocation
+import com.nuvio.tv.core.backup.BackupCatalog
+import com.nuvio.tv.core.backup.BackupPart
+import com.nuvio.tv.core.backup.BackupStoreKind
+import com.nuvio.tv.core.backup.OnlineBackupDocument
+import com.nuvio.tv.core.backup.OnlineRestoreWindow
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -94,7 +99,7 @@ class ProfileDataStoreFactory @Inject constructor(
     private val lifecycleMutex = Mutex()
     private val historyGenerations = kotlinx.coroutines.flow.MutableStateFlow(0L)
     internal val historyGenerationChanges: kotlinx.coroutines.flow.StateFlow<Long> get() = historyGenerations
-    private val generationOwnedFeatures = setOf("watched_items_preferences", WATCH_PROGRESS_METADATA_FEATURE, WATCH_PROGRESS_RECENT_FEATURE, WATCH_PROGRESS_ARCHIVE_FEATURE)
+    private val generationOwnedFeatures = setOf("watched_items_preferences", WATCH_PROGRESS_METADATA_FEATURE, WATCH_PROGRESS_RECENT_FEATURE, WATCH_PROGRESS_ARCHIVE_FEATURE, PLAYBACK_DIAGNOSTICS_FEATURE, REPLAY_EVENT_STORE, FAMILY_CONSENT_STORE, REPLAY_RECOVERY_STORE)
     private var resetting = false
     private val retiringProfiles = mutableSetOf<Int>()
 
@@ -217,8 +222,17 @@ class ProfileDataStoreFactory @Inject constructor(
         if (!targetFile.exists()) {
             try { targetFile.createNewFile() } catch (_: Exception) { }
         }
+        val diagnosticOnly = fileName == PLAYBACK_DIAGNOSTICS_FEATURE ||
+            fileName.startsWith(PLAYBACK_DIAGNOSTICS_FEATURE + "_p")
+        // These records must not silently reset or recover from a stale shadow.
+        val strictLocal = listOf(REPLAY_EVENT_STORE, FAMILY_CONSENT_STORE, REPLAY_RECOVERY_STORE).any {
+            fileName == it || fileName.startsWith(it + "_p")
+        }
         val store = PreferenceDataStoreFactory.create(
             corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler { ex ->
+                if (strictLocal || OnlineRestoreWindow.protecting) throw ex
+                // Transient diagnostic corruption must not reset or quarantine actual settings.
+                if (diagnosticOnly) return@ReplaceFileCorruptionHandler emptyPreferences()
                 Log.e("ProfileDataStoreFactory", "DataStore corrupted ($fileName): ${ex.message} — attempting shadow copy recovery")
                 val recovered = recoverFromShadowCopy(fileName)
                 if (recovered != null) {
@@ -238,7 +252,7 @@ class ProfileDataStoreFactory @Inject constructor(
         // Wrap store to persist a shadow copy after each successful read.
         // The shadow copy is written once on first data emission (app start),
         // ensuring a consistent backup exists before any corruption can occur.
-        val wrappedStore = ShadowCopyDataStore(store, fileName, scope, this)
+        val wrappedStore = if (diagnosticOnly || strictLocal) store else ShadowCopyDataStore(store, fileName, scope, this)
 
         val owned = generationOwnedFeatures.any { feature -> fileName == feature || fileName.startsWith("${feature}_p") }
         val scoped = ScopedDataStore(if (owned) ProfileStoreLifetime(wrappedStore, historyGenerations) else wrappedStore, scope, job)
@@ -309,6 +323,13 @@ private class ShadowCopyDataStore(
     private val scope: CoroutineScope,
     private val factory: ProfileDataStoreFactory
 ) : DataStore<Preferences> {
+    private val participatesInRestore by lazy {
+        BackupCatalog.stores.any {
+            it.kind == BackupStoreKind.PROFILE_STORE &&
+                it.part != BackupPart.HISTORY && OnlineBackupDocument.includes(it, credentials = true) &&
+                BackupCatalog.profileIdOf(it.name, fileName) != null
+        }
+    }
 
     @Volatile
     private var shadowWritten = false
@@ -320,7 +341,8 @@ private class ShadowCopyDataStore(
         }
 
     override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
-        val result = delegate.updateData(transform)
+        val result = if (participatesInRestore) OnlineRestoreWindow.edit { delegate.updateData(transform) }
+            else delegate.updateData(transform)
         launchShadowCopy()
         return result
     }
@@ -331,7 +353,9 @@ private class ShadowCopyDataStore(
             try {
                 shadowMutex.withLock {
                     val generation = factory.currentShadowGeneration()
-                    factory.writeShadowCopy(fileName, delegate.data.first(), generation)
+                    if (participatesInRestore) {
+                        OnlineRestoreWindow.edit { factory.writeShadowCopy(fileName, delegate.data.first(), generation) }
+                    } else factory.writeShadowCopy(fileName, delegate.data.first(), generation)
                     shadowWritten = true
                 }
             } catch (_: Exception) { }

@@ -5,7 +5,9 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /** A token proves only that no relevant default-route change was observed in this lifetime. */
 internal class DiagnosticNetworkTracker(private val requireRouteFacts: Boolean = true) {
-    data class Token internal constructor(val generation: Long, val network: Any, val routeFactsKnown: Boolean)
+    data class Token internal constructor(val generation: Long, val network: Any, val routeFactsKnown: Boolean,
+        internal val lifetime: String)
+    private val lifetime = java.util.UUID.randomUUID().toString()
     private var observing = false
     private var network: Any? = null
     private var capabilities: String? = null
@@ -39,7 +41,14 @@ internal class DiagnosticNetworkTracker(private val requireRouteFacts: Boolean =
     @Synchronized fun token(currentNetwork: Any?): Token? =
         if (observing && !blocked && currentNetwork != null && currentNetwork == network &&
             (!requireRouteFacts || (capabilities != null && links != null)))
-            Token(revision.value, currentNetwork, capabilities != null && links != null) else null
+            Token(revision.value, currentNetwork, capabilities != null && links != null, lifetime) else null
+    /** Both observations must describe this fully known, uninterrupted route. */
+    @Synchronized fun deliveryScope(before: Token?, after: Token?, profileId: Int, profileRevision: Long,
+        endpoint: com.nuvio.tv.ui.screens.player.PlaybackEndpoint): com.nuvio.tv.core.player.CinemaDeliveryScope? {
+        if (before == null || after == null || before != after || !after.routeFactsKnown ||
+            after != token(after.network)) return null
+        return com.nuvio.tv.core.player.CinemaDeliveryScope.observed(profileId,profileRevision,lifetime,after.generation,endpoint)
+    }
     @Synchronized fun close() {
         if (!observing) return
         observing = false; network = null; capabilities = null; links = null; changed()

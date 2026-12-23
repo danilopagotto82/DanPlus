@@ -71,8 +71,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
@@ -92,6 +90,8 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.request.transformations
 import com.nuvio.tv.R
+import com.nuvio.tv.domain.model.EpisodeRating
+import com.nuvio.tv.domain.model.EpisodeRatingSource
 import com.nuvio.tv.domain.model.Video
 import com.nuvio.tv.domain.model.EpisodeOptionsOverlayStyle
 import com.nuvio.tv.ui.components.FocusMarqueeText
@@ -130,7 +130,9 @@ fun SeasonTabs(
     selectedTabFocusRequester: FocusRequester,
     upFocusRequester: FocusRequester? = null,
     downFocusRequester: FocusRequester? = null,
-    isFocusEnabled: Boolean = true
+    isFocusEnabled: Boolean = true,
+    seasonPosters: Map<Int, String> = emptyMap(),
+    seriesPoster: String? = null
 ) {
     // Move season 0 (specials) to the end
     val sortedSeasons = remember(seasons) {
@@ -400,6 +402,18 @@ fun SeasonTabs(
                 border = tabBorder,
                 scale = tabScale
             ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val poster = seasonPosters[season] ?: seriesPoster
+                    if (!poster.isNullOrBlank() && seasonPosters.isNotEmpty()) {
+                        var failed by remember(poster) { mutableStateOf(false) }
+                        AsyncImage(
+                            model = if (failed) seriesPoster?.takeUnless { it == poster } else poster,
+                            contentDescription = null,
+                            modifier = Modifier.padding(start = 8.dp).width(24.dp).height(36.dp),
+                            contentScale = ContentScale.Fit,
+                            onError = { failed = true }
+                        )
+                    }
                 Text(
                     text = if (season == 0) stringResource(R.string.episodes_specials) else stringResource(R.string.episodes_season, season),
                     style = tabTextStyle,
@@ -411,6 +425,7 @@ fun SeasonTabs(
                     },
                     modifier = Modifier.padding(vertical = 10.dp, horizontal = 20.dp)
                 )
+                }
             }
         }
     }
@@ -421,7 +436,7 @@ fun SeasonTabs(
 fun EpisodesRow(
     episodes: List<Video>,
     episodeProgressMap: Map<Pair<Int, Int>, com.nuvio.tv.domain.model.WatchProgress> = emptyMap(),
-    episodeRatings: Map<Pair<Int, Int>, Double> = emptyMap(),
+    episodeRatings: Map<Pair<Int, Int>, EpisodeRating> = emptyMap(),
     watchedEpisodes: Set<Pair<Int, Int>> = emptySet(),
     episodeWatchedPendingKeys: Set<String> = emptySet(),
     blurUnwatchedEpisodes: Boolean = false,
@@ -589,7 +604,7 @@ fun EpisodesRow(
             ) { episode ->
                 val seasonEp = remember(episode.season, episode.episode) { episode.season?.let { s -> episode.episode?.let { e -> s to e } } }
                 val progress = remember(seasonEp, episodeProgressMap) { seasonEp?.let { episodeProgressMap[it] } }
-                val imdbRating = remember(seasonEp, episodeRatings) { seasonEp?.let { episodeRatings[it] } }
+                val publicRating = remember(seasonEp, episodeRatings) { seasonEp?.let { episodeRatings[it] } }
                 val isMarkedWatched = remember(seasonEp, watchedEpisodes) { seasonEp?.let { watchedEpisodes.contains(it) } ?: false }
                 val episodeFocusRequester = remember(episode.id) { episodeFocusRequesters.getOrPut(episode.id) { FocusRequester() } }
                 val episodeOnClick = remember(episode, onEpisodeClick) { { onEpisodeClick(episode) } }
@@ -605,7 +620,7 @@ fun EpisodesRow(
                 EpisodeCard(
                     episode = episode,
                     watchProgress = progress,
-                    imdbRating = imdbRating,
+                    publicRating = publicRating,
                     isMarkedWatched = isMarkedWatched,
                     blurUnwatched = blurUnwatchedEpisodes,
                     suppressMarquee = isOverlayOpen,
@@ -649,7 +664,7 @@ fun EpisodesRow(
 
         EpisodeOptionsOverlay(
             episode = selectedEpisode,
-            imdbRating = selectedEpisode.season?.let { season ->
+            publicRating = selectedEpisode.season?.let { season ->
                 selectedEpisode.episode?.let { episode -> episodeRatings[season to episode] }
             },
             isWatched = selectedWatched,
@@ -713,7 +728,7 @@ fun EpisodesRow(
 private fun EpisodeCard(
     episode: Video,
     watchProgress: com.nuvio.tv.domain.model.WatchProgress? = null,
-    imdbRating: Double? = null,
+    publicRating: EpisodeRating? = null,
     isMarkedWatched: Boolean = false,
     blurUnwatched: Boolean = false,
     suppressMarquee: Boolean = false,
@@ -735,9 +750,11 @@ private fun EpisodeCard(
     val runtimeLabel = remember(episode.runtime) {
         episode.runtime?.takeIf { it > 0 }?.let(::formatEpisodeRuntime)
     }
-    val ratingLabel = remember(imdbRating) {
-        imdbRating?.takeIf { it > 0.0 }?.let { String.format(Locale.US, "%.1f", it) }
+    val ratingLocale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+    val ratingLabel = remember(publicRating, ratingLocale) {
+        publicRating?.let { String.format(ratingLocale, "%.1f", it.value) }
     }
+    val ratingSource = publicRating?.source
     val description = remember(episode.overview) { episode.overview?.trim().orEmpty() }
     val isWatched = remember(watchProgress, isMarkedWatched) { watchProgress?.isCompleted() == true || isMarkedWatched }
     val shouldBlur = remember(blurUnwatched, isWatched) { blurUnwatched && !isWatched }
@@ -940,12 +957,11 @@ private fun EpisodeCard(
                         maxLines = 1
                     )
                 }
-                Text(
+                FocusMarqueeText(
                     text = episode.title.localizeEpisodeTitle(context),
+                    focused = isFocused && !suppressMarquee,
                     style = typography.bodyMedium,
                     color = textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -958,12 +974,11 @@ private fun EpisodeCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (timeAndDate.isNotBlank()) {
-                        Text(
+                        FocusMarqueeText(
                             text = timeAndDate,
+                            focused = isFocused && !suppressMarquee,
                             style = typography.labelSmall,
                             color = textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                                 .background(Color(0x221C5B6E), RoundedCornerShape(6.dp))
                                 .border(1.dp, Color(0x335AB2CC), RoundedCornerShape(6.dp))
@@ -971,7 +986,9 @@ private fun EpisodeCard(
                         )
                     }
                     ratingLabel?.let { rating ->
-                        Text("★ $rating", style = typography.labelSmall, color = textSecondary, maxLines = 1)
+                        val sourceLabel = ratingSource?.let { episodeRatingSourceLabel(it) }.orEmpty()
+                        FocusMarqueeText(text = "$sourceLabel $rating", focused = isFocused && !suppressMarquee,
+                            style = typography.labelSmall, color = textSecondary)
                     }
                 }
             }
@@ -1077,11 +1094,12 @@ private fun EpisodeCard(
                 )
 
                 if (description.isNotBlank()) {
-                    Text(
+                    com.nuvio.tv.ui.components.AutoScrollingText(
                         text = description,
                         style = descriptionStyle.copy(textDirection = description.contentTextDirection()),
+                        color = textPrimary,
                         maxLines = cardMetrics.descriptionMaxLines,
-                        overflow = TextOverflow.Ellipsis
+                        autoScrollEnabled = isFocused && !suppressMarquee
                     )
                 }
 
@@ -1115,13 +1133,16 @@ private fun EpisodeCard(
                                 horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xs),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                ImdbRatingSourceLabel(
-                                    logoModifier = Modifier
-                                        .width(cardMetrics.imdbLogoWidth)
-                                        .height(cardMetrics.imdbLogoHeight),
-                                    textStyle = metaLabelStyle,
-                                    textColor = textSecondary
-                                )
+                                if (ratingSource == EpisodeRatingSource.IMDB) {
+                                    ImdbRatingSourceLabel(
+                                        logoModifier = Modifier.width(cardMetrics.imdbLogoWidth).height(cardMetrics.imdbLogoHeight),
+                                        textStyle = metaLabelStyle,
+                                        textColor = textSecondary
+                                    )
+                                } else if (ratingSource != null) {
+                                    Text(episodeRatingSourceLabel(ratingSource), style = metaLabelStyle,
+                                        maxLines = 1, color = textSecondary)
+                                }
                                 Text(
                                     text = rating,
                                     style = ratingStyle,
@@ -1131,11 +1152,10 @@ private fun EpisodeCard(
                         }
 
                         if (formattedDate.isNotBlank()) {
-                            Text(
+                            FocusMarqueeText(
                                 text = formattedDate,
+                                focused = isFocused && !suppressMarquee,
                                 style = metaLabelStyle,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.End,
                                 modifier = Modifier.weight(1f)
                             )

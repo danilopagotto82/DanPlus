@@ -13,6 +13,7 @@ data class StreamScreenUiState(
     val externalPlayerOverlayVisible: Boolean = false,
     val directAutoPlayMessage: String? = null,
     val directAutoPlayProgress: Float? = null,
+    val selectedSourceLine: String? = null,
     val videoId: String = "",
     val contentType: String = "",
     val title: String = "",

@@ -19,12 +19,15 @@ private const val CLAUDE_API_VERSION = "2026-10-21"
 data class AskHttpRequest(
     val url: String,
     val headers: Map<String, String>,
-    val body: String?
+    val body: String?,
+    val credentialValidation: Boolean = false
 ) {
-    override fun toString(): String = "AskHttpRequest($url)"
+    override fun toString(): String = "AskHttpRequest(redacted)"
 }
 
-data class AskHttpResponse(val code: Int, val body: String)
+data class AskHttpResponse(val code: Int, val body: String) {
+    override fun toString(): String = "AskHttpResponse(code=$code, redacted)"
+}
 
 sealed interface AskReply {
     data class Text(val text: String, val cutOff: Boolean) : AskReply
@@ -41,9 +44,9 @@ internal object AskConnectors {
             AskFormat.GEMINI -> geminiRequest(config, prompt, model)
         }
 
-    /** Listing models costs nothing on any service and shows both that the key works and that the model exists. */
-    fun modelsRequest(config: AskConfig): AskHttpRequest =
-        AskHttpRequest("${config.effectiveBase}/models", authHeaders(config), null)
+    /** Model discovery does not establish a verified billing or quota policy. */
+    fun modelsRequest(config: AskConfig, credentialValidation: Boolean = false): AskHttpRequest =
+        AskHttpRequest("${config.effectiveBase}/models", authHeaders(config), null, credentialValidation)
 
     private fun authHeaders(config: AskConfig): Map<String, String> = when (config.provider.format) {
         AskFormat.OPENAI -> mapOf("Authorization" to "Bearer ${config.key}")

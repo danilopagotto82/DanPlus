@@ -70,6 +70,7 @@ import com.nuvio.tv.ui.components.tvdbCreditShown
 import com.nuvio.tv.ui.util.rememberRawSvgPainter
 
 private const val NuvioRepositoryUrl = "https://github.com/ysosrs123/NuvioTV-Fork"
+private const val DanPlusRepositoryUrl = "https://github.com/danilopagotto82/DanPlus"
 private const val TmdbUrl = "https://www.themoviedb.org"
 private const val TraktUrl = "https://trakt.tv"
 private const val TvMazeUrl = "https://www.tvmaze.com"
@@ -84,7 +85,7 @@ private const val JellyfinUrl = "https://jellyfin.org"
 private const val TrashGuidesUrl = "https://github.com/TRaSH-Guides/Guides"
 private const val ApacheLicenseUrl = "https://www.apache.org/licenses/LICENSE-2.0"
 private const val HazeLicenseUrl = "https://github.com/chrisbanes/haze/blob/1.7.2/LICENSE"
-private const val LibMpvAndroidUrl = "https://github.com/jarnedemeulemeester/libmpv-android"
+private const val LibMpvAndroidUrl = "https://github.com/abdallahmehiz/mpv-android/tree/96c3507c5fc8eedbf5fff458101cad794392eca7"
 private const val LibDoviUrl = "https://github.com/quietvoid/dovi_tool"
 private const val FfmpegUrl = "https://ffmpeg.org/legal.html"
 private const val Dav1dUrl = "https://code.videolan.org/videolan/dav1d"
@@ -165,6 +166,15 @@ private fun LicensesAttributionsDetailsPanel(
     modifier: Modifier = Modifier
 ) {
     val scrollState = rememberScrollState()
+    val context = LocalContext.current
+    val seasonalAudioCredits = remember(context) {
+        runCatching {
+            context.assets.open("danplus_creditos_audio_sazonal.md").bufferedReader().useLines { lines ->
+                lines.filter { it.startsWith("- ") }
+                    .joinToString("\n") { it.removePrefix("- ").substringBefore(" ? https://") }
+            }
+        }.getOrDefault("")
+    }
 
     Column(
         modifier = modifier
@@ -191,6 +201,15 @@ private fun LicensesAttributionsDetailsPanel(
                         modifier = Modifier.focusRequester(firstFocusRequester)
                     )
                     AttributionDetailRow(item = sourcesNoticeItem())
+                    if (seasonalAudioCredits.isNotBlank()) {
+                        AttributionDetailRow(
+                            LicenseAttributionItem(
+                                title = stringResource(R.string.seasonal_audio_credits_title),
+                                body = seasonalAudioCredits,
+                                url = "https://pixabay.com/service/license-summary/"
+                            )
+                        )
+                    }
                 }
 
                 AttributionSection(
@@ -379,7 +398,7 @@ private fun rememberUrlSvgPainter(url: String): Painter {
 private fun appLicenseItem() = LicenseAttributionItem(
     title = stringResource(R.string.licenses_attributions_nuvio_title),
     body = stringResource(R.string.licenses_attributions_nuvio_body),
-    url = NuvioRepositoryUrl
+    url = DanPlusRepositoryUrl
 )
 
 @Composable
@@ -398,9 +417,12 @@ private fun dataAttributionItems() = listOfNotNull(
     ) else null,
     LicenseAttributionItem(
         title = stringResource(R.string.licenses_attributions_tmdb_title),
-        body = stringResource(R.string.licenses_attributions_tmdb_body),
+        body = stringResource(R.string.licenses_attributions_tmdb_body).let { body ->
+            val notice = "This product uses the TMDB API but is not endorsed or certified by TMDB."
+            if (body.contains(notice)) body else "$body\n\n$notice"
+        },
         url = TmdbUrl,
-        logo = LicenseLogo.Drawable(R.drawable.rating_tmdb)
+        logo = LicenseLogo.Raw(R.raw.mdblist_tmdb)
     ),
     LicenseAttributionItem(
         title = stringResource(R.string.licenses_attributions_trakt_title),
@@ -495,7 +517,7 @@ private fun playbackLicenseItems() = listOf(
     ),
     LicenseAttributionItem(
         title = stringResource(R.string.licenses_attributions_ffmpeg_title),
-        body = stringResource(R.string.licenses_attributions_ffmpeg_body),
+        body = stringResource(R.string.licenses_attributions_ffmpeg_mpv_body),
         url = FfmpegUrl
     ),
     LicenseAttributionItem(

@@ -43,6 +43,14 @@ class AmbientModeSettingsViewModel @Inject constructor(
         viewModelScope.launch { dataStore.setTimeoutMinutes(minutes) }
     }
 
+    fun setTrailersEnabled(enabled: Boolean) {
+        viewModelScope.launch { dataStore.setTrailersEnabled(enabled) }
+    }
+
+    fun setTrailerVolume(percent: Int) {
+        viewModelScope.launch { dataStore.setTrailerVolume(percent) }
+    }
+
     fun setCatalogKeys(keys: List<String>) {
         viewModelScope.launch { dataStore.setCatalogKeys(keys) }
     }

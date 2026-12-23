@@ -5,15 +5,30 @@ import com.nuvio.engine.NuvioTorrentProfile
 import com.nuvio.engine.NuvioUploadMode
 import java.io.File
 
+internal const val DEFAULT_TORRENT_MEMORY_BYTES = 64L * 1024L * 1024L
+internal const val LAB_TORRENT_MEMORY_BYTES = 128L * 1024L * 1024L
+internal data class TorrentCacheBudget(val memoryBytes: Long, val diskBytes: Long, val ramPreferred: Boolean)
+
+/** Only an opt-in LAB preference. Native disk writes and seek behavior still need physical proof. */
+internal fun torrentCacheBudget(requested: Boolean, diskBytes: Long, availableBytes: Long,
+    thresholdBytes: Long, lowMemory: Boolean): TorrentCacheBudget {
+    val normal = TorrentCacheBudget(DEFAULT_TORRENT_MEMORY_BYTES, diskBytes, false)
+    if (!requested || lowMemory || thresholdBytes < 0 || availableBytes < thresholdBytes ||
+        availableBytes - thresholdBytes < 2 * LAB_TORRENT_MEMORY_BYTES) return normal
+    return TorrentCacheBudget(LAB_TORRENT_MEMORY_BYTES, 0L, true)
+}
+
 internal fun buildTorrentEngineConfig(
     stateDirectory: File,
     cacheDirectory: File,
     uploadEnabled: Boolean,
     torrentProfile: TorrentProfile,
-    diskCacheCapacityBytes: Long
+    diskCacheCapacityBytes: Long,
+    memoryCacheCapacityBytes: Long = DEFAULT_TORRENT_MEMORY_BYTES
 ): NuvioEngineConfig = NuvioEngineConfig(
     dataDirectory = stateDirectory,
     cacheDirectory = cacheDirectory,
+    memoryCacheCapacityBytes = memoryCacheCapacityBytes,
     diskCacheCapacityBytes = diskCacheCapacityBytes,
     torrentProfile = when (torrentProfile) {
         TorrentProfile.SOFT -> NuvioTorrentProfile.Soft

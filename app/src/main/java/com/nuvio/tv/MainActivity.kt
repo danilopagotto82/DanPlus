@@ -1,5 +1,7 @@
 package com.nuvio.tv
 
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import androidx.compose.runtime.SideEffect
 import com.nuvio.tv.data.local.DeviceUiPreferenceStore
 import com.nuvio.tv.data.local.V2AppearancePreferenceStore
@@ -285,6 +287,12 @@ open class MainActivity : ComponentActivity() {
     lateinit var layoutPreferenceDataStore: LayoutPreferenceDataStore
 
     @Inject
+    lateinit var libraryRepository: com.nuvio.tv.domain.repository.LibraryRepository
+
+    @Inject
+    lateinit var scoutStore: com.nuvio.tv.data.local.ScoutStore
+
+    @Inject
     lateinit var experienceModeDataStore: ExperienceModeDataStore
 
     @Inject
@@ -307,6 +315,12 @@ open class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var profileManager: ProfileManager
+
+    @Inject
+    internal lateinit var officialTrailerAccess: com.nuvio.tv.data.trailer.OfficialTrailerAndroidAccess
+
+    @Inject
+    internal lateinit var ocAddonSettings: com.nuvio.tv.core.ordemcerta.OcAddonSettings
 
     @Inject
     lateinit var profileLockStateDataStore: com.nuvio.tv.data.local.ProfileLockStateDataStore
@@ -384,7 +398,11 @@ open class MainActivity : ComponentActivity() {
 
     /** True after an idle-overlay wake until the waking press's ACTION_UP has been swallowed. */
     private var swallowKeysUntilUp = false
-    private val ambientIdleController by lazy { AmbientIdleController(screensaverController) }
+    private val ambientIdleController by lazy {
+        AmbientIdleController(screensaverController,
+            onShow = { trailerPlayerPool.setAmbientModeActive(true) },
+            onDismiss = { trailerPlayerPool.setAmbientModeActive(false) })
+    }
     private var calendarMenuKeyDown = false
     @Volatile private var searchKeyOpensSearch = false
     private val searchKeyPresses = mutableIntStateOf(0)
@@ -509,6 +527,13 @@ open class MainActivity : ComponentActivity() {
             }
 
             val activeProfileId by profileManager.activeProfileId.collectAsState()
+            val libraryMarkerRevision by profileManager.profileSelectionRevision.collectAsState()
+            LaunchedEffect(trailerPlayerPool) {
+                profileManager.profileSelectionRevision.collect {
+                    if (ambientIdleController.isShowing.value) ambientIdleController.dismiss()
+                    trailerPlayerPool.stopStaleProfile()
+                }
+            }
             val profiles by profileManager.profiles.collectAsState()
             val hasEverSelectedProfile by profileManager.hasEverSelectedProfile.collectAsState()
             val rememberLastProfileEnabled by profileManager.rememberLastProfileEnabled.collectAsState()
@@ -721,8 +746,26 @@ open class MainActivity : ComponentActivity() {
                         fontScale = systemDensity.fontScale.coerceAtMost(MAX_SUPPORTED_FONT_SCALE)
                     )
                 }
+                val emptyLibraryLookup = remember {
+                    com.nuvio.tv.core.tracking.LibraryMembershipLookup { _, _ -> false }
+                }
+                @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+                val libraryLookupFlow = remember(activeProfileId, libraryMarkerRevision, authState, hasSelectedProfileThisSession) {
+                    if (!hasSelectedProfileThisSession || authState is AuthState.Loading) flowOf(emptyLibraryLookup)
+                    else layoutPreferenceDataStore.showLibraryBadgeForProfile(activeProfileId)
+                        .distinctUntilChanged()
+                        .flatMapLatest { enabled ->
+                            if (enabled) libraryRepository.membershipLookup else flowOf(emptyLibraryLookup)
+                        }
+                }
+                val libraryMembershipLookup = key(activeProfileId, libraryMarkerRevision, authState, hasSelectedProfileThisSession) {
+                    libraryLookupFlow.collectAsState(initial = emptyLibraryLookup)
+                }
                 CompositionLocalProvider(
+                    com.nuvio.tv.ui.screens.detail.LocalOfficialTrailerAccess provides officialTrailerAccess.access,
+                    com.nuvio.tv.ui.screens.settings.LocalOfficialTrailerEditor provides officialTrailerAccess,
                     com.nuvio.tv.ui.v2.appearance.LocalArtworkAccent provides artworkAccent,
+                    com.nuvio.tv.ui.components.LocalLibraryMembershipLookup provides libraryMembershipLookup,
                     com.nuvio.tv.ui.v2.profile.LocalProfileEntryState provides profileEntry,
                     LocalDensity provides clampedFontScaleDensity,
                     LocalBringIntoViewSpec provides bringIntoViewSpec,
@@ -956,14 +999,63 @@ open class MainActivity : ComponentActivity() {
                         else -> Screen.Home.route
                     }
                     val navController = rememberNavController()
+                    // A test is a transient navigation entry, never a profile preference.
+                    var pendingCelebrationTest by remember(navController) {
+                        mutableStateOf<Pair<String, com.nuvio.tv.ui.v2.appearance.CelebrationTestMode>?>(null)
+                    }
+                    var celebrationTestDestination by remember(navController) {
+                        mutableStateOf<androidx.navigation.NavBackStackEntry?>(null)
+                    }
+                    var celebrationTestOwner by remember(navController) { mutableStateOf<Pair<Int, Long>?>(null) }
+                    val currentCelebrationOwner = activeProfileId to libraryMarkerRevision
+                    // Hide the override immediately on owner change, but keep the captured
+                    // destination until the cancellation can return from the preview.
+                    val celebrationTest = pendingCelebrationTest.takeIf { celebrationTestOwner == currentCelebrationOwner }
+                    val celebrationTestEntry = remember(pendingCelebrationTest) {
+                        com.nuvio.tv.ui.v2.profile.ProfileEntryState().apply {
+                            start(celebrationTest?.second != com.nuvio.tv.ui.v2.appearance.CelebrationTestMode.HOME && celebrationTest != null)
+                            homeReady = celebrationTest?.second == com.nuvio.tv.ui.v2.appearance.CelebrationTestMode.INTRO
+                        }
+                    }
+                    fun endCelebrationTest() {
+                        val request = pendingCelebrationTest ?: return
+                        val destination = celebrationTestDestination
+                        celebrationTestEntry.finish()
+                        pendingCelebrationTest = null
+                        celebrationTestDestination = null
+                        celebrationTestOwner = null
+                        if (request.second != com.nuvio.tv.ui.v2.appearance.CelebrationTestMode.INTRO &&
+                            navController.currentBackStackEntry === destination &&
+                            navController.currentDestination?.route == Screen.Home.route) {
+                            navController.popBackStack()
+                        }
+                    }
+                    DisposableEffect(celebrationTestEntry) {
+                        onDispose { celebrationTestEntry.finish() }
+                    }
+                    LaunchedEffect(currentCelebrationOwner, celebrationTestOwner) {
+                        if (pendingCelebrationTest != null && celebrationTestOwner != currentCelebrationOwner) {
+                            endCelebrationTest()
+                        }
+                    }
+                    val testLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+                    DisposableEffect(testLifecycle, pendingCelebrationTest, celebrationTestDestination) {
+                        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_STOP) endCelebrationTest()
+                        }
+                        testLifecycle.addObserver(observer)
+                        onDispose { testLifecycle.removeObserver(observer) }
+                    }
                     // Back stack ViewModels live in a store of their own that ends with this
                     // navigation subtree, so a profile switch does not leave old screens running.
                     val navViewModelStoreOwner = rememberNavSessionViewModelStoreOwner(navController)
+                    val signatureHomeVisible = remember(navController) { mutableStateOf(false) }
                     val navigationContent = remember(navController, navViewModelStoreOwner, startDestination) {
                         movableContentOf<Boolean> { hideHeaders ->
                             CompositionLocalProvider(
                                 LocalViewModelStoreOwner provides navViewModelStoreOwner,
                                 LocalNavViewModelStoreOwner provides navViewModelStoreOwner,
+                                com.nuvio.tv.ui.screens.settings.LocalSignatureHomeVisible provides signatureHomeVisible,
                                 com.nuvio.tv.ui.screens.calendar.LocalCalendarReminderCenter provides calendarReminders
                             ) {
                                 androidx.compose.foundation.layout.Box(modifier = Modifier.fillMaxSize()) {
@@ -976,6 +1068,26 @@ open class MainActivity : ComponentActivity() {
                     var optimisticRoute by remember { mutableStateOf<String?>(null) }
                     val navBackStackEntry by navController.currentBackStackEntryAsState()
                     val actualRoute = navBackStackEntry?.destination?.route
+                    com.nuvio.tv.ui.screens.settings.SignatureCalibrationHome(
+                        profileManager = profileManager,
+                        canShow = actualRoute == Screen.Home.route && signatureHomeVisible.value && !profileEntry.pending && !playbackUiActive
+                    )
+                    // Initial experience selection has no previous navigation destination.
+                    // Return to the existing profile picker instead of finishing the activity.
+                    BackHandler(enabled = actualRoute == Screen.ExperienceModeSelection.route &&
+                        navController.previousBackStackEntry == null) {
+                        v2ProfilePickerRequested = true
+                        hasSelectedProfileThisSession = false
+                    }
+                    LaunchedEffect(navBackStackEntry, pendingCelebrationTest) {
+                        if (pendingCelebrationTest != null && navController.currentBackStackEntry !== celebrationTestDestination) {
+                            endCelebrationTest()
+                        }
+                    }
+                    LaunchedEffect(celebrationTest, celebrationTestEntry.pending) {
+                        if (celebrationTest?.second == com.nuvio.tv.ui.v2.appearance.CelebrationTestMode.INTRO &&
+                            !celebrationTestEntry.pending) endCelebrationTest()
+                    }
                     val currentRoute = optimisticRoute ?: actualRoute
                     val visibleEntries by navController.visibleEntries.collectAsState()
                     LaunchedEffect(actualRoute) {
@@ -1032,7 +1144,8 @@ open class MainActivity : ComponentActivity() {
                                     contentId = next.contentId,
                                     contentName = next.contentName,
                                     returnToDetailOnBack = next.contentType.equals("series", ignoreCase = true),
-                                    profileId = next.profileId
+                                    profileId = next.profileId,
+                                    languageChoice = com.nuvio.tv.core.player.PlaybackLanguageChoice.DEFAULT
                                 )
                             ) {
                                 // Replace any lingering Stream screen (e.g. the previous
@@ -1158,8 +1271,10 @@ open class MainActivity : ComponentActivity() {
                             }
                             AppDeepLink.ScoutAsk -> {
                                 pendingDeepLinkUrl.value = null
-                                navController.navigate(Screen.ScoutAsk.route) {
-                                    launchSingleTop = true
+                                if (com.nuvio.tv.domain.model.ScoutFeature.available) {
+                                    navController.navigate(Screen.ScoutAsk.route) {
+                                        launchSingleTop = true
+                                    }
                                 }
                             }
                             is AppDeepLink.AddonInstall -> {
@@ -1207,8 +1322,18 @@ open class MainActivity : ComponentActivity() {
                     val calendarInMenu by calendarInMenuFlow.collectAsState(
                         initial = com.nuvio.tv.ui.screens.calendar.calendarMenuVisible(calendarSettingsDataStore.settings.value)
                     )
-                    val rootRoutes = remember(discoverLocation, calendarInMenu) {
-                        appRootRoutes(discoverInSidebar = discoverLocation == DiscoverLocation.IN_SIDEBAR, calendarInMenu = calendarInMenu)
+                    val scoutInMenu = if (com.nuvio.tv.domain.model.ScoutFeature.available) key(activeProfileId) {
+                        remember(activeProfileId) { scoutStore.observeShowInMenu(activeProfileId) }.collectAsState(initial = true)
+                    }.value else false
+                    val ocStatus by ocAddonSettings.status.collectAsState()
+                    val ocReady = ocStatus.ready && ocStatus.owner == ocAddonSettings.owner()
+                    val rootRoutes = remember(discoverLocation, calendarInMenu, scoutInMenu, ocReady) {
+                        appRootRoutes(
+                            discoverInSidebar = discoverLocation == DiscoverLocation.IN_SIDEBAR,
+                            calendarInMenu = calendarInMenu,
+                            scoutInMenu = scoutInMenu,
+                            ordemCertaInMenu = ocReady
+                        )
                     }
 
                     SideEffect {
@@ -1243,7 +1368,9 @@ open class MainActivity : ComponentActivity() {
                         strNavSettings,
                         strNavCalendar,
                         discoverLocation,
-                        calendarInMenu
+                        calendarInMenu,
+                        scoutInMenu,
+                        ocReady
                     ) {
                         buildList {
                             add(
@@ -1269,7 +1396,7 @@ open class MainActivity : ComponentActivity() {
                                     iconRes = R.raw.sidebar_search
                                 )
                             )
-                            if (com.nuvio.tv.domain.model.ScoutFeature.available) {
+                            if (scoutInMenu && com.nuvio.tv.domain.model.ScoutFeature.available) {
                                 add(DrawerItem(route = Screen.Scout.route, label = strNavScout, iconRes = R.raw.sidebar_scout))
                             }
                             add(
@@ -1286,6 +1413,9 @@ open class MainActivity : ComponentActivity() {
                                     icon = Icons.Default.FavoriteBorder
                                 )
                             )
+                            if (ocReady) {
+                                add(DrawerItem(route = Screen.OrdemCerta.route, label = "Ordem Certa", icon = Icons.Default.Explore))
+                            }
                             if (calendarInMenu) {
                                 add(
                                     DrawerItem(
@@ -1341,17 +1471,55 @@ open class MainActivity : ComponentActivity() {
                         state = updateBannerState,
                         onDismissBanner = updateViewModel::dismissBanner,
                         onDownload = updateViewModel::downloadUpdate,
+                        onCancelDownload = updateViewModel::cancelDownload,
+                        onDiscardDownload = updateViewModel::discardDownload,
                         onInstall = updateViewModel::installUpdateOrRequestPermission,
                         onDismissUnknownSources = updateViewModel::dismissUnknownSourcesDialog,
                         onOpenUnknownSources = updateViewModel::openUnknownSourcesSettings,
-                        onFeedbackShown = updateViewModel::consumeFeedbackMessage
+                        onFeedbackShown = updateViewModel::consumeFeedbackMessage,
+                        onInstallerReturned = updateViewModel::onInstallerReturned
                     ) {
                         Box(modifier = Modifier.fillMaxSize()) {
                             // Home can compose and warm images without drawing underneath
                             // the opaque ident. Reveal its layer only when the fade begins.
                             Box(Modifier.fillMaxSize().graphicsLayer {
-                                alpha = if (profileEntry.pending && !profileEntry.revealing) 0f else 1f
+                                alpha = if ((profileEntry.pending && !profileEntry.revealing) ||
+                                    (celebrationTest != null && celebrationTestEntry.pending && !celebrationTestEntry.revealing)) 0f else 1f
+                            }.onPreviewKeyEvent { event ->
+                                // Home preview is deliberately read-only; direction keys still show the real focus frame.
+                                val request = celebrationTest
+                                if (request == null) false else {
+                                    val code = event.nativeKeyEvent.keyCode
+                                    code == android.view.KeyEvent.KEYCODE_DPAD_CENTER ||
+                                        code == android.view.KeyEvent.KEYCODE_ENTER ||
+                                        code == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER ||
+                                        code == android.view.KeyEvent.KEYCODE_MENU ||
+                                        (celebrationTestEntry.pending && code in listOf(android.view.KeyEvent.KEYCODE_DPAD_UP,
+                                            android.view.KeyEvent.KEYCODE_DPAD_DOWN, android.view.KeyEvent.KEYCODE_DPAD_LEFT, android.view.KeyEvent.KEYCODE_DPAD_RIGHT))
+                                }
                             }) {
+                            androidx.compose.runtime.CompositionLocalProvider(
+                                com.nuvio.tv.ui.v2.appearance.LocalCelebrationTestTheme provides
+                                    celebrationTest?.takeIf { it.second != com.nuvio.tv.ui.v2.appearance.CelebrationTestMode.INTRO }?.first,
+                                com.nuvio.tv.ui.v2.profile.LocalProfileEntryState provides
+                                    if (celebrationTest?.second == com.nuvio.tv.ui.v2.appearance.CelebrationTestMode.COMPLETE) celebrationTestEntry else profileEntry,
+                                com.nuvio.tv.ui.v2.appearance.LocalCelebrationTestLauncher provides { theme, mode ->
+                                    if (pendingCelebrationTest == null && !profileEntry.pending && !playbackUiActive &&
+                                        navController.currentDestination?.route == Screen.Settings.route &&
+                                        com.nuvio.tv.ui.brand.SignatureEditions.resolve(theme) != null) {
+                                        if (mode != com.nuvio.tv.ui.v2.appearance.CelebrationTestMode.INTRO) {
+                                            navController.navigate(Screen.Home.route)
+                                        }
+                                        celebrationTestDestination = navController.currentBackStackEntry
+                                        celebrationTestOwner = currentCelebrationOwner
+                                        pendingCelebrationTest = theme to mode
+                                    }
+                                },
+                                com.nuvio.tv.ui.screens.settings.LocalAvatarExit provides handleExitApp,
+                                com.nuvio.tv.ui.screens.settings.LocalAvatarHistory provides {
+                                    navController.navigate(Screen.ScoutHistory.route) { launchSingleTop = true }
+                                }
+                            ) {
                             if (v2Appearance?.navigationStyle == com.nuvio.tv.domain.model.NavigationStyle.TOP_NAVIGATION) {
                                 com.nuvio.tv.ui.v2.navigation.V2TopNavigation(
                                     navigationContent = navigationContent,
@@ -1422,6 +1590,7 @@ open class MainActivity : ComponentActivity() {
                             }
 
                             }
+                            }
                             val autoNextOverlay by externalPlaybackTracker.autoNextOverlay.collectAsState()
                             autoNextOverlay?.let { ov ->
                                 com.nuvio.tv.ui.screens.player.LoadingOverlay(
@@ -1464,6 +1633,7 @@ open class MainActivity : ComponentActivity() {
                                 com.nuvio.tv.ui.v2.profile.ProfileEntryIdent(
                                     profileEntry,
                                     soundEnabled = appearance.introSoundEnabled,
+                                    celebrationMode = appearance.celebrationMode,
                                     startPicture = startPicture
                                 ) {
                                     v2ProfilePickerRequested = true
@@ -1484,6 +1654,22 @@ open class MainActivity : ComponentActivity() {
                                 SideEffect { startPicture.end() }
                             }
 
+                            val activeCelebrationTest = celebrationTest
+                            if (activeCelebrationTest != null) {
+                                BackHandler { endCelebrationTest() }
+                                if (celebrationTestEntry.pending) {
+                                    key(activeCelebrationTest) {
+                                        com.nuvio.tv.ui.v2.profile.ProfileEntryIdent(
+                                            celebrationTestEntry, soundEnabled = appearance.introSoundEnabled,
+                                            previewTheme = activeCelebrationTest.first,
+                                            onReturnToProfiles = { endCelebrationTest() }
+                                        )
+                                    }
+                                } else if (activeCelebrationTest.second != com.nuvio.tv.ui.v2.appearance.CelebrationTestMode.INTRO) {
+                                    Text(stringResource(R.string.signature_test_back),
+                                        modifier = Modifier.align(Alignment.TopEnd).background(Color(0xDD111827)).padding(8.dp))
+                                }
+                            }
                             val isTrailerPlaying by trailerPlayerPool.isTrailerPlaying.collectAsState()
                             val playbackActive by screensaverController.playbackActive.collectAsState()
                             val ambientShowing by ambientIdleController.isShowing.collectAsState()
@@ -1491,23 +1677,15 @@ open class MainActivity : ComponentActivity() {
                             LaunchedEffect(isTrailerPlaying) {
                                 if (!isTrailerPlaying) screensaverController.notifyInteraction()
                             }
-                            LaunchedEffect(ambientShowing) {
-                                if (!ambientShowing && !screensaverController.overlayVisible.value) {
-                                    trailerPlayerPool.setScreensaverSuppressed(false)
-                                }
-                            }
                             AmbientModeHost(
                                 controller = ambientIdleController,
                                 allowed = !playbackUiActive &&
                                     !playbackActive &&
                                     autoNextOverlay == null &&
                                     !isTrailerPlaying &&
-                                    !profileEntry.pending &&
+                                    celebrationTest == null && !profileEntry.pending && !screensaverVisible &&
                                     (AMBIENT_BEFORE_OLED_DIM || !dimWhenIdle),
-                                onShown = {
-                                    trailerPlayerPool.setScreensaverSuppressed(true)
-                                    trailerPlayerPool.stop()
-                                }
+                                onShown = { }
                             )
                             if (com.nuvio.tv.core.build.IssueReports.available) {
                                 com.nuvio.tv.ui.screens.settings.CrashPromptHost(
@@ -1515,7 +1693,7 @@ open class MainActivity : ComponentActivity() {
                                         !playbackUiActive &&
                                         !playbackActive &&
                                         autoNextOverlay == null &&
-                                        !profileEntry.pending &&
+                                        celebrationTest == null && !profileEntry.pending &&
                                         !screensaverVisible &&
                                         !ambientShowing &&
                                         !updateState.showBanner,
@@ -1593,6 +1771,7 @@ open class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        ambientIdleController.dismiss()
         super.onPause()
         qualityGovernor.pause(System.nanoTime())
         if (::jankStats.isInitialized) jankStats.isTrackingEnabled = false
@@ -1894,6 +2073,10 @@ private fun LegacySidebarScaffold(
                                             .width(itemWidth)
                                             .height(sidebarTokens.itemHeight)
                                             .background(color = profileBgColor, shape = profileItemShape)
+                                            .then(com.nuvio.tv.ui.screens.settings.avatarMenu {
+                                                onSwitchProfile()
+                                                drawerState.setValue(DrawerValue.Closed)
+                                            })
                                             .onFocusChanged { isProfileFocused = it.isFocused }
                                             .clickable {
                                                 onSwitchProfile()
@@ -2282,7 +2465,7 @@ private fun ModernSidebarScaffold(
     val v2Appearance = com.nuvio.tv.ui.v2.appearance.LocalV2Appearance.current
     // V2 rows sit straight on the page with an adaptive shade; Pure Liquid Dark keeps its solid panel.
     val menuOnPicture = isV2Sidebar &&
-        v2Appearance?.visualStyle != com.nuvio.tv.domain.model.VisualStyle.PURE_LIQUID_DARK
+        v2Appearance?.visualStyle?.isSolidDark != true
     val useHomeSidebarBackdrop = isV2Sidebar && !menuOnPicture && currentRoute == Screen.Home.route
     val sidebarHazeState = if (isV2Sidebar && !useHomeSidebarBackdrop) sharedSidebarHazeState ?: fallbackSidebarHazeState else fallbackSidebarHazeState
     // Panel is always laid out at full expanded width; open/close is
@@ -2877,12 +3060,18 @@ internal fun launchTargetsReady(storedMode: ExperienceMode?, hasChosenLayout: Bo
     resolveStartExperienceMode(storedMode, hasChosenLayout) != null
 
 /** Pages with a menu entry; a page without one, such as a hidden Calendar opened from a reminder, goes Back to Home. */
-internal fun appRootRoutes(discoverInSidebar: Boolean, calendarInMenu: Boolean): Set<String> = buildSet {
+internal fun appRootRoutes(
+    discoverInSidebar: Boolean,
+    calendarInMenu: Boolean,
+    scoutInMenu: Boolean = true,
+    ordemCertaInMenu: Boolean = false
+): Set<String> = buildSet {
     add(Screen.Home.route)
     add(Screen.Search.route)
-    if (com.nuvio.tv.domain.model.ScoutFeature.available) add(Screen.Scout.route)
+    if (scoutInMenu && com.nuvio.tv.domain.model.ScoutFeature.available) add(Screen.Scout.route)
     add(Screen.Library.route)
     add(Screen.DanexusRecommendations.route)
+    if (ordemCertaInMenu) add(Screen.OrdemCerta.route)
     if (calendarInMenu) add(Screen.Calendar.route)
     add(Screen.Settings.route)
     if (discoverInSidebar) add(Screen.Discover.route)
@@ -2916,7 +3105,8 @@ private fun navigateToDrawerRoute(
         return
     }
     try {
-        navController.navigate(targetRoute) {
+        val resolvedTarget = if (targetRoute == Screen.OrdemCerta.route) Screen.OrdemCerta.createRoute() else targetRoute
+        navController.navigate(resolvedTarget) {
             popUpTo(navController.graph.startDestinationId) {
                 saveState = true
             }

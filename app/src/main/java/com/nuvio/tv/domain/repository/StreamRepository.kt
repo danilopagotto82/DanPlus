@@ -7,10 +7,18 @@ import com.nuvio.tv.domain.model.Stream
 import kotlinx.coroutines.flow.Flow
 
 interface StreamRepository {
-    /** Opt-in pre-Play search. Implementations must keep work owned by the collector. */
+    /** Opt-in source metadata search. No local plugin execution, provider checks, resolve or media I/O. */
     fun getStreamsForPrefetch(
-        type: String, videoId: String, season: Int?, episode: Int?
+        type: String, videoId: String, season: Int?, episode: Int?, expectedConfiguration: String? = null
     ): Flow<NetworkResult<List<AddonStreams>>> = kotlinx.coroutines.flow.emptyFlow()
+
+    /** Local hashed configuration; unknown provenance is never playback-complete. */
+    suspend fun prefetchConfigurationToken(type: String, videoId: String, season: Int?, episode: Int?): String? = null
+
+    /** Local admission check: can a metadata-only result stand in for a normal source search? */
+    suspend fun canReusePrefetch(
+        type: String, videoId: String, season: Int?, episode: Int?, groups: List<AddonStreams>
+    ): Boolean = false
 
     /** Suspends local plugin work while playback owns the device, then resumes the same search. */
     fun setLocalPluginSearchPaused(paused: Boolean)

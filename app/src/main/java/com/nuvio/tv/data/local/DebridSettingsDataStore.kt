@@ -1,5 +1,7 @@
 package com.nuvio.tv.data.local
 
+import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -28,6 +30,9 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/** In-memory playback provenance: never a portable credential or persisted cache key. */
+internal data class CinemaCacheOwner(val profileId: Int, val revision: Long, val stableId: String?, val generation: Long)
 
 @Singleton
 class DebridSettingsDataStore @Inject constructor(
@@ -61,21 +66,37 @@ class DebridSettingsDataStore @Inject constructor(
     private val streamNameTemplateKey = stringPreferencesKey("debrid_stream_name_template")
     private val streamDescriptionTemplateKey = stringPreferencesKey("debrid_stream_description_template")
 
-    val settings: Flow<DebridSettings> = profileManager.activeProfileId.flatMapLatest { pid ->
-        factory.get(pid, FEATURE).data.map { prefs ->
-            val storedStreamSortMode = enumValueOrDefault(
-                prefs[streamSortModeKey],
-                DebridStreamSortMode.DEFAULT
+    val settings: Flow<DebridSettings> = profileManager.activeProfileId.flatMapLatest(::settingsForProfile)
+
+    internal fun captureCinemaCacheOwner(): CinemaCacheOwner? {
+        if (!profileManager.activeProfileReady.value) return null
+        val id = profileManager.activeProfileId.value
+        val revision = profileManager.profileSelectionRevision.value
+        val generation = profileManager.profileHistoryGenerationChanges.value
+        val profile = profileManager.activeProfile?.takeIf { it.id == id } ?: return null
+        return CinemaCacheOwner(id, revision, profile.serverProfileId, generation).takeIf(::cinemaCacheOwnerCurrent)
+    }
+
+    internal fun cinemaCacheOwnerCurrent(owner: CinemaCacheOwner): Boolean =
+        profileManager.activeProfileReady.value && profileManager.activeProfileId.value == owner.profileId &&
+            profileManager.profileSelectionRevision.value == owner.revision &&
+            profileManager.profileHistoryGenerationChanges.value == owner.generation &&
+            profileManager.activeProfile?.let { it.id == owner.profileId && it.serverProfileId == owner.stableId } == true
+
+    private fun readStreamPreferences(prefs: Preferences): DebridStreamPreferences =
+        parseStreamPreferences(prefs[streamPreferencesKey])
+            ?: legacyStreamPreferences(
+                maxResults = prefs[streamMaxResultsKey] ?: 0,
+                sortMode = enumValueOrDefault(prefs[streamSortModeKey], DebridStreamSortMode.DEFAULT),
+                minimumQuality = enumValueOrDefault(prefs[streamMinimumQualityKey], DebridStreamMinimumQuality.ANY),
+                dolbyVisionFilter = enumValueOrDefault(prefs[streamDolbyVisionFilterKey], DebridStreamFeatureFilter.ANY),
+                hdrFilter = enumValueOrDefault(prefs[streamHdrFilterKey], DebridStreamFeatureFilter.ANY),
+                codecFilter = enumValueOrDefault(prefs[streamCodecFilterKey], DebridStreamCodecFilter.ANY)
             )
-            val streamPreferences = parseStreamPreferences(prefs[streamPreferencesKey])
-                ?: legacyStreamPreferences(
-                    maxResults = prefs[streamMaxResultsKey] ?: 0,
-                    sortMode = storedStreamSortMode,
-                    minimumQuality = enumValueOrDefault(prefs[streamMinimumQualityKey], DebridStreamMinimumQuality.ANY),
-                    dolbyVisionFilter = enumValueOrDefault(prefs[streamDolbyVisionFilterKey], DebridStreamFeatureFilter.ANY),
-                    hdrFilter = enumValueOrDefault(prefs[streamHdrFilterKey], DebridStreamFeatureFilter.ANY),
-                    codecFilter = enumValueOrDefault(prefs[streamCodecFilterKey], DebridStreamCodecFilter.ANY)
-                )
+
+    internal fun settingsForProfile(profileId: Int): Flow<DebridSettings> =
+        store(profileId).data.map { prefs ->
+            val streamPreferences = readStreamPreferences(prefs)
             val streamSortMode = legacyModeForSortCriteria(streamPreferences.sortCriteria)
             DebridSettings(
                 enabled = prefs[enabledKey] ?: false,
@@ -116,8 +137,6 @@ class DebridSettingsDataStore @Inject constructor(
                     ?: DebridStreamFormatterDefaults.DESCRIPTION_TEMPLATE
             )
         }
-    }
-
     suspend fun setEnabled(enabled: Boolean) {
         store().edit { it[enabledKey] = enabled }
     }
@@ -131,10 +150,16 @@ class DebridSettingsDataStore @Inject constructor(
         store().edit { it[preferredResolverProviderIdKey] = normalized }
     }
 
-    suspend fun setProviderApiKey(providerId: String, apiKey: String) {
+    suspend fun setProviderApiKey(providerId: String, apiKey: String) =
+        setProviderApiKeyForProfile(profileManager.activeProfileId.value, providerId, apiKey) {}
+
+    internal suspend fun setProviderApiKeyForProfile(
+        profileId: Int, providerId: String, apiKey: String, requireCurrent: () -> Unit
+    ) {
         val provider = DebridProviders.byId(providerId) ?: return
         val normalized = apiKey.trim()
-        store().edit { prefs ->
+        store(profileId).edit { prefs ->
+            requireCurrent()
             providerKey(provider.id)?.let { key -> prefs[key] = normalized }
             if (normalized.isBlank() && !hasAnyVisibleApiKeyAfter(prefs, provider.id)) {
                 prefs[enabledKey] = false
@@ -255,13 +280,33 @@ class DebridSettingsDataStore @Inject constructor(
     }
 
     suspend fun setStreamPreferences(preferences: DebridStreamPreferences) {
-        store().edit {
-            val normalized = preferences.normalized()
-                .copy(trashDefaultsVersion = TrashReleaseGroups.DEFAULTS_VERSION)
-            it[streamPreferencesKey] = gson.toJson(normalized)
-            it[streamMaxResultsKey] = normalizeDebridStreamMaxResults(normalized.maxResults)
-            it[streamSortModeKey] = legacyModeForSortCriteria(normalized.sortCriteria).name
+        store().edit { writeStreamPreferences(it, preferences) }
+    }
+
+    internal suspend fun updateAssessmentStreamPreferences(
+        profileId: Int,
+        expected: DebridStreamPreferences?,
+        isCurrent: () -> Boolean,
+        update: (DebridStreamPreferences) -> DebridStreamPreferences
+    ): Boolean {
+        var accepted = false
+        store(profileId).edit { prefs ->
+            val current = readStreamPreferences(prefs)
+            if (!isCurrent() || profileId != profileManager.activeProfileId.value ||
+                (expected != null && expected != current)
+            ) return@edit
+            val next = update(current)
+            if (next != current) writeStreamPreferences(prefs, next)
+            accepted = true
         }
+        return accepted
+    }
+
+    private fun writeStreamPreferences(prefs: MutablePreferences, preferences: DebridStreamPreferences) {
+        val normalized = preferences.normalized().copy(trashDefaultsVersion = TrashReleaseGroups.DEFAULTS_VERSION)
+        prefs[streamPreferencesKey] = gson.toJson(normalized)
+        prefs[streamMaxResultsKey] = normalizeDebridStreamMaxResults(normalized.maxResults)
+        prefs[streamSortModeKey] = legacyModeForSortCriteria(normalized.sortCriteria).name
     }
 
     suspend fun setStreamTemplates(nameTemplate: String, descriptionTemplate: String) {
@@ -419,6 +464,8 @@ class DebridSettingsDataStore @Inject constructor(
         val preferredLanguagesValue: List<com.nuvio.tv.domain.model.DebridStreamLanguage>? = preferredLanguages
         val requiredLanguagesValue: List<com.nuvio.tv.domain.model.DebridStreamLanguage>? = requiredLanguages
         val excludedLanguagesValue: List<com.nuvio.tv.domain.model.DebridStreamLanguage>? = excludedLanguages
+        val preferredSubtitleLanguagesValue: List<String>? = preferredSubtitleLanguages
+        val requiredSubtitleLanguagesValue: List<String>? = requiredSubtitleLanguages
         val requiredReleaseGroupsValue: List<String>? = requiredReleaseGroups
         val excludedReleaseGroupsValue: List<String>? = excludedReleaseGroups
         val preferredReleaseGroupsValue: List<String>? = preferredReleaseGroups
@@ -450,6 +497,12 @@ class DebridSettingsDataStore @Inject constructor(
             preferredLanguages = preferredLanguagesValue.orEmpty(),
             requiredLanguages = requiredLanguagesValue.orEmpty(),
             excludedLanguages = excludedLanguagesValue.orEmpty(),
+            preferredSubtitleLanguages = preferredSubtitleLanguagesValue.orEmpty()
+                .map { it.trim().lowercase().replace('_', '-') }
+                .filter { it.isNotBlank() }.distinct(),
+            requiredSubtitleLanguages = requiredSubtitleLanguagesValue.orEmpty()
+                .map { it.trim().lowercase().replace('_', '-') }
+                .filter { it.isNotBlank() }.distinct(),
             preferredReleaseGroups = (preferredReleaseGroupsValue ?: TrashReleaseGroups.PREFERRED_LADDER)
                 .map { it.trim() }.filter { it.isNotBlank() }.distinctBy { it.lowercase() },
             requiredReleaseGroups = requiredReleaseGroupsValue.orEmpty().map { it.trim() }.filter { it.isNotBlank() }.distinct(),

@@ -3,11 +3,15 @@ package com.nuvio.tv.data.simkl
 import com.nuvio.tv.BuildConfig
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
+// DanPlus 4.0: explicitly excluded from release scope; retained for recovery.
+internal const val SIMKL_RELEASE_ENABLED = false
+
 data class SimklApiConfiguration(
     val clientId: String,
     val appName: String,
     val appVersion: String,
-    val baseUrl: String = "https://api.simkl.com"
+    val baseUrl: String = "https://api.simkl.com",
+    val enabled: Boolean = true
 )
 
 fun buildSimklApiUrl(
@@ -40,7 +44,8 @@ fun simklRequestHeaders(
 }
 
 fun defaultSimklApiConfiguration(): SimklApiConfiguration = SimklApiConfiguration(
-    clientId = BuildConfig.SIMKL_CLIENT_ID,
+    clientId = if (SIMKL_RELEASE_ENABLED) BuildConfig.SIMKL_CLIENT_ID else "",
+    enabled = SIMKL_RELEASE_ENABLED,
     appName = BuildConfig.SIMKL_APP_NAME.ifBlank { "nuvio" },
     appVersion = BuildConfig.VERSION_NAME.ifBlank { "dev" }
 )

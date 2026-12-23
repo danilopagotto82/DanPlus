@@ -24,10 +24,11 @@ class AllDebridDirectDebridResolver @Inject constructor(
         stream: Stream,
         season: Int?,
         episode: Int?,
-        mayAddToAccount: Boolean = true
+        mayAddToAccount: Boolean = true,
+        credentialOverride: String? = null
     ): DirectDebridResolveResult {
         val resolve = stream.clientResolve ?: return DirectDebridResolveResult.Error
-        val stored = dataStore.settings.first().allDebridApiKey.trim()
+        val stored = (credentialOverride ?: dataStore.settings.first().allDebridApiKey).trim()
         if (stored.isBlank()) return DirectDebridResolveResult.MissingApiKey
         val authorization = "Bearer $stored"
 
@@ -60,7 +61,7 @@ class AllDebridDirectDebridResolver @Inject constructor(
         episode: Int?
     ): DirectDebridResolveResult {
         val listedBefore = accounts.items(DebridProviders.ALL_DEBRID_ID, stored)?.map { it.id }?.toSet()
-        val rememberedBefore = accounts.rememberedAllDebridMagnet(hash)
+        val rememberedBefore = accounts.rememberedAllDebridMagnet(hash, stored)
         val upload = api.uploadMagnets(authorization, listOf(magnet))
         val uploadSec = (upload.headers().getDate("Date")?.time ?: System.currentTimeMillis()) / 1000L
         val envelope = upload.body()
@@ -73,7 +74,7 @@ class AllDebridDirectDebridResolver @Inject constructor(
         val uploaded = envelope.data?.magnets?.firstOrNull() ?: return DirectDebridResolveResult.Stale
         uploaded.error?.let { return it.code.toFailure() }
         val id = uploaded.id ?: return DirectDebridResolveResult.Stale
-        accounts.rememberAllDebridMagnet(uploaded.hash ?: hash, id)
+        accounts.rememberAllDebridMagnet(uploaded.hash ?: hash, id, stored)
 
         var result: DirectDebridResolveResult = DirectDebridResolveResult.NotCached
         try {

@@ -1,13 +1,8 @@
 package com.nuvio.tv.ui.screens.player
 
-import com.nuvio.tv.core.player.thumbnail.NextEpisodeThumbs
-import com.nuvio.tv.core.player.thumbnail.SeekThumbMode
-import com.nuvio.tv.core.player.thumbnail.SeekThumbnailPreferences
-import com.nuvio.tv.core.player.thumbnail.ThumbSource
 import com.nuvio.tv.R
 import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.core.player.PlayerSessionTracker
-import com.nuvio.tv.core.player.thumbnail.isThumbnailSource
 import com.nuvio.tv.data.local.AutoSkipSegmentType
 import com.nuvio.tv.data.repository.SkipInterval
 import com.nuvio.tv.data.repository.segmentCategory
@@ -78,6 +73,8 @@ internal fun PlayerRuntimeController.applyMetaDetails(meta: Meta) {
     }?.title?.takeIf(String::isNotBlank)
     if (episodeTitle != null) currentEpisodeTitle = episodeTitle
 
+    val actors = pauseAddonCast(meta.castMembers, meta.cast, meta.writer)
+    val directions = pauseAddonDirectors(meta.castMembers, meta.director)
     recomputeNextEpisode(resetVisibility = false)
     _uiState.update { state ->
         state.copy(
@@ -89,7 +86,8 @@ internal fun PlayerRuntimeController.applyMetaDetails(meta: Meta) {
             releaseYear = playerMovieYear(meta.releaseInfo) ?: state.releaseYear,
             pauseGenres = meta.genres.ifEmpty { state.pauseGenres },
             pauseImdbRating = meta.imdbRating ?: state.pauseImdbRating,
-            castMembers = if (meta.castMembers.isNotEmpty()) meta.castMembers else state.castMembers,
+            castMembers = mergePauseCast(actors, state.castMembers),
+            pauseDirectorMembers = mergePauseCast(directions, state.pauseDirectorMembers),
             directors = meta.director,
             isNextEpisodeMetadataResolved = true
         )
@@ -204,7 +202,7 @@ private suspend fun PlayerRuntimeController.enrichDescriptionFromTmdb(id: String
         state.copy(
             poster = state.poster ?: enrichment.poster.takeIf { settings.useArtwork },
             pauseGenres = state.pauseGenres.ifEmpty { enrichment.genres },
-            pauseDirectorMembers = enrichment.directorMembers,
+            pauseDirectorMembers = mergePauseCast(state.pauseDirectorMembers, enrichment.directorMembers),
             castMembers = mergePauseCast(state.castMembers, enrichment.castMembers)
         )
     }
@@ -215,9 +213,10 @@ private suspend fun PlayerRuntimeController.enrichDescriptionFromTmdb(id: String
         val tmdbLang = normalizeLanguageCode(enrichment.language)
         if (tmdbLang != null) {
             contentLanguage = tmdbLang
-            val hasUserAudioSelection = persistedTrackPreference?.audio != null
+            val hasUserAudioSelection = persistedTrackPreference?.audio != null ||
+                (languageChoice.usesSessionTracks && rememberedTrackPreference?.audio != null)
             if (!hasUserAudioSelection) {
-                val playerSettings = playerSettingsDataStore.playerSettings.first()
+                val playerSettings = effectivePlayerSettings()
                 if (playerSettings.preferredAudioLanguage == AudioLanguageOption.ORIGINAL) {
                     val resolved = resolvePreferredAudioLanguages(
                         preferredAudioLanguage = playerSettings.preferredAudioLanguage,
@@ -509,6 +508,7 @@ internal fun PlayerRuntimeController.maybePrefetchNextEpisodeForBinge(
         source = "binge_lookahead",
         background = true,
         rank = { groups ->
+            if (languageChoice.usesSessionTracks) return@prefetch null
             // Mirror what the press SETTLES on, which is not its first
             // attempt. PlayerRuntimeControllerStreams tries
             // tryBingeGroupOnly opportunistically while the scrape is still
@@ -535,95 +535,13 @@ internal fun PlayerRuntimeController.maybePrefetchNextEpisodeForBinge(
             )
         }
     )
-    maybeStartNextEpisodeThumbnails(type, nextVideo.id, nextVideo.season, nextVideo.episode)
-    maybePrepareNextEpisodeFromAccount(type, nextVideo.id, nextVideo.season, nextVideo.episode)
-}
-
-/**
- * Gets the next episode's link ahead of the press when its release is already in the Real-Debrid or AllDebrid
- * account (a season pack), so the next episode starts without the add step. Nothing new is added.
- */
-internal fun PlayerRuntimeController.maybePrepareNextEpisodeFromAccount(
-    type: String,
-    videoId: String,
-    season: Int?,
-    episode: Int?
-) {
-    if (!NextEpisodeAccountLinks.mayTry(videoId)) return
-    val selection = com.nuvio.tv.core.stream.StreamPrefetchCache.selectionFor(type, videoId, season, episode) ?: return
-    NextEpisodeAccountLinks.markTried(videoId)
-    scope.launch {
-        runCatching { directDebridResolver.prepareFromAccount(selection.winner, season, episode) }
-    }
-}
-
-private object NextEpisodeAccountLinks {
-    private val tried = java.util.Collections.synchronizedSet(LinkedHashSet<String>())
-    private var lastLookAtMs = 0L
-
-    @Synchronized
-    fun mayTry(videoId: String): Boolean {
-        if (videoId in tried) return false
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (now - lastLookAtMs < 10_000L) return false
-        lastLookAtMs = now
-        return true
-    }
-
-    fun markTried(videoId: String) {
-        if (tried.size > 50) tried.clear()
-        tried += videoId
-    }
-}
-
-/**
- * Makes the next episode's seek thumbnails in the background once the lookahead has ranked its sources.
- * This fetches the winner's playable link ahead of the press. The press usually picks the same release;
- * if not, the thumbnails go unused.
- */
-internal fun PlayerRuntimeController.maybeStartNextEpisodeThumbnails(
-    type: String,
-    videoId: String,
-    season: Int?,
-    episode: Int?
-) {
-    if (_exoPlayer == null) return
-    if (nextEpisodeThumbsFailedFor == videoId || NextEpisodeThumbs.attempted(videoId)) return
-    val now = android.os.SystemClock.elapsedRealtime()
-    if (now - nextEpisodeThumbsLookAtMs < 10_000L) return
-    nextEpisodeThumbsLookAtMs = now
-    val selection = com.nuvio.tv.core.stream.StreamPrefetchCache.selectionFor(type, videoId, season, episode) ?: return
-    scope.launch {
-        val mode = runCatching { SeekThumbnailPreferences.mode(context) }.getOrNull() ?: return@launch
-        if (mode == SeekThumbMode.OFF) return@launch
-        val winner = selection.winner
-        val resolved = if (directDebridResolver.shouldResolveToPlayableStream(winner)) {
-            // A resolved link is cached by the resolver; a failed lookup is not repeated for this episode.
-            val result = directDebridResolver.resolveToPlayableStream(winner, season, episode, mayAddToAccount = false)
-            (result as? com.nuvio.tv.core.debrid.DirectDebridPlayableResult.Success)?.stream ?: run {
-                nextEpisodeThumbsFailedFor = videoId
-                return@launch
-            }
-        } else {
-            winner
-        }
-        if (resolved.isTorrent()) return@launch
-        val url = resolved.getStreamUrl()?.takeIf { isThumbnailSource(it) } ?: return@launch
-        val headers = if (resolved === winner) winner.behaviorHints?.proxyHeaders?.request.orEmpty() else emptyMap()
-        android.util.Log.i("ThumbNext", "lookahead winner for $videoId resolved")
-        NextEpisodeThumbs.start(
-            context = context,
-            source = ThumbSource(url, headers, identity = videoId),
-            allow4K = mode == SeekThumbMode.ALL,
-            playerProvider = { _exoPlayer }
-        )
-    }
 }
 
 /** How much of the episode may remain when the lookahead prefetch fires. */
 private const val BINGE_LOOKAHEAD_TRIGGER_MS = 6L * 60L * 1000L
 
 internal fun PlayerRuntimeController.evaluatePostPlayOverlayVisibility(positionMs: Long, durationMs: Long) {
+    if (isPlayingDiscExtra) return
     if (_playbackTimeline.value.isLive) return
     maybePrefetchNextEpisodeForBinge(positionMs, durationMs)
     if (!hasRenderedFirstFrame) return
@@ -736,6 +654,7 @@ internal fun PlayerRuntimeController.showStreamSourceIndicator(stream: Stream) {
 }
 
 internal fun PlayerRuntimeController.updateActiveSkipInterval(positionMs: Long) {
+    if (!allowsSharedTimeline) return
     if (skipIntervals.isEmpty()) {
         if (_uiState.value.activeSkipInterval != null) {
             _uiState.update { it.copy(activeSkipInterval = null, skipIntervalDismissed = false) }

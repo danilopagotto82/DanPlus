@@ -10,6 +10,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppRootRoutesTest {
+    @Test fun `Para Voce can be hidden from the root menu`() {
+        assertFalse(Screen.Scout.route in appRootRoutes(discoverInSidebar = false, calendarInMenu = false, scoutInMenu = false))
+    }
     @Test fun `a hidden Calendar is not a menu page, so Back from it goes Home`() {
         assertTrue(Screen.Calendar.route in appRootRoutes(discoverInSidebar = false, calendarInMenu = true))
         assertFalse(Screen.Calendar.route in appRootRoutes(discoverInSidebar = false, calendarInMenu = false))
@@ -18,12 +21,17 @@ class AppRootRoutesTest {
     @Test fun `the other menu pages stay root pages`() {
         assertEquals(
             setOf(
-                Screen.Home.route, Screen.Search.route, Screen.Library.route,
+                Screen.Home.route, Screen.Search.route, Screen.Scout.route, Screen.Library.route,
                 Screen.DanexusRecommendations.route, Screen.Settings.route, Screen.Discover.route
             ),
             appRootRoutes(discoverInSidebar = true, calendarInMenu = false)
         )
         assertFalse(Screen.Discover.route in appRootRoutes(discoverInSidebar = false, calendarInMenu = true))
+    }
+
+    @Test fun ordemCertaMenuDependsOnLoadedProfileCatalog() {
+        assertFalse(Screen.OrdemCerta.route in appRootRoutes(false,false))
+        assertTrue(Screen.OrdemCerta.route in appRootRoutes(false,false,ordemCertaInMenu = true))
     }
 
     @Test fun `the Search button opens search outside the player and before sign-in`() {

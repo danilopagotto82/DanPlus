@@ -78,9 +78,11 @@ class ScoutMixCatalogProvider @Inject constructor(
         val today = java.time.LocalDate.now()
         ScoutReadyMixes.inSeason(today)?.takeUnless { it.scoutHiddenKey(today) in hidden }?.let { season ->
             val occasion = season.occasion ?: return@let
-            val episodes = runCatching { ready.occasionEpisodes(occasion) }.getOrDefault(emptyList())
-            if (episodes.size < SCOUT_OCCASION_FEWEST) return@let
-            val shows = episodes.distinctBy { it.imdb }.shuffled(kotlin.random.Random(scoutReadyWeekSeed()))
+            val episodes = try { ready.occasionEpisodes(occasion) }
+                catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (_: Exception) { emptyList() }
+            val chosen = scoutOccasionSelection(occasion, episodes, false, scoutReadyWeekSeed()) ?: return@let
+            val shows = chosen.values.map { it.first() }.shuffled(kotlin.random.Random(scoutReadyWeekSeed()))
             if (shows.isEmpty()) return@let
             val lead = shows.firstNotNullOfOrNull { it.backdrop }
             val posters = shows.mapNotNull { it.poster }
@@ -95,7 +97,9 @@ class ScoutMixCatalogProvider @Inject constructor(
                     tileShape = PosterShape.LANDSCAPE,
                     scoutMix = ScoutMixTile(
                         kind = kind,
-                        shows = local.getString(R.string.scout_premix_in_season),
+                        shows = if (occasion == ScoutOccasion.EASTER)
+                            local.getString(R.string.scout_premix_short_selection, chosen.values.sumOf { it.size })
+                        else local.getString(R.string.scout_premix_in_season),
                         about = local.getString(R.string.scout_premix_desc_occasion, calendarNameList(names, local.resources.configuration.locales[0]) { it.joinToString(", ") }),
                         genre = null,
                         logos = emptyList(),

@@ -57,6 +57,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import com.nuvio.tv.core.scout.ask.ASK_PAIRING_MAX_REPLY
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -114,6 +115,10 @@ import com.nuvio.tv.ui.screens.home.MODERN_LANDSCAPE_LOGO_GRADIENT
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.tv.material3.Border
 import androidx.tv.material3.Card
 import androidx.tv.material3.CardDefaults
@@ -159,9 +164,19 @@ fun AskScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
 
-    DisposableEffect(Unit) {
-        viewModel.startPhonePage()
-        onDispose { viewModel.stopPhonePage() }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) viewModel.stopPhonePage()
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            viewModel.stopPhonePage()
+        }
+    }
+    LaunchedEffect(state.stage) {
+        if (state.stage != AskStage.CHOOSE_AI) viewModel.stopPhonePage()
     }
     BackHandler {
         when (state.stage) {
@@ -173,7 +188,10 @@ fun AskScreen(
     }
 
     Box(Modifier.fillMaxSize().background(NuvioTheme.colors.Background)) {
-        when (state.stage) {
+        if (!state.ownerValid) {
+            Text(stringResource(R.string.scout_ai_owner_changed), modifier = Modifier.align(Alignment.Center),
+                color = NuvioTheme.colors.TextSecondary)
+        } else when (state.stage) {
             AskStage.CHOOSE_AI -> ChooseAiContent(state, viewModel)
             AskStage.ASK -> AskContent(state, viewModel)
             AskStage.THINKING -> ThinkingContent(state)
@@ -372,7 +390,7 @@ private fun PhoneCard(state: AskUiState) {
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xxs)) {
             Text(stringResource(R.string.scout_question_phone_title), style = MaterialTheme.typography.labelLarge, color = NuvioTheme.colors.TextPrimary)
-            Text(state.phoneError ?: stringResource(R.string.scout_question_phone_hint), style = MaterialTheme.typography.labelMedium, color = NuvioTheme.colors.TextSecondary)
+            Text(stringResource(R.string.scout_ai_pairing_ask_hint), style = MaterialTheme.typography.labelMedium, color = NuvioTheme.colors.TextSecondary)
         }
     }
 }
@@ -410,6 +428,14 @@ private fun AskContent(state: AskUiState, viewModel: AskViewModel) {
         val index = removedAt ?: return@LaunchedEffect
         removedAt = null
         askSpotAfterRemoval(index, asked.size, home)?.let { requester(it).requestFocusAfterFrames() }
+    }
+
+    LaunchedEffect(state.phonePrompt) {
+        val incoming = state.phonePrompt ?: return@LaunchedEffect
+        input.slots.typed = incoming
+        input.slots.heard = null
+        viewModel.consumePhonePrompt()
+        viewModel.ask(incoming)
     }
 
     AskBackdrop(state.starters.getOrNull(backdropAt)?.meta?.background)
@@ -736,6 +762,33 @@ private fun ChooseAiContent(state: AskUiState, viewModel: AskViewModel) {
     fun requester(provider: AskProvider) = requesters.getOrPut(provider) { FocusRequester() }
     val test = remember { FocusRequester() }
     val hasKey = state.selected in state.keys.configs
+    var localKey by remember(state.selected) { mutableStateOf("") }
+    var sealedReply by remember(state.selected, state.phoneQr) { mutableStateOf("") }
+    val pairingReply = remember { FocusRequester() }
+    val autoAction = remember { FocusRequester() }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val qrAvailable = viewModel.phonePairingAvailable && state.selected != AskProvider.OTHER
+    var manualMode by remember(state.selected) { mutableStateOf(!qrAvailable) }
+    var qrRequested by remember(state.selected) { mutableStateOf(false) }
+    LaunchedEffect(state.selected, manualMode, qrAvailable, lifecycle) {
+        if (qrAvailable && !manualMode) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            qrRequested = false
+            delay(350) // do not issue listeners while the remote is rapidly crossing providers
+            qrRequested = true
+            viewModel.startPhonePage()
+            kotlinx.coroutines.awaitCancellation()
+        }
+    }
+    fun manualEntry() {
+        manualMode = true
+        viewModel.stopPhonePage()
+    }
+    LaunchedEffect(state.phoneQr, state.phoneAutomatic, state.phoneReplyReady) {
+        if (state.phoneAutomatic && state.phoneReplyReady)
+            runCatching { autoAction.requestFocus() }
+        else if (!state.phoneAutomatic && state.phoneQr != null)
+            runCatching { pairingReply.requestFocus() }
+    }
     LaunchedEffect(state.keys.configs.size) { runCatching { requester(state.selected).requestFocus() } }
 
     val background = NuvioTheme.colors.Background
@@ -770,7 +823,7 @@ private fun ChooseAiContent(state: AskUiState, viewModel: AskViewModel) {
                         modifier = Modifier
                             .focusRequester(requester(provider))
                             .focusProperties {
-                                end = if (hasKey) test else FocusRequester.Cancel
+                                end = if (hasKey || state.selected != AskProvider.OTHER) test else FocusRequester.Cancel
                                 start = FocusRequester.Cancel
                             }
                     )
@@ -782,23 +835,108 @@ private fun ChooseAiContent(state: AskUiState, viewModel: AskViewModel) {
             modifier = Modifier.weight(1f).askGlass(shape).padding(NuvioTheme.spacing.xl),
             verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.md)
         ) {
-            state.phoneQr?.let {
-                Image(
-                    bitmap = it.asImageBitmap(),
-                    contentDescription = stringResource(R.string.cd_qr_code),
-                    modifier = Modifier.size(150.dp).clip(RoundedCornerShape(NuvioTheme.radii.sm))
-                )
-            }
-            Text(
-                stringResource(R.string.scout_ai_add_title, if (state.selected == AskProvider.OTHER) stringResource(R.string.scout_ai_other) else state.selected.displayName()),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = NuvioTheme.colors.TextPrimary
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xxs)) {
-                listOf(R.string.scout_ai_step_1, R.string.scout_ai_step_2, R.string.scout_ai_step_3).forEachIndexed { index, step ->
-                    Text("${index + 1}. ${stringResource(step)}", style = MaterialTheme.typography.bodyMedium, color = NuvioTheme.colors.TextSecondary)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.md),
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
+                ) {
+                    Text(
+                        stringResource(R.string.scout_ai_add_title, if (state.selected == AskProvider.OTHER) stringResource(R.string.scout_ai_other) else state.selected.displayName()),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = NuvioTheme.colors.TextPrimary
+                    )
+                    state.phoneQr?.let {
+                        Text(
+                            stringResource(R.string.scout_ai_pairing_instruction),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = NuvioTheme.colors.TextSecondary
+                        )
+                    }
                 }
+                state.phoneQr?.let {
+                    Box(
+                        modifier = Modifier
+                            .background(Color.White, RoundedCornerShape(10.dp))
+                            .padding(8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            bitmap = it.asImageBitmap(),
+                            contentDescription = stringResource(R.string.cd_qr_code),
+                            modifier = Modifier.size(124.dp)
+                        )
+                    }
+                }
+            }
+            if (state.phoneAutomatic) {
+                Text(stringResource(when {
+                    state.phoneReplyReady -> R.string.scout_ai_pairing_auto_ready
+                    state.phoneRegistering -> R.string.scout_ai_pairing_auto_registering
+                    else -> R.string.scout_ai_pairing_auto_waiting
+                }), style = MaterialTheme.typography.bodyMedium, color = NuvioTheme.colors.TextSecondary)
+                Row(horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)) {
+                    if (state.phoneReplyReady) {
+                        AskButton(stringResource(R.string.scout_ai_pairing_confirm), viewModel::approveAutomaticPhoneReply,
+                            Modifier.focusRequester(autoAction).then(if (hasKey) Modifier else Modifier.focusRequester(test)))
+                    }
+                    AskButton(stringResource(R.string.scout_ai_manual_entry), { manualEntry() },
+                        if (state.phoneReplyReady) Modifier else Modifier.focusRequester(autoAction).then(if (hasKey) Modifier else Modifier.focusRequester(test)))
+                }
+            } else if (state.phoneQr != null) {
+                Text(stringResource(R.string.scout_ai_pairing_instruction), style = MaterialTheme.typography.bodyMedium,
+                    color = NuvioTheme.colors.TextSecondary)
+                OutlinedTextField(value = sealedReply, onValueChange = { sealedReply = it.take(ASK_PAIRING_MAX_REPLY) },
+                    label = { Text(stringResource(R.string.scout_ai_pairing_reply)) },
+                    modifier = Modifier.fillMaxWidth().focusRequester(pairingReply).then(if (hasKey) Modifier else Modifier.focusRequester(test)),
+                    singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password))
+                Row(horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)) {
+                    AskButton(stringResource(R.string.scout_ai_pairing_confirm), {
+                        val reply = sealedReply
+                        sealedReply = ""
+                        viewModel.approvePhoneReply(reply)
+                    }, enabled = sealedReply.isNotBlank() && !state.testing)
+                    AskButton(stringResource(R.string.scout_ai_manual_entry), { manualEntry() })
+                }
+            } else if (state.selected != AskProvider.OTHER && qrAvailable && !manualMode) {
+                if (!qrRequested) Text(stringResource(R.string.scout_ai_qr_preparing),
+                    style = MaterialTheme.typography.bodyMedium, color = NuvioTheme.colors.TextSecondary)
+                else if (state.phoneError != null) Text(stringResource(R.string.scout_ai_qr_retry_hint),
+                    style = MaterialTheme.typography.bodyMedium, color = NuvioTheme.colors.TextSecondary)
+                AskButton(stringResource(R.string.scout_ai_manual_entry), { manualEntry() },
+                    Modifier.then(if (hasKey) Modifier else Modifier.focusRequester(test)))
+                if (qrRequested || state.phoneError != null) AskButton(stringResource(R.string.scout_ai_pairing_start),
+                    viewModel::startPhonePage, enabled = !state.testing)
+            } else if (state.selected != AskProvider.OTHER) {
+                OutlinedTextField(value = localKey, onValueChange = { localKey = it.take(1024) },
+                    label = { Text(stringResource(R.string.scout_ai_key_local_label)) },
+                    modifier = Modifier.fillMaxWidth().then(if (hasKey) Modifier else Modifier.focusRequester(test)),
+                    singleLine = true,
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password))
+                AskButton(stringResource(R.string.scout_ai_key_local_save), {
+                    val key = localKey
+                    localKey = ""
+                    viewModel.saveLocalKey(key)
+                }, enabled = localKey.isNotBlank() && !state.testing)
+                if (viewModel.phonePairingAvailable) {
+                    AskButton(stringResource(R.string.scout_ai_pairing_start), {
+                        localKey = ""
+                        manualMode = false
+                    }, enabled = !state.testing)
+                } else {
+                    Text(stringResource(R.string.scout_ai_qr_held), style = MaterialTheme.typography.bodyMedium,
+                        color = NuvioTheme.colors.TextSecondary)
+                }
+            } else {
+                Text(stringResource(R.string.scout_ai_custom_held), style = MaterialTheme.typography.bodyMedium,
+                    color = NuvioTheme.colors.TextSecondary)
             }
             state.phoneError?.let { Text(it, style = scoutReadingStyle(), color = NuvioTheme.colors.Error) }
             state.testMessage?.let { message ->
@@ -834,24 +972,23 @@ private fun ProviderRow(
     val shape = RoundedCornerShape(NuvioTheme.radii.lg)
     val secondary = NuvioTheme.colors.Secondary
     val name = if (provider == AskProvider.OTHER) stringResource(R.string.scout_ai_other) else provider.displayName()
-    val sub = stringResource(
-        when (provider) {
-            AskProvider.GEMINI -> R.string.scout_ai_gemini_line
-            AskProvider.GROQ -> R.string.scout_ai_groq_line
-            AskProvider.CHATGPT -> R.string.scout_ai_chatgpt_line
-            AskProvider.CLAUDE -> R.string.scout_ai_claude_line
-            AskProvider.OTHER -> R.string.scout_ai_other_sub
-        }
-    )
-    val badge = stringResource(
-        when {
-            inUse -> R.string.scout_ai_in_use
-            hasKey -> R.string.scout_ai_key_added
-            provider == AskProvider.OTHER -> R.string.scout_ai_advanced
-            provider.freeTier -> R.string.scout_ai_free
-            else -> R.string.scout_ai_paid
-        }
-    )
+    val sub = stringResource(when (provider) {
+        AskProvider.GEMINI -> R.string.scout_ai_plan_gemini
+        AskProvider.GROQ -> R.string.scout_ai_plan_groq
+        AskProvider.CHATGPT -> R.string.scout_ai_plan_openai
+        AskProvider.CLAUDE -> R.string.scout_ai_plan_claude
+        AskProvider.OTHER -> R.string.scout_ai_plan_other
+    })
+    val warningColor = when (provider) {
+        AskProvider.GEMINI, AskProvider.GROQ -> Color(0xFFF3D18C)
+        AskProvider.CHATGPT, AskProvider.CLAUDE, AskProvider.OTHER -> Color(0xFFFFB58F)
+    }
+    val badge = when {
+        inUse -> stringResource(R.string.scout_ai_in_use)
+        hasKey -> stringResource(R.string.scout_ai_key_added)
+        provider == AskProvider.OTHER -> stringResource(R.string.scout_ai_advanced)
+        else -> null
+    }
     val focusFill = secondary.copy(alpha = .22f)
     AskCard(
         onClick = onClick,
@@ -868,9 +1005,9 @@ private fun ProviderRow(
             ProviderMark(provider, 36.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xxs)) {
                 Text(name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                Text(sub, style = MaterialTheme.typography.bodySmall, color = NuvioTheme.colors.TextSecondary)
+                Text(sub, style = MaterialTheme.typography.bodySmall, color = warningColor)
             }
-            if (inUse) {
+            if (inUse && badge != null) {
                 Text(
                     badge,
                     style = MaterialTheme.typography.labelMedium,
@@ -878,7 +1015,7 @@ private fun ProviderRow(
                     color = NuvioTheme.colors.OnSecondary,
                     modifier = Modifier.background(secondary, RoundedCornerShape(NuvioTheme.radii.xl)).padding(horizontal = NuvioTheme.spacing.sm, vertical = NuvioTheme.spacing.xxs)
                 )
-            } else {
+            } else if (badge != null) {
                 Text(badge, style = MaterialTheme.typography.bodySmall, color = NuvioTheme.colors.TextSecondary)
             }
         }

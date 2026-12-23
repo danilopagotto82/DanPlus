@@ -125,6 +125,7 @@ fun ScoutMixScreen(
     val gone by viewModel.gone.collectAsStateWithLifecycle()
     val pickSources by viewModel.pickSources.collectAsStateWithLifecycle()
     val savedAs by viewModel.savedAs.collectAsStateWithLifecycle()
+    val previewSelection by viewModel.previewSelection.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
@@ -325,7 +326,7 @@ fun ScoutMixScreen(
                     }
                 )
                 val tiles = remember(state.tabShow, episode, state.coming, state.showEpisodes) {
-                    if (state.tabShow == null) mixQueueTiles(episode, state.coming) else state.showEpisodes.distinctBy { it.key }
+                    if (state.tabShow == null) viewModel.preview(previewSelection) else state.showEpisodes.distinctBy { it.key }
                 }
                 LazyRow(
                     modifier = Modifier.fillMaxWidth().height(tileHeight + NuvioTheme.spacing.md),
@@ -414,12 +415,12 @@ private fun MixEpisodeText(episode: ScoutMixPick.Episode, loading: Boolean, coun
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier.fillMaxWidth(.62f)
     )
-    Text(
+    com.nuvio.tv.ui.components.AutoScrollingText(
         text = episode.video.overview?.takeIf(String::isNotBlank) ?: episode.meta.description.orEmpty(),
         style = MaterialTheme.typography.bodyMedium,
         color = NuvioTheme.colors.TextPrimary,
         maxLines = if (compact) 1 else 2,
-        overflow = TextOverflow.Ellipsis,
+        autoScrollEnabled = true,
         modifier = Modifier.fillMaxWidth(.5f)
     )
     val runtime = formatHeroRuntime(episode.video.runtime?.let { "$it min" } ?: episode.meta.runtime)
@@ -527,14 +528,13 @@ private fun MixTile(
                     .padding(bottom = NuvioTheme.spacing.xs)
             )
         } else {
-            Text(
+            com.nuvio.tv.ui.components.AutoScrollingText(
                 text = name,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center),
                 color = NuvioTheme.colors.TextPrimary,
-                textAlign = TextAlign.Center,
                 maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.align(logoAlignment).padding(NuvioTheme.spacing.md)
+                autoScrollEnabled = focused,
+                modifier = Modifier.align(logoAlignment).fillMaxWidth().padding(NuvioTheme.spacing.md)
             )
         }
         badge(focused)

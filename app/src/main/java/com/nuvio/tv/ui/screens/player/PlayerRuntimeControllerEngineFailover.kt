@@ -27,6 +27,7 @@ internal fun PlayerRuntimeController.maybeAutoSwitchInternalPlayerOnStartupError
         (currentInternalPlayerEngine == InternalPlayerEngine.AUTO && mpvView != null)
     if (!mpvActive) return false
     val targetEngine = InternalPlayerEngine.EXOPLAYER
+    val startPositionMs = captureSourceSwitchPosition()
     beginSwitchTraceSession(reason = "startup-failover", targetEngine = targetEngine)
     logSwitchTrace(
         stage = "startup-failover-trigger",
@@ -61,7 +62,8 @@ internal fun PlayerRuntimeController.maybeAutoSwitchInternalPlayerOnStartupError
         url = currentStreamUrl,
         headers = currentHeaders,
         overrideInternalPlayerEngine = targetEngine,
-        allowEngineFailover = false
+        allowEngineFailover = false,
+        startPositionMs = startPositionMs
     )
     hidePlayerEngineSwitchInfoJob = scope.launch {
         delay(2200)
@@ -73,14 +75,20 @@ internal fun PlayerRuntimeController.maybeAutoSwitchInternalPlayerOnStartupError
 
 internal fun PlayerRuntimeController.switchToInternalPlayerEngine(
     targetEngine: InternalPlayerEngine,
-    reason: String = "manual-switch"
+    reason: String = "manual-switch",
+    preserveSourceFailover: Boolean = false
 ) {
     if (currentStreamUrl.isBlank()) return
+    if (discPlaybackSession?.feature != null) {
+        android.widget.Toast.makeText(context, R.string.player_disc_exoplayer, android.widget.Toast.LENGTH_SHORT).show()
+        return
+    }
+    if (!preserveSourceFailover) finishSourceFailover()
 
     beginSwitchTraceSession(reason = reason, targetEngine = targetEngine)
     val targetEngineLabel = targetEngineLabel(targetEngine)
     val switchMessage = context.getString(R.string.player_engine_switching_manual_message, targetEngineLabel)
-    val currentPosition = currentPlaybackPositionMs()?.coerceAtLeast(0L) ?: 0L
+    val currentPosition = captureSourceSwitchPosition() ?: 0L
     logSwitchTrace(
         stage = "manual-switch-trigger",
         message = "targetEngine=$targetEngine positionMs=$currentPosition " +
@@ -172,7 +180,7 @@ internal fun PlayerRuntimeController.clearPendingEngineSwitchTrackPreference() {
     pendingEngineSwitchTrackPreference = null
 }
 
-private fun PlayerRuntimeController.rememberCurrentTrackPreferenceForEngineSwitch() {
+internal fun PlayerRuntimeController.rememberCurrentTrackPreferenceForEngineSwitch() {
     val state = _uiState.value
     val sourceEngine = currentInternalPlayerEngine
     logSwitchTrace(

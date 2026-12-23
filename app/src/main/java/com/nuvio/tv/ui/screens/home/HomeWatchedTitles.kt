@@ -68,6 +68,12 @@ internal fun List<CatalogRow>.withoutListed(
 }
 
 internal fun CatalogRow.withoutWatched(ids: HomeWatchedIds, keepIds: Set<String> = emptySet()): CatalogRow {
+    val scout = com.nuvio.tv.core.scout.ScoutCatalogProvider
+    // The trusted built-in saved-theme provider already applies the inherited or local watched rule.
+    // Other add-ons and ordinary Scout recommendations still use the global Home filter.
+    if (addonId == scout.ADDON_ID && addonBaseUrl == scout.BASE_URL &&
+        catalogId.startsWith(scout.CATALOG_SAVED) &&
+        com.nuvio.tv.core.scout.ScoutSlices.supportsWatchFilter(catalogId.removePrefix(scout.CATALOG_SAVED))) return this
     if (items.isEmpty()) return this
     val kept = items.filter { it.id in keepIds || !ids.isWatched(it) }
     return if (kept.size == items.size) this else copy(items = kept)

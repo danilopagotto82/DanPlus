@@ -59,4 +59,23 @@ class UiDiagnosticsTest {
         window.record(201, 0, true)
         assertEquals(summary, window.snapshot(201))
     }
+    @Test
+    fun localDiagnosticPreviewExpiresAtFiveMinutesAndRejectsClockRollback() {
+        val preview = checkNotNull(LocalUiDiagnosticPreview.create("local metrics", 100L))
+        assertEquals("local metrics", preview.visibleAt(100L))
+        assertEquals(1L, preview.remainingMs(300099L))
+        assertEquals("local metrics", preview.visibleAt(300099L))
+        assertNull(preview.visibleAt(300100L))
+        assertNull(preview.visibleAt(400000L))
+        assertNull(preview.visibleAt(99L))
+    }
+
+    @Test
+    fun localDiagnosticPreviewRejectsMissingOversizedAndInvalidTime() {
+        assertNull(LocalUiDiagnosticPreview.create("", 0L))
+        assertNull(LocalUiDiagnosticPreview.create("  ", 0L))
+        assertNull(LocalUiDiagnosticPreview.create("x".repeat(8193), 0L))
+        assertNull(LocalUiDiagnosticPreview.create("x", -1L))
+        assertEquals("x", checkNotNull(LocalUiDiagnosticPreview.create("x", Long.MAX_VALUE)).visibleAt(Long.MAX_VALUE))
+    }
 }

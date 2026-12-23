@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
-import androidx.datastore.preferences.core.edit
+import com.nuvio.tv.core.backup.editWithRestore as edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
@@ -16,13 +16,24 @@ import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import javax.inject.Inject
 import javax.inject.Singleton
 
 private val Context.profileDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "profile_settings",
     corruptionHandler = ReplaceFileCorruptionHandler { ex ->
+        if (com.nuvio.tv.core.backup.OnlineRestoreWindow.protecting) throw ex
         android.util.Log.e("ProfileDataStore", "DataStore corrupted: ${ex.message} — resetting to empty")
         emptyPreferences()
     }
@@ -34,6 +45,10 @@ class ProfileDataStore @Inject constructor(
     private val moshi: Moshi
 ) {
     private val dataStore = context.profileDataStore
+    private val remoteProfileReplacement = Mutex()
+
+    internal suspend fun <T> withStableBackupProfiles(action: suspend () -> T): T =
+        remoteProfileReplacement.withLock { action() }
 
     private val profilesJsonKey = stringPreferencesKey("profiles_json")
     private val activeProfileIdKey = intPreferencesKey("active_profile_id")
@@ -50,6 +65,28 @@ class ProfileDataStore @Inject constructor(
             parseProfiles(json)
         } else {
             listOf(defaultPrimaryProfile())
+        }
+    }
+
+    internal suspend fun recoveryProfiles(): List<UserProfile> {
+        val json = checkNotNull(dataStore.data.first()[profilesJsonKey])
+        val profiles = checkNotNull(moshi.adapter<List<ProfileJson>>(profileListType).fromJson(json)).map { it.toDomain() }
+        check(profiles.isNotEmpty() && profiles.map { it.id }.distinct().size == profiles.size && profiles.all { it.id > 0 })
+        return profiles
+    }
+
+    internal suspend fun renameRecoveryProfile(slot: Int, remoteId: String, name: String) {
+        require(name.isNotBlank() && name.length <= 128)
+        dataStore.edit { prefs ->
+            val profiles = Json.parseToJsonElement(checkNotNull(prefs[profilesJsonKey])) as JsonArray
+            val index = profiles.indices.single {
+                val profile = profiles[it].jsonObject
+                profile.getValue("id").jsonPrimitive.int == slot &&
+                    profile["serverProfileId"]?.jsonPrimitive?.content == remoteId
+            }
+            prefs[profilesJsonKey] = JsonArray(profiles.mapIndexed { i, profile ->
+                if (i == index) JsonObject(profile.jsonObject + ("name" to JsonPrimitive(name))) else profile
+            }).toString()
         }
     }
 
@@ -133,7 +170,7 @@ class ProfileDataStore @Inject constructor(
     internal suspend fun replaceAllProfilesIfCurrent(
         profiles: List<UserProfile>,
         isCurrent: () -> Boolean
-    ): Boolean {
+    ): Boolean = remoteProfileReplacement.withLock {
         var replaced = false
         dataStore.edit { prefs ->
             if (!isCurrent()) return@edit
@@ -147,7 +184,7 @@ class ProfileDataStore @Inject constructor(
             }
             replaced = true
         }
-        return replaced
+        replaced
     }
 
     suspend fun clearAll() {

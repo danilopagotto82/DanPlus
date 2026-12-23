@@ -1,5 +1,13 @@
 package com.nuvio.tv.data.simkl
 
+import com.nuvio.tv.core.profile.ProfileManager
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runTest
@@ -124,7 +132,7 @@ class SimklAuthRepositoryTest {
     }
 
     @Test
-    fun `disconnect removes identity pin and access token`() {
+    fun `disconnect removes identity pin and access token`() = runTest {
         val harness = Harness()
         harness.storage.completePinAuthorization("token", harness.storage.currentScope())
         harness.storage.saveIdentity("viewer", 42)
@@ -152,7 +160,7 @@ class SimklAuthRepositoryTest {
     }
 
     @Test
-    fun `delayed unauthorized response cannot disconnect the newly active profile`() {
+    fun `delayed unauthorized response cannot disconnect the newly active profile`() = kotlinx.coroutines.runBlocking {
         val harness = Harness(response(401))
         harness.storage.completePinAuthorization("profile-one-token", harness.storage.currentScope())
         harness.storage.switchProfile(2)
@@ -169,9 +177,61 @@ class SimklAuthRepositoryTest {
         assertNull(harness.storage.state.value.error)
     }
 
+    @Test
+    fun `stale scope cannot cancel the next profile PIN or disconnect its account`() = runTest {
+        val harness = Harness()
+        val owner = harness.storage.currentScope()
+        harness.storage.switchProfile(2)
+        val nextScope = harness.storage.currentScope()
+        harness.storage.completePinAuthorization("profile-two", nextScope)
+        val pending = session()
+        harness.storage.savePinSession(pending, nextScope)
+
+        assertFalse(harness.repository.cancelPinAuth(owner))
+        assertFalse(harness.repository.disconnect(owner))
+        assertEquals(pending, harness.storage.state.value.pinSession)
+        assertTrue(harness.storage.state.value.isAuthenticated)
+        assertTrue(harness.engine.requests.isEmpty())
+    }
+
+    @Test
+    fun `late PIN approval fails at selection boundary even while credential scope is unchanged`() = runTest {
+        val revision = MutableStateFlow(0L)
+        val selected = MutableStateFlow(1)
+        val profiles = mockk<ProfileManager> {
+            every { selectionMutex } returns Mutex()
+            every { profileSelectionRevision } returns revision
+            coEvery { savedActiveProfileId() } coAnswers { selected.value }
+        }
+        val harness = Harness(
+            response(200, """{"result":"OK","access_token":"fixture"}"""),
+            profiles = profiles
+        )
+        val owner = harness.storage.currentScope()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        harness.storage.savePinSession(session())
+        harness.engine.beforeResponse = {
+            entered.complete(Unit)
+            release.await()
+        }
+
+        val poll = async { harness.repository.pollPin(owner) }
+        entered.await()
+        selected.value = 2
+        revision.value++
+        release.complete(Unit)
+
+        assertEquals(owner, harness.storage.currentScope())
+        assertEquals(SimklPinPollResult.Invalidated, poll.await())
+        assertFalse(harness.storage.state.value.isAuthenticated)
+        assertEquals(1, harness.engine.requests.size)
+    }
+
     private class Harness(
         vararg responses: SimklRawHttpResponse,
-        configuration: SimklApiConfiguration = SimklApiConfiguration("client-id", "nuvio", "1.0")
+        configuration: SimklApiConfiguration = SimklApiConfiguration("client-id", "nuvio", "1.0"),
+        profiles: ProfileManager? = null
     ) {
         var now = 0L
         val engine = RecordingEngine(*responses)
@@ -180,6 +240,7 @@ class SimklAuthRepositoryTest {
             engine = engine,
             configuration = configuration,
             authorization = storage::authorization,
+            isCurrentScope = storage::isCurrent,
             onUnauthorized = { authorization ->
                 storage.clearAuth(
                     error = SimklAuthError.AUTHORIZATION_REVOKED,
@@ -191,15 +252,18 @@ class SimklAuthRepositoryTest {
             sleep = { now += it },
             retryJitterMs = { 0L }
         )
-        val repository = SimklAuthRepository(client, configuration, storage) { now }
+        val repository = SimklAuthRepository(client, configuration, storage, profiles) { now }
     }
 
-    private class FakeStorage : SimklAuthStorage {
+    internal class FakeStorage : SimklAuthStorage {
         private val profiles = mutableMapOf(1 to StoredProfile())
         private val mutableState = MutableStateFlow(SimklAuthState())
         private var activeProfileId = 1
         private var generation = 0L
         override val state: StateFlow<SimklAuthState> = mutableState
+        private val mutableScopedAuth = MutableStateFlow(SimklScopedAuth(currentScope(), mutableState.value))
+        override val scopedAuth: StateFlow<SimklScopedAuth> = mutableScopedAuth
+        override val scopeMutex = Mutex()
 
         override fun currentScope() = SimklAuthScope(activeProfileId, generation)
 
@@ -220,7 +284,10 @@ class SimklAuthRepositoryTest {
                 profile.state = profile.state.copy(pinSession = null, error = error)
             }
 
-        override fun completePinAuthorization(token: String, scope: SimklAuthScope): Boolean =
+        override suspend fun completePinAuthorization(
+            token: String, scope: SimklAuthScope, expectedSession: SimklPinSession?
+        ): Boolean = scopeMutex.withLock {
+            if (expectedSession != null && state.value.pinSession != expectedSession) return@withLock false
             mutate(scope) { profile ->
                 profile.token = token
                 profile.state = profile.state.copy(
@@ -229,20 +296,23 @@ class SimklAuthRepositoryTest {
                     error = null
                 )
             }
+        }
 
-        override fun saveIdentity(
+        override suspend fun saveIdentity(
             username: String?,
             accountId: Long?,
             settingsActivityWatermark: String?,
             scope: SimklAuthScope
-        ): Boolean = mutate(scope) { profile ->
-            profile.state = profile.state.copy(
-                username = username,
-                accountId = accountId,
-                hasFetchedUserSettings = true,
-                settingsActivityWatermark = settingsActivityWatermark
-                    ?: profile.state.settingsActivityWatermark
-            )
+        ): Boolean = scopeMutex.withLock {
+            mutate(scope) { profile ->
+                profile.state = profile.state.copy(
+                    username = username,
+                    accountId = accountId,
+                    hasFetchedUserSettings = true,
+                    settingsActivityWatermark = settingsActivityWatermark
+                        ?: profile.state.settingsActivityWatermark
+                )
+            }
         }
 
         override fun recordSettingsActivityWatermark(
@@ -252,19 +322,19 @@ class SimklAuthRepositoryTest {
             profile.state = profile.state.copy(settingsActivityWatermark = watermark)
         }
 
-        override fun clearAuth(
+        override suspend fun clearAuth(
             error: SimklAuthError?,
             scope: SimklAuthScope,
             expectedAccessToken: String?
-        ): Boolean {
-            if (!isCurrent(scope)) return false
+        ): Boolean = scopeMutex.withLock {
+            if (!isCurrent(scope)) return@withLock false
             val profile = currentProfile()
-            if (expectedAccessToken != null && profile.token != expectedAccessToken) return false
+            if (expectedAccessToken != null && profile.token != expectedAccessToken) return@withLock false
             profile.token = null
             profile.state = SimklAuthState(error = error)
             generation += 1L
             publish()
-            return true
+            true
         }
 
         override fun removeProfile(profileId: Int) {
@@ -283,7 +353,7 @@ class SimklAuthRepositoryTest {
             publish()
         }
 
-        fun switchProfile(profileId: Int) {
+        suspend fun switchProfile(profileId: Int) = scopeMutex.withLock {
             if (profileId != activeProfileId) {
                 activeProfileId = profileId
                 generation += 1L
@@ -302,7 +372,9 @@ class SimklAuthRepositoryTest {
         }
 
         private fun publish() {
-            mutableState.value = currentProfile().state
+            val state = currentProfile().state
+            mutableScopedAuth.value = SimklScopedAuth(currentScope(), state)
+            mutableState.value = state
         }
 
         private data class StoredProfile(
@@ -314,7 +386,7 @@ class SimklAuthRepositoryTest {
     private class RecordingEngine(vararg responses: SimklRawHttpResponse) : SimklHttpEngine {
         private val responses = ArrayDeque(responses.toList())
         val requests = mutableListOf<Request>()
-        var beforeResponse: ((Int) -> Unit)? = null
+        var beforeResponse: (suspend (Int) -> Unit)? = null
 
         override suspend fun execute(
             method: String,

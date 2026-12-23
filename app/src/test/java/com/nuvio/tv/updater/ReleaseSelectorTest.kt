@@ -30,4 +30,13 @@ class ReleaseSelectorTest {
             assertEquals(UpdateChannel.BETA, UpdateChannel.fromStoredValue(value))
         assertEquals(UpdateChannel.BETA, UpdateChannel.defaultForVersion("1.0.0"))
     }
+    @Test fun installedNotesRequireExactlyOneMatchingVersionMarker() {
+        val body = "# DanPlus\nNovidades\n<!-- nuvio-fork-version-code: 1660 -->"
+        assertEquals("# DanPlus\nNovidades", ReleaseSelector.installedNotes(body,1660))
+        assertEquals("", ReleaseSelector.installedNotes(body,1661))
+        assertEquals("", ReleaseSelector.installedNotes("# Sem marcador",1660))
+        assertEquals("", ReleaseSelector.installedNotes(body + "\n<!-- nuvio-fork-version-code: 1660 -->",1660))
+        assertEquals("", ReleaseSelector.installedNotes(body + "\n<!-- NUVIO-FORK-VERSION-CODE: 2 -->",1660))
+        assertEquals("", ReleaseSelector.installedNotes("x".repeat(256001) + body,1660))
+    }
 }

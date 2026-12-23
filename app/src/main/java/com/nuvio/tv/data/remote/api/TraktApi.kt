@@ -39,6 +39,7 @@ import com.nuvio.tv.data.remote.dto.trakt.TraktWatchedShowItemDto
 import com.nuvio.tv.data.remote.dto.trakt.TraktHiddenItemDto
 import com.nuvio.tv.data.remote.dto.trakt.TraktRatingItemDto
 import com.nuvio.tv.data.remote.dto.trakt.TraktRatingsRequestDto
+import com.nuvio.tv.data.remote.dto.trakt.TraktRatingsMutationResponseDto
 import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.DELETE
@@ -50,24 +51,37 @@ import retrofit2.http.Path
 import retrofit2.http.PUT
 import retrofit2.http.Query
 
+// The API's verification URL is authoritative; never append the device code to
+// an undocumented URL path or allow another host to receive the activation QR.
+internal fun traktVerificationUrl(value: String?): String {
+    val fallback = "https://auth.trakt.tv/activate"
+    val uri = runCatching { java.net.URI(value?.trim().orEmpty()) }.getOrNull()
+        ?: return fallback
+    val host = uri.host?.lowercase(java.util.Locale.ROOT)
+    return if (uri.scheme.equals("https", ignoreCase = true) &&
+        host in setOf("auth.trakt.tv", "trakt.tv", "www.trakt.tv", "app.trakt.tv") &&
+        uri.rawUserInfo == null && (uri.port == -1 || uri.port == 443)) uri.toASCIIString()
+    else fallback
+}
+
 interface TraktApi {
 
-    @POST("oauth/device/code")
+    @POST("https://auth.trakt.tv/oauth/device/code")
     suspend fun requestDeviceCode(
         @Body body: TraktDeviceCodeRequestDto
     ): Response<TraktDeviceCodeResponseDto>
 
-    @POST("oauth/device/token")
+    @POST("https://auth.trakt.tv/oauth/device/token")
     suspend fun requestDeviceToken(
         @Body body: TraktDeviceTokenRequestDto
     ): Response<TraktTokenResponseDto>
 
-    @POST("oauth/token")
+    @POST("https://auth.trakt.tv/oauth/token")
     suspend fun refreshToken(
         @Body body: TraktRefreshTokenRequestDto
     ): Response<TraktTokenResponseDto>
 
-    @POST("oauth/revoke")
+    @POST("https://auth.trakt.tv/oauth/revoke")
     suspend fun revokeToken(
         @Body body: TraktRevokeRequestDto
     ): Response<Unit>
@@ -146,7 +160,9 @@ interface TraktApi {
     @GET("sync/ratings/{type}")
     suspend fun getRatings(
         @Header("Authorization") authorization: String,
-        @Path("type") type: String
+        @Path("type") type: String,
+        @Query("page") page: Int? = null,
+        @Query("limit") limit: Int? = null
     ): Response<List<TraktRatingItemDto>>
 
     @POST("sync/ratings")
@@ -160,6 +176,18 @@ interface TraktApi {
         @Header("Authorization") authorization: String,
         @Body body: TraktRatingsRequestDto
     ): Response<Unit>
+
+    @POST("sync/ratings")
+    suspend fun putPersonalRating(
+        @Header("Authorization") authorization: String,
+        @Body body: TraktRatingsRequestDto
+    ): Response<TraktRatingsMutationResponseDto>
+
+    @POST("sync/ratings/remove")
+    suspend fun deletePersonalRating(
+        @Header("Authorization") authorization: String,
+        @Body body: TraktRatingsRequestDto
+    ): Response<TraktRatingsMutationResponseDto>
 
     @POST("sync/history")
     suspend fun addHistory(

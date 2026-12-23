@@ -17,6 +17,14 @@ class LocalDebridAvailabilityService @Inject constructor(
     private val dataStore: DebridSettingsDataStore,
     private val localDebridService: LocalDebridService
 ) {
+    /** Reads account configuration only. Cache probes belong to explicit playback. */
+    suspend fun needsAvailabilityCheck(groups: List<AddonStreams>): Boolean =
+        groups.any { group ->
+            group.streams.any {
+                it.debridCacheStatus?.state != StreamDebridCacheState.CACHED && it.localAvailabilityHash() != null
+            }
+        } && cacheCheckAccounts().isNotEmpty()
+
     suspend fun markChecking(groups: List<AddonStreams>): List<AddonStreams> {
         val account = cacheCheckAccounts().firstOrNull() ?: return groups
         return groups.updateAvailabilityStatus { stream ->

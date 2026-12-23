@@ -74,7 +74,9 @@ fun AutoScrollingText(
     autoScrollEnabled: Boolean,
     modifier: Modifier = Modifier,
     paused: () -> Boolean = { false },
-    onScrollHoldChanged: (Boolean) -> Unit = {}
+    onScrollHoldChanged: (Boolean) -> Unit = {},
+    minLines: Int = 1,
+    onOverflowChanged: (Boolean) -> Unit = {}
 ) {
     val currentOnScrollHoldChanged by rememberUpdatedState(onScrollHoldChanged)
     DisposableEffect(Unit) {
@@ -84,7 +86,7 @@ fun AutoScrollingText(
     // Re-checked for each text, so turning animations back on takes effect on the next title.
     var animationsDisabled by remember(text) { mutableStateOf(false) }
     if (!autoScrollEnabled || animationsDisabled) {
-        EllipsizedText(text, style, color, maxLines, modifier)
+        EllipsizedText(text, style, color, maxLines, modifier, minLines, onOverflowChanged)
         LaunchedEffect(text) { currentOnScrollHoldChanged(false) }
         return
     }
@@ -104,15 +106,19 @@ fun AutoScrollingText(
             }
         }
 
-        if (layout == null || layout.lineCount <= maxLines) {
-            EllipsizedText(text, style, color, maxLines, Modifier)
+        val visibleLines = layout?.let { minOf(maxLines.coerceAtLeast(1), it.lineCount) } ?: 0
+        val viewportPx = if (layout != null && visibleLines > 0)
+            layout.getLineBottom(visibleLines - 1).coerceAtMost(constraints.maxHeight.toFloat()) else 0f
+        val overflowPx = layout?.let { (it.size.height - viewportPx).coerceAtLeast(0f) } ?: 0f
+        if (layout == null || viewportPx <= 0f || overflowPx < 1f) {
+            EllipsizedText(text, style, color, maxLines, Modifier, minLines, onOverflowChanged)
             LaunchedEffect(text) { currentOnScrollHoldChanged(false) }
             return@BoxWithConstraints
         }
 
+        val reportOverflow by rememberUpdatedState(onOverflowChanged)
+        LaunchedEffect(text, overflowPx) { reportOverflow(true) }
         val density = LocalDensity.current
-        val viewportPx = layout.getLineBottom(maxLines - 1).coerceAtMost(constraints.maxHeight.toFloat())
-        val overflowPx = layout.size.height - viewportPx
         val viewportHeight = with(density) { viewportPx.toDp() }
         val speedPxPerSecond = with(density) { AUTO_SCROLL_SPEED_DP_PER_SECOND.dp.toPx() }
         val currentPaused by rememberUpdatedState(paused)
@@ -216,14 +222,18 @@ private fun EllipsizedText(
     style: TextStyle,
     color: Color,
     maxLines: Int,
-    modifier: Modifier
+    modifier: Modifier,
+    minLines: Int,
+    onOverflowChanged: (Boolean) -> Unit
 ) {
     Text(
         text = text,
         style = style,
         color = color,
         maxLines = maxLines,
+        minLines = minLines.coerceIn(1, maxLines),
         overflow = TextOverflow.Ellipsis,
-        modifier = modifier
+        modifier = modifier,
+        onTextLayout = { onOverflowChanged(it.hasVisualOverflow) }
     )
 }

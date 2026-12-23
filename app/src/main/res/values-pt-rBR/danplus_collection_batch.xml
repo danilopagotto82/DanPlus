@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="danplus_collection_batch_open">Selecionar coleções</string>
+    <string name="danplus_collection_quick_display">Configurar exibição</string>
+    <string name="danplus_collection_select_all">Selecionar todas</string>
+    <string name="danplus_collection_unselect_all">Desmarcar todas</string>
+    <string name="danplus_collection_selected_count">%1$d selecionadas</string>
+    <string name="danplus_collection_apply">Aplicar</string>
+    <string name="danplus_collection_keep">Manter atual</string>
+    <string name="danplus_collection_batch_failed">Não foi possível salvar. Confira o perfil e tente novamente.</string>
+</resources>

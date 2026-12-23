@@ -1,6 +1,7 @@
 package com.nuvio.tv.data.simkl
 
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.sync.Mutex
 
 data class SimklAuthScope(
     val profileId: Int,
@@ -12,7 +13,12 @@ data class SimklAuthorization(
     val accessToken: String
 )
 
+data class SimklScopedAuth(val scope: SimklAuthScope, val state: SimklAuthState)
+
 interface SimklAuthStorage {
+    val scopedAuth: StateFlow<SimklScopedAuth>
+    // Scope transitions and account-owned durable writes share this lock.
+    val scopeMutex: Mutex
     val state: StateFlow<SimklAuthState>
 
     fun currentScope(): SimklAuthScope
@@ -24,8 +30,10 @@ interface SimklAuthStorage {
         error: SimklAuthError? = null,
         scope: SimklAuthScope = currentScope()
     ): Boolean
-    fun completePinAuthorization(token: String, scope: SimklAuthScope): Boolean
-    fun saveIdentity(
+    suspend fun completePinAuthorization(
+        token: String, scope: SimklAuthScope, expectedSession: SimklPinSession? = null
+    ): Boolean
+    suspend fun saveIdentity(
         username: String?,
         accountId: Long?,
         settingsActivityWatermark: String? = null,
@@ -35,7 +43,7 @@ interface SimklAuthStorage {
         watermark: String,
         scope: SimklAuthScope = currentScope()
     ): Boolean
-    fun clearAuth(
+    suspend fun clearAuth(
         error: SimklAuthError? = null,
         scope: SimklAuthScope = currentScope(),
         expectedAccessToken: String? = null

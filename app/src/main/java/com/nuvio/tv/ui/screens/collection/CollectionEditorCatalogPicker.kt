@@ -174,7 +174,7 @@ fun CatalogPickerContent(
                                 else -> null
                             }
                             Text(
-                                text = listOfNotNull("${catalog.type} - ${catalog.addonName}", supportingGenreText).joinToString(" • "),
+                                text = listOfNotNull("${com.nuvio.tv.ui.util.formatAddonTypeLabel(catalog.type)} - ${catalog.addonName}", supportingGenreText).joinToString(" • "),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = NuvioTheme.colors.TextTertiary
                             )

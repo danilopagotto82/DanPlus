@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dan_folder_signature">Signature</string>
+    <string name="dan_signature_hero">Signature backdrop</string>
+    <string name="dan_signature_fixed">Fixed thematic artwork</string>
+    <string name="dan_signature_dynamic">Focused title artwork</string>
+    <string name="dan_signature_logo">Collection logo URL</string>
+    <string name="dan_signature_description">Editorial description</string>
+</resources>

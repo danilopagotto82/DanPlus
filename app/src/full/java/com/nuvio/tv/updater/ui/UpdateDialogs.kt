@@ -57,87 +57,12 @@ internal fun UpdateReleaseNotesDialog(
     update: AppUpdate,
     onDismiss: () -> Unit
 ) {
-    val notesFocusRequester = remember { FocusRequester() }
-    val scrollState = rememberScrollState()
-    val coroutineScope = rememberCoroutineScope()
-    var isFocused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(NuvioTheme.radii.md)
-    val focusRingColor = NuvioTheme.colors.FocusRing
-
-    LaunchedEffect(update.tag) {
-        notesFocusRequester.requestFocusAfterFrames()
-    }
-
-    NuvioDialog(
-        onDismiss = onDismiss,
+    com.nuvio.tv.ui.screens.settings.ReleaseNotesDialog(
         title = stringResource(R.string.update_release_notes),
         subtitle = update.title,
-        width = 680.dp,
-        suppressFirstKeyUp = false
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 420.dp)
-                .clip(shape)
-                .background(NuvioTheme.colors.BackgroundCard)
-                .onFocusChanged { isFocused = it.isFocused }
-                .onPreviewKeyEvent { event ->
-                    if (event.type != KeyEventType.KeyDown) {
-                        false
-                    } else {
-                        when (event.key) {
-                            Key.DirectionDown -> {
-                                if (scrollState.value < scrollState.maxValue) {
-                                    coroutineScope.launch { scrollState.animateScrollBy(160f) }
-                                }
-                                true
-                            }
-                            Key.DirectionUp -> {
-                                if (scrollState.value > 0) {
-                                    coroutineScope.launch { scrollState.animateScrollBy(-160f) }
-                                }
-                                true
-                            }
-                            else -> false
-                        }
-                    }
-                }
-                .focusRequester(notesFocusRequester)
-                .focusable()
-                .drawWithContent {
-                    drawContent()
-                    val maxScroll = scrollState.maxValue.toFloat()
-                    if (maxScroll > 0f) {
-                        val thumbHeight = (size.height / (maxScroll + size.height) * size.height)
-                            .coerceAtLeast(32.dp.toPx())
-                        val thumbOffset = scrollState.value / maxScroll * (size.height - thumbHeight)
-                        drawRoundRect(
-                            color = focusRingColor.copy(alpha = if (isFocused) 0.85f else 0.35f),
-                            topLeft = Offset(size.width - 6.dp.toPx(), thumbOffset),
-                            size = Size(3.dp.toPx(), thumbHeight),
-                            cornerRadius = CornerRadius(2.dp.toPx())
-                        )
-                    }
-                }
-                .padding(horizontal = NuvioTheme.spacing.md, vertical = NuvioTheme.spacing.sm)
-                .verticalScroll(scrollState)
-        ) {
-            Markdown(
-                content = update.notes.ifBlank { stringResource(R.string.update_no_release_notes) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(end = NuvioTheme.spacing.sm),
-                colors = markdownColor(text = NuvioTheme.colors.TextSecondary),
-                typography = markdownTypography(
-                    paragraph = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-                    h1 = MaterialTheme.typography.titleLarge.copy(color = NuvioTheme.colors.TextPrimary),
-                    h2 = MaterialTheme.typography.titleMedium.copy(color = NuvioTheme.colors.TextPrimary),
-                    h3 = MaterialTheme.typography.bodyLarge.copy(color = NuvioTheme.colors.TextPrimary)
-                )
-            )
-        }
-    }
+        notes = update.notes,
+        onDismiss = onDismiss
+    )
 }
 
 @Composable

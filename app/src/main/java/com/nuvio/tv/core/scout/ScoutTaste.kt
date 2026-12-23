@@ -16,7 +16,7 @@ import com.nuvio.tv.domain.model.ScoutRating
 import com.nuvio.tv.domain.model.ScoutRatingEntry
 import com.nuvio.tv.domain.model.WatchedItem
 import com.nuvio.tv.domain.model.scoutNormalizedName
-import com.nuvio.tv.domain.repository.WatchProgressRepository
+import com.nuvio.tv.data.local.WatchedItemsPreferences
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
@@ -26,7 +26,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -110,9 +111,13 @@ data class ScoutTasteSummary(
     val actors: List<ScoutTastePerson> = emptyList(),
     val backdrops: List<String> = emptyList(),
     val latelyGenre: Int? = null,
-    val latelyCountry: String? = null
+    val latelyCountry: String? = null,
+    val recurringThemes: List<ScoutTasteBar> = emptyList(),
+    val allGenres: List<ScoutTasteBar> = genres,
+    val allDecades: List<ScoutTasteBar> = decades,
+    val allCountries: List<ScoutTasteBar> = countries
 ) {
-    val isEmpty: Boolean get() = genres.isEmpty() && decades.isEmpty() && countries.isEmpty()
+    val isEmpty: Boolean get() = genres.isEmpty() && decades.isEmpty() && countries.isEmpty() && recurringThemes.isEmpty()
 
     /** The two decades with the most behind them, oldest first. */
     val topDecades: List<String> get() = decades.sortedByDescending { it.share }.take(2).map { it.key }.sorted()
@@ -133,10 +138,10 @@ fun scoutTasteWeight(rating: ScoutRating?): Double = when (rating) {
     null -> WATCHED_WEIGHT
 }
 
-private fun bars(weights: Map<String, Double>): List<ScoutTasteBar> {
+private fun bars(weights: Map<String, Double>, limit: Int = BARS): List<ScoutTasteBar> {
     val top = weights.values.maxOrNull()?.takeIf { it > 0 } ?: return emptyList()
     return weights.entries.sortedWith(compareByDescending<Map.Entry<String, Double>> { it.value }.thenBy { it.key })
-        .take(BARS)
+        .take(limit)
         .map { ScoutTasteBar(it.key, (it.value / top).toFloat()) }
 }
 
@@ -159,6 +164,9 @@ fun scoutTasteSummary(
     val genres = HashMap<String, Double>()
     val decades = HashMap<Int, Double>()
     val countries = HashMap<String, Double>()
+    val themeScores = HashMap<Int, Double>()
+    val themeTitles = HashMap<Int, MutableSet<String>>()
+    val themeLabels = HashMap<Int, String>()
     val personWeight = HashMap<Int, Double>()
     val personTitles = HashMap<Int, Int>()
     val persons = HashMap<Int, ScoutTastePerson>()
@@ -173,6 +181,12 @@ fun scoutTasteSummary(
         title.genres.distinct().forEach { genres.merge(it.toString(), weight, Double::plus) }
         title.decade?.let { decades.merge(it, weight, Double::plus) }
         title.countries.forEach { countries.merge(it, weight, Double::plus) }
+        title.keywords.distinctBy { it.id }.forEach { keyword ->
+            if (keyword.name.isNotBlank() && themeTitles.getOrPut(keyword.id) { mutableSetOf() }.add(title.contentId)) {
+                themeLabels.putIfAbsent(keyword.id, keyword.name)
+                themeScores.merge(keyword.id, weight, Double::plus)
+            }
+        }
         title.people.distinctBy { it.id }.forEach { person ->
             personWeight.merge(person.id, personScore, Double::plus)
             personTitles.merge(person.id, 1, Int::plus)
@@ -192,13 +206,19 @@ fun scoutTasteSummary(
         genres = bars(genres),
         decades = shownDecades,
         countries = bars(countries),
+        allGenres = bars(genres, genres.size),
+        allDecades = decades.entries.sortedBy { it.key }.map { ScoutTasteBar(it.key.toString(), (it.value / topDecade).toFloat()) },
+        allCountries = bars(countries, countries.size),
         directors = people(crew = true, count = DIRECTORS),
         actors = people(crew = false, count = ACTORS),
         backdrops = titles.filter { it.backdrop != null && scoutTasteWeight(ratings[it.contentId]?.rating) > 0 }
             .sortedByDescending { scoutTasteWeight(ratings[it.contentId]?.rating) }
             .take(3).mapNotNull { it.backdrop },
         latelyGenre = shareRise(titles, recent) { it.genres },
-        latelyCountry = shareRise(titles, recent) { it.countries }
+        latelyCountry = shareRise(titles, recent) { it.countries },
+        recurringThemes = bars(themeScores.filterKeys { themeTitles.getValue(it).size >= 2 }
+            .entries.groupBy { themeLabels.getValue(it.key) }
+            .mapValues { (_, matches) -> matches.maxOf { it.value } })
     )
 }
 
@@ -210,6 +230,24 @@ fun scoutCountryWeights(titles: List<ScoutTasteTitle>, ratings: Map<String, Scou
     }
     return countries
 }
+
+/** Full local history inventory, excluding ambiguous IDs that cannot be attributed to a media type. */
+internal fun scoutHistoryTargets(watched: List<WatchedItem>, ratings: Collection<ScoutRatingEntry>): List<Pair<String, Boolean>> {
+    val seen = watched.filter { it.contentId.isNotBlank() }.sortedByDescending { it.watchedAt }
+        .map { it.contentId to (it.contentType.trim().lowercase() != "movie") }
+    val rated = ratings.limitImported(SCOUT_IMPORTED_TASTE_TITLES).sortedByDescending { it.ratedAt }
+        .filter { it.title.id.isNotBlank() }.map { it.title.id to (it.title.type.trim().lowercase() != "movie") }
+    val all = seen + rated
+    val ambiguous = all.groupBy { it.first }.filterValues { entries -> entries.map { it.second }.distinct().size > 1 }.keys
+    return all.filterNot { it.first in ambiguous }.distinctBy { it.first }
+}
+
+// A visit incrementally enriches existing inventory; it does not impose a history length limit.
+internal const val SCOUT_HISTORY_LOOKUP_BATCH = 64
+internal fun scoutHistoryLookupBatch(wanted: List<Pair<String, Boolean>>, known: Map<String, ScoutTasteTitle>, now: Long) =
+    wanted.filter { known[it.first].needsLookUp(now) }
+        .sortedBy { when { known[it.first] == null -> 0; (known[it.first]?.fetchedAt ?: 0L) <= 0L -> 1; else -> 2 } }
+        .take(SCOUT_HISTORY_LOOKUP_BATCH)
 
 /** The latest finished titles, plus everything rated on top. */
 fun scoutTasteTargets(watched: List<WatchedItem>, ratings: Collection<ScoutRatingEntry>): List<Pair<String, Boolean>> {
@@ -232,14 +270,14 @@ fun scoutNudge(pool: ScoutPool?, profile: ScoutProfile, skipped: Set<String>): S
         .maxByOrNull { it.votes ?: 0 }
 }
 
-data class ScoutTasteProgress(val titles: List<ScoutTasteTitle>, val done: Int, val total: Int)
+data class ScoutTasteProgress(val titles: List<ScoutTasteTitle>, val done: Int, val total: Int, val inventoryTotal: Int = total)
 
 @Singleton
 class ScoutTasteRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val tmdbApi: TmdbApi,
     private val tmdbService: TmdbService,
-    private val watchProgress: WatchProgressRepository,
+    private val watchedItems: WatchedItemsPreferences,
     private val store: ScoutStore,
     private val profileManager: ProfileManager
 ) {
@@ -250,19 +288,26 @@ class ScoutTasteRepository @Inject constructor(
 
     private fun file(profileId: Int) = File(context.filesDir, "scout/taste_$profileId.json")
 
+    internal suspend fun watched(owner: ScoutSelection): List<WatchedItem> =
+        watchedItems.getAllItems(owner.profileId).takeIf { owner == profileManager.scoutSelection() }.orEmpty()
+
     /** Only called while the page is open. Titles that fail are simply tried on the next visit. */
-    suspend fun load(onProgress: (ScoutTasteProgress) -> Unit) = lock.withLock {
+    internal suspend fun load(owner: ScoutSelection, history: List<WatchedItem>, onProgress: (ScoutTasteProgress) -> Unit) = lock.withLock {
         withContext(Dispatchers.IO) {
-            val target = file(profileManager.activeProfileId.value)
+            val operation = currentCoroutineContext()
+            fun current() = operation.isActive && owner == profileManager.scoutSelection()
+            if (!current()) return@withContext
+            val target = file(owner.profileId)
             val known = runCatching { adapter.fromJson(target.readText()).orEmpty() }.getOrDefault(emptyList())
                 .associateBy { it.contentId }.toMutableMap()
-            val wanted = scoutTasteTargets(watchProgress.tasteHistory.first(), store.current().ratings.values)
+            val wanted = scoutHistoryTargets(history, store.profileOf(owner.profileId).ratings.values)
+            if (!current()) return@withContext
             val now = System.currentTimeMillis()
             known.keys.retainAll(wanted.map { it.first }.toSet())
-            val missing = wanted.filter { known[it.first].needsLookUp(now) }
-            var done = wanted.size - missing.size
+            val missing = scoutHistoryLookupBatch(wanted, known, now)
+            var done = 0
             fun titles() = wanted.mapNotNull { known[it.first]?.takeIf { title -> title.fetchedAt > 0 } }
-            onProgress(ScoutTasteProgress(titles(), done, wanted.size))
+            onProgress(ScoutTasteProgress(titles(), done, missing.size, wanted.size))
             val gate = Semaphore(MAX_REQUESTS)
             val update = Mutex()
             try {
@@ -271,23 +316,30 @@ class ScoutTasteRepository @Inject constructor(
                         async {
                             val title = gate.withPermit { lookUp(id, tv) }
                             update.withLock {
+                                if (!current()) return@withLock
                                 done++
                                 known[id] = title ?: failed(known[id], id)
-                                onProgress(ScoutTasteProgress(titles(), done, wanted.size))
+                                onProgress(ScoutTasteProgress(titles(), done, missing.size, wanted.size))
                                 if (done % SAVE_EVERY == 0) save(target, known.values.toList())
                             }
                         }
                     }.awaitAll()
                 }
             } finally {
-                save(target, known.values.toList())
+                if (current()) save(target, known.values.toList())
             }
         }
     }
 
     /** For the daily rebuild: the given titles, looked up only if they are not known yet. */
-    suspend fun fill(wanted: List<Pair<String, Boolean>>, now: Long, profileId: Int = profileManager.activeProfileId.value): Map<String, ScoutTasteTitle> = lock.withLock {
+    suspend fun fill(
+        wanted: List<Pair<String, Boolean>>,
+        now: Long,
+        profileId: Int = profileManager.activeProfileId.value,
+        isCurrent: () -> Boolean = { true }
+    ): Map<String, ScoutTasteTitle> = lock.withLock {
         withContext(ArcDispatchers.background) {
+            if (!isCurrent()) return@withContext emptyMap()
             val target = file(profileId)
             val known = runCatching { adapter.fromJson(target.readText()).orEmpty() }.getOrDefault(emptyList())
                 .associateBy { it.contentId }.toMutableMap()
@@ -296,30 +348,28 @@ class ScoutTasteRepository @Inject constructor(
             coroutineScope {
                 missing.map { (id, tv) -> async { id to gate.withPermit { lookUp(id, tv) } } }.awaitAll()
             }.forEach { (id, title) -> known[id] = title ?: failed(known[id], id) }
+            if (!isCurrent()) return@withContext emptyMap()
             if (missing.isNotEmpty()) save(target, known.values.toList())
             wanted.mapNotNull { (id, _) -> known[id]?.takeIf { it.fetchedAt > 0 }?.let { id to it } }.toMap()
         }
     }
 
     /** How much each country's shows count in what the profile watched, from facts already on the box. No lookups. */
-    suspend fun countryWeights(): Map<String, Double> = withContext(Dispatchers.IO) {
-        val known = runCatching { adapter.fromJson(file(profileManager.activeProfileId.value).readText()).orEmpty() }
-            .getOrDefault(emptyList())
-        if (known.isEmpty()) return@withContext emptyMap()
-        val ratings = store.current().ratings
-        val wanted = scoutTasteTargets(watchProgress.tasteHistory.first(), ratings.values).map { it.first }.toSet()
-        scoutCountryWeights(known.filter { it.contentId in wanted }, ratings)
+    suspend fun countryWeights(): Map<String, Double> {
+        val owner = profileManager.scoutSelection()
+        return withContext(Dispatchers.IO) {
+            val known = runCatching { adapter.fromJson(file(owner.profileId).readText()).orEmpty() }.getOrDefault(emptyList())
+            if (known.isEmpty()) return@withContext emptyMap()
+            val ratings = store.profileOf(owner.profileId).ratings
+            val wanted = scoutHistoryTargets(watched(owner), ratings.values).map { it.first }.toSet()
+            if (owner != profileManager.scoutSelection()) return@withContext emptyMap()
+            scoutCountryWeights(known.filter { it.contentId in wanted }, ratings)
+        }
     }
 
-    private fun save(target: File, titles: List<ScoutTasteTitle>) {
-        runCatching {
-            target.parentFile?.mkdirs()
-            val temp = File(target.path + ".tmp")
-            temp.writeText(adapter.toJson(titles))
-            if (!temp.renameTo(target)) {
-                target.delete()
-                temp.renameTo(target)
-            }
+    private suspend fun save(target: File, titles: List<ScoutTasteTitle>) {
+        com.nuvio.tv.core.backup.OnlineRestoreWindow.edit {
+            runCatching { com.nuvio.tv.core.backup.BackupRestoreChecks.writeWhole(target, adapter.toJson(titles)) }
         }
     }
 

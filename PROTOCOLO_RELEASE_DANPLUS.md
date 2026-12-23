@@ -1,0 +1,15 @@
+# DanPlus — protocolo permanente de releases e OTA
+Registro aprovado em 01/12/2026.
+
+1. Toda versão deve ter notas completas em PT-BR, em Markdown, com nome da versão, build, data, novidades, melhorias, correções, qualidade/segurança e pendências reais.
+2. Criar o arquivo CHANGELOG ou notas versionadas antes do gate final; registrar diferenças reais do código, sem incluir funcionalidades apenas planejadas. Checklist de homologação separado, ordenado por recurso e aparelho.
+3. Usar o mesmo conteúdo como corpo do GitHub Release (README do release) e na interface do DanPlus. Preservar exatamente um marcador HTML nuvio-fork-version-code com o versionCode correto; o atualizador retira esse marcador na exibição.
+4. Padrão visual: títulos curtos, grupos por recurso, ícones discretos, português claro, sem texto técnico desnecessário; rolagem e foco por controle remoto. Não exibir segredos, caminhos privados ou credenciais.
+5. Requisito de interface para a próxima build: Ajustes > Sobre > Novidades desta versão, com histórico da versão INSTALADA, não somente da próxima atualização. Empacotar uma cópia local das notas no APK para funcionar offline; opcionalmente recuperar a nota exata da mesma versão/build, sem confundir com releases mais novos. Reutilizar o renderizador Markdown existente. Verificar full/Fire e demais variantes, acessibilidade, rolagem, foco e fidelidade visual por screenshot real.
+6. Gate obrigatório de entrega: precheck, diff, testes focados e integrados, build final assinado, validação de pacote/ABI/certificado/versionCode/SHA-256, release em rascunho, conferência dos assets, publicação OTA, download público integral, teste do atualizador e checklist físico. Nunca contabilizar testes ignorados como aprovados.
+7. Entrega padrão: atualização pelo próprio DanPlus via OTA, mantendo dados e assinatura. Preservar releases anteriores e não alterar main ou publicar fonte sem autorização. Separar PASS técnico de homologação física.
+8. A 1659 já possui leitor de notas da atualização no banner. A página permanente Sobre > Novidades desta versão ainda não existe; implementar na próxima build autorizada, sem recompilar 1659 apenas por documentação.
+
+
+## Gate permanente de escopo antes de compilar (10/12/2026)
+Antes de qualquer nova compilacao, inclusive teste Gradle, aplicar a regra REGRA_PERMANENTE_PRE_BUILD_DANPLUS4.md na pasta de evidencias do projeto e executar PRE_BUILD_84_AUDITORIA/PRE_BUILD_84.py em modo audit. Reconciliar os 84 requisitos, criterios individuais, adendos, novas decisoes do proprietario, codigo atual, testes/XML e bloqueios. Inventario PASS nao equivale a aceite funcional. Registrar lacunas offline e corrigir em megalote antes de compilar; HOLD fisico/externo exige homologacao propria. Nenhuma compilacao de distribuicao sem fechamento do escopo e autorizacao separada. Preservar 93 artes, flags OFF, gates anteriores, zero gasto adicional, snapshots e escritor unico. O auditor atual nao intercepta chamadas diretas do Gradle. Se a revisao semantica nao estiver documentada, o gate pre-build permanece NO-GO.

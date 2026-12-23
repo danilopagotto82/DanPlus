@@ -89,6 +89,20 @@ class CatalogRepositoryImpl @Inject constructor(
             if (extraArgs.containsKey("search")) searchCache else catalogCache
     }
 
+    override suspend fun readEditorialDocument(url: String): com.nuvio.tv.domain.repository.EditorialDocument? {
+        // Reuse the addon endpoint builder, but execute the request through the existing
+        // strict bounded HTTPS adapter (no session, redirect, or automatic retry).
+        val request = api.editorialDocument(url).request()
+        if (!request.url.isHttps || request.url.port != 443 ||
+            request.url.username.isNotEmpty() || request.url.password.isNotEmpty() ||
+            request.url.fragment != null) return null
+        val safe = request.newBuilder().removeHeader("Authorization").removeHeader("Cookie")
+            .header("Accept", "application/json").build()
+        val result = com.nuvio.tv.core.network.PrivateAdapterHttp.exchange(
+            com.nuvio.tv.core.network.PrivateAdapterHttp.call(safe), 512000) ?: return null
+        return com.nuvio.tv.domain.repository.EditorialDocument(result.code, result.headers, result.body)
+    }
+
     private val moshi: Moshi = Moshi.Builder().build()
     private val catalogResponseAdapter = moshi.adapter(CatalogResponseDto::class.java)
 

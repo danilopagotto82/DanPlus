@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="danplus_collection_card_format">Formato dos títulos</string>
+    <string name="danplus_collection_format_inherit">Padrão do app</string>
+    <string name="danplus_collection_format_native">Original</string>
+    <string name="danplus_collection_format_landscape">Paisagem</string>
+    <string name="danplus_collection_format_portrait">Retrato</string>
+</resources>

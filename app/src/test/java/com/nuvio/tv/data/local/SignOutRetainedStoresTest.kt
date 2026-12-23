@@ -15,6 +15,8 @@ class SignOutRetainedStoresTest {
     fun `profile stores are still cleared at sign-out`() {
         assertTrue(isProfileScopedDataStoreFile("player_settings.preferences_pb"))
         assertTrue(isProfileScopedDataStoreFile("player_settings_p2.preferences_pb"))
+        assertTrue(isProfileScopedDataStoreFile(PLAYBACK_DIAGNOSTICS_FEATURE + ".preferences_pb"))
+        assertTrue(isProfileScopedDataStoreFile(PLAYBACK_DIAGNOSTICS_FEATURE + "_p2.preferences_pb"))
         assertTrue(isProfileScopedDataStoreFile("seek_thumbnails_p2.preferences_pb"))
         assertFalse(isProfileScopedDataStoreFile("player_settings.json"))
     }

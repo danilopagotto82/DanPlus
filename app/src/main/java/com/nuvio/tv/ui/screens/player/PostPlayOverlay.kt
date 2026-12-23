@@ -88,7 +88,7 @@ fun PostPlayOverlay(
     val isAutoPlay = mode is PostPlayMode.AutoPlay
     val isAutoPlayPlayable = (mode as? PostPlayMode.AutoPlay)?.nextEpisode?.hasAired == true
 
-    var placedFocused by remember(isAutoPlay, controlsVisible) { mutableStateOf(false) }
+    var placedFocused by remember(isAutoPlay, isAutoPlayPlayable) { mutableStateOf(false) }
 
     val transition = updateTransition(targetState = mode, label = "PostPlayMode")
 
@@ -127,7 +127,7 @@ fun PostPlayOverlay(
                 .width(420.dp)
                 .focusRequester(nextEpisodeFocusRequester)
                 .onPlaced {
-                    if (isAutoPlay && !controlsVisible && !placedFocused) {
+                    if (isAutoPlay && isAutoPlayPlayable && !placedFocused) {
                         placedFocused = true
                         runCatching { nextEpisodeFocusRequester.requestFocus() }
                     }

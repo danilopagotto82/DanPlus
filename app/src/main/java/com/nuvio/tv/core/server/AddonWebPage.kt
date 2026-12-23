@@ -1959,7 +1959,7 @@ async function saveChanges() {
         urls: urls,
         catalogOrderKeys: catalogOrderKeys,
         disabledCatalogKeys: disabledCatalogKeys,
-        collections: collections,
+        collections: JSON.stringify(collections) === JSON.stringify(originalCollections) ? null : collections,
         disabledCollectionKeys: disabledCollectionKeys,
         followAddonsOrder: followAddonsOrder
       })
@@ -2125,6 +2125,7 @@ function formatCatalogTitle(name, type) {
 
 function localizedCatalogType(value) {
   var normalized = String(value || '').toLowerCase();
+  if (normalized === 'scout') return 'Para Você';
   if (normalized === 'movie') return i18n.movie;
   if (normalized === 'series' || normalized === 'tv') return i18n.series;
   return toTitleCase(value);

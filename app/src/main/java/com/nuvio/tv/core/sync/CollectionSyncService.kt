@@ -14,7 +14,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -22,6 +25,13 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 private const val TAG = "CollectionSyncService"
+
+internal fun collectionPushPayload(json: String?): JsonElement {
+    check(!json.isNullOrBlank()) { "Collection sync requires initialized local snapshot" }
+    val payload = Json.parseToJsonElement(json)
+    require(payload is JsonArray) { "Invalid collection snapshot" }
+    return payload
+}
 
 @Singleton
 class CollectionSyncService @Inject constructor(
@@ -38,12 +48,17 @@ class CollectionSyncService @Inject constructor(
     var isSyncingFromRemote: Boolean = false
 
     private var pushJob: Job? = null
+    private val pullMutex = kotlinx.coroutines.sync.Mutex()
+
+    private fun ownerCurrent(profileId: Int, revision: Long): Boolean =
+        profileManager.activeProfileReady.value && profileManager.activeProfileId.value == profileId &&
+            profileManager.profileSelectionRevision.value == revision
 
     private suspend fun <T> withJwtRefreshRetry(block: suspend () -> T): T {
         return try {
             block()
         } catch (e: Exception) {
-            if (!authManager.refreshSessionIfJwtExpired(e)) throw e
+            if (e is CancellationException || !authManager.refreshSessionIfJwtExpired(e)) throw e
             block()
         }
     }
@@ -52,16 +67,19 @@ class CollectionSyncService @Inject constructor(
      * Push local collections JSON to Supabase via RPC.
      * Uses a SECURITY DEFINER function to handle RLS for linked devices.
      */
-    suspend fun pushToRemote(): Result<Unit> = withContext(Dispatchers.IO) {
-        try {
-            val profileId = profileManager.activeProfileId.value
-            val json = collectionsDataStore.exportCurrentProfileJson()
+    suspend fun pushToRemote(profileId: Int = profileManager.activeProfileId.value): Result<Unit> =
+        pushOwned(profileId, profileManager.profileSelectionRevision.value)
 
-            val collectionsJsonElement = if (json.isNullOrBlank()) {
-                JsonArray(emptyList())
-            } else {
-                Json.parseToJsonElement(json)
-            }
+    private suspend fun pushOwned(profileId: Int, revision: Long): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            check(ownerCurrent(profileId, revision)) { "Collection sync owner changed" }
+            val json = collectionsDataStore.exportCurrentProfileJson(profileId)
+            check(ownerCurrent(profileId, revision)) { "Collection sync owner changed" }
+            check(collectionsDataStore.legacySyncAllowed(json)) { "Personal collection sync requires compatible protocol" }
+
+            // An uninitialized profile is not an explicit deletion of its collections.
+            // Never publish an implicit empty snapshot to a legacy Nuvio server.
+            val collectionsJsonElement = collectionPushPayload(json)
 
             val params = buildJsonObject {
                 put("p_profile_id", profileId)
@@ -70,12 +88,15 @@ class CollectionSyncService @Inject constructor(
             }
 
             withJwtRefreshRetry {
+                check(ownerCurrent(profileId, revision)) { "Collection sync owner changed" }
+                check(collectionsDataStore.exportCurrentProfileJson(profileId) == json && ownerCurrent(profileId, revision)) { "Collection sync local conflict" }
                 postgrest.rpc("sync_push_collections", params)
             }
 
             Log.d(TAG, "Pushed collections to remote for profile $profileId")
             Result.success(Unit)
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Log.e(TAG, "Failed to push collections to remote", e.forLog())
             Result.failure(e)
         }
@@ -85,67 +106,70 @@ class CollectionSyncService @Inject constructor(
      * Pull remote collections JSON and apply locally.
      * Returns true if local state was updated.
      */
-    suspend fun pullFromRemote(): Result<Boolean> = withContext(Dispatchers.IO) {
+    suspend fun pullFromRemote(): Result<Boolean> {
+        val profileId = profileManager.activeProfileId.value
+        val revision = profileManager.profileSelectionRevision.value
+        return withContext(Dispatchers.IO) { pullMutex.withLock {
+        var phase = "OWNER_CHECK"
         try {
-            val profileId = profileManager.activeProfileId.value
+            check(ownerCurrent(profileId, revision)) { "Collection sync owner changed" }
+            phase = "READ_LOCAL"
+            val localJson = collectionsDataStore.exportCurrentProfileJson(profileId)
+            check(ownerCurrent(profileId, revision)) { "Collection sync owner changed" }
+            phase = "LEGACY_LOCAL_CHECK"
+            check(collectionsDataStore.legacySyncAllowed(localJson)) { "Personal collection sync requires compatible protocol" }
 
             val params = buildJsonObject {
                 put("p_profile_id", profileId)
             }
 
+            phase = "REMOTE_RPC"
             val response = withJwtRefreshRetry {
+                check(ownerCurrent(profileId, revision)) { "Collection sync owner changed" }
                 postgrest.rpc("sync_pull_collections", params)
             }
+            check(ownerCurrent(profileId, revision)) { "Collection sync owner changed" }
+            phase = "DECODE_REMOTE"
             val rows = response.decodeList<SupabaseCollectionBlob>()
+            check(rows.size <= 1) { "Ambiguous collection sync response" }
             val blob = rows.firstOrNull()
             if (blob == null) {
                 Log.d(TAG, "No remote collections for profile $profileId; keeping local")
-                return@withContext Result.success(false)
+                return@withLock Result.success(false)
             }
 
+            phase = "VALIDATE_APPLY_REMOTE"
             val remoteJson = blob.collectionsJson.toString()
-            val remoteCollections = collectionsDataStore.importFromJson(remoteJson)
-
-            // Preserve local if remote is empty but local has data
-            val localCollections = collectionsDataStore.getCurrentCollections()
-            if (remoteCollections.isEmpty() && localCollections.isNotEmpty()) {
-                Log.w(TAG, "Remote collections empty while local has ${localCollections.size}; preserving local")
-                return@withContext Result.success(false)
-            }
-
-            // Check if different
-            val localJson = collectionsDataStore.exportCurrentProfileJson() ?: ""
-            if (remoteJson == localJson) {
-                Log.d(TAG, "Remote collections already match local for profile $profileId")
-                return@withContext Result.success(false)
-            }
-
             isSyncingFromRemote = true
-            try {
-                collectionsDataStore.setCollections(remoteCollections)
+            val changed = try {
+                collectionsDataStore.applyRemoteSnapshot(profileId, revision, localJson, remoteJson)
             } finally {
                 isSyncingFromRemote = false
             }
-
-            Log.d(TAG, "Applied ${remoteCollections.size} remote collections for profile $profileId")
-            Result.success(true)
+            Result.success(changed)
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.w(TAG, "Collection pull failed at phase=$phase; local snapshot retained if not applied")
             Log.e(TAG, "Failed to pull collections from remote", e.forLog())
             Result.failure(e)
         }
+        } }
     }
 
     /**
      * Trigger a debounced push to remote after a local change.
      */
-    fun triggerPush() {
+    fun triggerPush(expectedProfileId: Int? = null) {
+        val owner = expectedProfileId ?: profileManager.activeProfileId.value
+        val revision = profileManager.profileSelectionRevision.value
+        if (!ownerCurrent(owner, revision)) return
         specialHighlightSync.refresh()
         if (isSyncingFromRemote) return
         if (!authManager.isAuthenticated) return
         pushJob?.cancel()
         pushJob = scope.launch {
             delay(500)
-            pushToRemote()
+            if (ownerCurrent(owner, revision)) pushOwned(owner, revision)
         }
     }
 }

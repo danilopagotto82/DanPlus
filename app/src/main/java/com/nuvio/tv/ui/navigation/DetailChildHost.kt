@@ -394,6 +394,7 @@ internal fun NavHostController.navigateToDetailStream(
             contentName = title,
             runtime = runtime,
             manualSelection = manualSelection,
+            requestLanguage = manualSelection,
             startFromBeginning = startFromBeginning,
             returnToDetailOnBack = contentType.equals("series", ignoreCase = true),
             contentLanguage = contentLanguage

@@ -108,6 +108,26 @@ fun truthy(value: String?): Boolean {
 
 val buildingAppBundle = gradle.startParameter.taskNames.any { it.contains("bundle", ignoreCase = true) }
 val buildingUnifiedOta = providers.gradleProperty("danplusUnifiedOta").orNull == "true"
+// Explicit one-ABI private LAB packaging; never changes distribution/OTA defaults.
+val shieldLabArm64Only = providers.gradleProperty("danplusShieldLabArm64Only").orNull == "true"
+// Only the exact Shield LAB task pair and literal JVM test-class filters are admitted.
+fun isShieldLabTaskRequest(args: List<String>): Boolean {
+    val test = ":app:testFullReleaseUnitTest"
+    val apk = ":app:assembleFullRelease"
+    if (args == listOf(apk) || args == listOf(test)) return true
+    if (args.size < 2 || args.first() != test || args.last() != apk) return false
+    val className = Regex("com\\.nuvio\\.tv(?:\\.[A-Za-z_][A-Za-z0-9_]*)+")
+    return args.subList(1, args.lastIndex).chunked(2).all {
+        it.size == 2 && it[0] == "--tests" && className.matches(it[1])
+    }
+}
+require(!shieldLabArm64Only || (
+    providers.gradleProperty("nuvioAppIdSuffix").orNull == ".signaturelab" &&
+        providers.gradleProperty("danplusPublicDistribution").orNull != "true" &&
+        !env("CI_USE_DEBUG_SIGNING").equals("true", ignoreCase = true) &&
+        !buildingUnifiedOta && !buildingAppBundle &&
+        isShieldLabTaskRequest(gradle.startParameter.taskRequests.flatMap { it.args })
+)) { "ARM64-only packaging is restricted to the isolated Shield signed LAB" }
 val useDebugReleaseSigning = env("CI_USE_DEBUG_SIGNING").equals("true", ignoreCase = true)
 val useLocalFfmpegDecoder = truthy(
     providers.gradleProperty("useLocalFfmpegDecoder").orNull
@@ -135,7 +155,30 @@ android {
         targetSdk = 36
         versionCode = providers.gradleProperty("arcVersionCode").orNull?.toIntOrNull() ?: 1644
         versionName = providers.gradleProperty("arcVersionName").orNull ?: "2.0.2"
-        manifestPlaceholders["danplusLauncherLabel"] = "DanPlus"
+        val signatureLab = providers.gradleProperty("nuvioAppIdSuffix").orNull == ".signaturelab"
+        val publicDistribution = providers.gradleProperty("danplusPublicDistribution").orNull == "true"
+        // Recovered personal inputs are available exclusively to the isolated LAB.
+        val useRecoveredLabIntegrations = signatureLab && !publicDistribution && !buildingUnifiedOta && !buildingAppBundle
+        fun recoveredLabIntegration(name: String, regular: String): String =
+            if (useRecoveredLabIntegrations) localProperties.getProperty("DANPLUS_LAB_RECOVERED_" + name, regular)
+            else regular
+
+        require(!signatureLab || (!buildingUnifiedOta && !buildingAppBundle)) { "Signature LAB must not use OTA or bundle" }
+        manifestPlaceholders["danplusLauncherLabel"] = if (signatureLab) "DanPlus LAB" else "DanPlus"
+        manifestPlaceholders["danplusNuvioScheme"] = if (signatureLab) "danplus-signaturelab" else "nuvio"
+        manifestPlaceholders["danplusStremioScheme"] = if (signatureLab) "danplus-signaturelab-stremio" else "stremio"
+        manifestPlaceholders["danplusSharedJobsEnabled"] = (!signatureLab).toString()
+        buildConfigField("boolean", "SIGNATURE_LAB", signatureLab.toString())
+        buildConfigField("String", "DANPLUS_ASK_PAIRING_PORTAL_URL", buildConfigString(localProperties.getProperty("DANPLUS_ASK_PAIRING_PORTAL_URL", "")))
+        buildConfigField("boolean", "DANPLUS_ASK_LAN_PAIRING_LAB_ENABLED",
+            localProperties.getProperty("DANPLUS_ASK_LAN_PAIRING_LAB_ENABLED", "false").equals("true", ignoreCase = true).toString())
+        // Private household QR qualification only; never changes the recovered LAB or public gates.
+        val privateLanPairing = providers.gradleProperty("danplusPrivateLanPairing").orNull == "true"
+        require(!privateLanPairing || (providers.gradleProperty("danplusPublicDistribution").orNull == "false" &&
+            buildingUnifiedOta && !buildingAppBundle && !signatureLab)) {
+            "Private LAN QR requires the explicit local-only dual-variant protected build; never public or AAB"
+        }
+        buildConfigField("boolean", "DANPLUS_ASK_LAN_PAIRING_PRIVATE_ENABLED", privateLanPairing.toString())
         // Optional -PnuvioAppIdSuffix=.name installs a local test build next to the main app.
         providers.gradleProperty("nuvioAppIdSuffix").orNull?.takeIf { it.isNotBlank() }?.let {
             applicationIdSuffix = it
@@ -147,20 +190,19 @@ android {
         buildConfigField("String", "GIT_COMMIT", "\"$gitCommit\"")
         buildConfigField("String", "YOUTUBE_INNERTUBE_FALLBACK_KEY", buildConfigString(resolveProperty(devProperties, localProperties, "YOUTUBE_INNERTUBE_FALLBACK_KEY")))
         buildConfigField("String", "PARENTAL_GUIDE_API_URL", "\"${localProperties.getProperty("PARENTAL_GUIDE_API_URL", "")}\"")
-        buildConfigField("String", "INTRODB_API_URL", "\"${localProperties.getProperty("INTRODB_API_URL", "")}\"")
+        buildConfigField("String", "INTRODB_API_URL", buildConfigString(localProperties.getProperty("INTRODB_API_URL")?.trim()?.takeIf { it.isNotBlank() } ?: "https://api.introdb.app/"))
         buildConfigField("String", "TRAILER_API_URL", "\"${localProperties.getProperty("TRAILER_API_URL", "")}\"")
         buildConfigField("String", "IMDB_RATINGS_API_BASE_URL", "\"${localProperties.getProperty("IMDB_RATINGS_API_BASE_URL", "")}\"")
         buildConfigField("String", "IMDB_TAPFRAME_API_BASE_URL", "\"${localProperties.getProperty("IMDB_TAPFRAME_API_BASE_URL", "")}\"")
-        buildConfigField("String", "TRAKT_CLIENT_ID", "\"${localProperties.getProperty("TRAKT_CLIENT_ID", "")}\"")
+        buildConfigField("String", "TRAKT_CLIENT_ID", buildConfigString(recoveredLabIntegration("TRAKT_CLIENT_ID", localProperties.getProperty("TRAKT_CLIENT_ID", ""))))
         buildConfigField("String", "TRAKT_API_URL", "\"${localProperties.getProperty("TRAKT_API_URL", "https://api.trakt.tv/")}\"")
-        buildConfigField("String", "TRAKT_REDIRECT_URI", "\"${localProperties.getProperty("TRAKT_REDIRECT_URI", "urn:ietf:wg:oauth:2.0:oob")}\"")
+        buildConfigField("String", "TRAKT_REDIRECT_URI", buildConfigString(recoveredLabIntegration("TRAKT_REDIRECT_URI", localProperties.getProperty("TRAKT_REDIRECT_URI", "urn:ietf:wg:oauth:2.0:oob"))))
         buildConfigField("String", "SIMKL_CLIENT_ID", buildConfigString(resolveProperty(devProperties, localProperties, "SIMKL_CLIENT_ID")))
         buildConfigField("String", "SIMKL_APP_NAME", buildConfigString(resolveProperty(devProperties, localProperties, "SIMKL_APP_NAME", "nuvio")))
-        buildConfigField("String", "MDBLIST_CLIENT_ID", buildConfigString(resolveProperty(devProperties, localProperties, "MDBLIST_CLIENT_ID")))
-        buildConfigField("String", "WETRAKR_CLIENT_ID", buildConfigString(resolveProperty(devProperties, localProperties, "WETRAKR_CLIENT_ID")))
-        val publicDistribution = providers.gradleProperty("danplusPublicDistribution").orNull == "true"
+        buildConfigField("String", "MDBLIST_CLIENT_ID", buildConfigString(if (useRecoveredLabIntegrations) resolveProperty(devProperties, localProperties, "DANPLUS_LAB_MDBLIST_CLIENT_ID", resolveProperty(devProperties, localProperties, "MDBLIST_CLIENT_ID")) else resolveProperty(devProperties, localProperties, "MDBLIST_CLIENT_ID")))
+        buildConfigField("String", "WETRAKR_CLIENT_ID", buildConfigString(recoveredLabIntegration("WETRAKR_CLIENT_ID", resolveProperty(devProperties, localProperties, "WETRAKR_CLIENT_ID"))))
         buildConfigField("String", "TMDB_API_KEY", buildConfigString(
-            if (publicDistribution) "" else localProperties.getProperty("TMDB_API_KEY", "")
+            recoveredLabIntegration("TMDB_API_KEY", localProperties.getProperty("TMDB_API_KEY", ""))
         ))
         buildConfigField("String", "TVDB_API_KEY", "\"${localProperties.getProperty("TVDB_API_KEY", "")}\"")
         buildConfigField("String", "TV_LOGIN_WEB_BASE_URL", "\"${localProperties.getProperty("TV_LOGIN_WEB_BASE_URL", "https://nuvio.tv/tv-login")}\"")
@@ -168,10 +210,27 @@ android {
         buildConfigField(
             "boolean",
             "SCOUT_ENABLED",
-            resolveProperty(devProperties, localProperties, "SCOUT_ENABLED", "true").toBoolean().toString()
+            (providers.gradleProperty("scoutEnabled").orNull
+                ?: resolveProperty(devProperties, localProperties, "SCOUT_ENABLED", "true")).toBoolean().toString()
         )
         buildConfigField("String", "DANPLUS_D12_SUPABASE_URL", buildConfigString(resolveProperty(devProperties, localProperties, "DANPLUS_D12_SUPABASE_URL")))
         buildConfigField("String", "DANPLUS_D12_SUPABASE_KEY", buildConfigString(resolveProperty(devProperties, localProperties, "DANPLUS_D12_SUPABASE_KEY")))
+        buildConfigField("String", "DANPLUS_INDICATIONS_SUPABASE_URL", buildConfigString(resolveProperty(devProperties, localProperties, "DANPLUS_INDICATIONS_SUPABASE_URL")))
+        buildConfigField("String", "DANPLUS_INDICATIONS_SUPABASE_KEY", buildConfigString(resolveProperty(devProperties, localProperties, "DANPLUS_INDICATIONS_SUPABASE_KEY")))
+        // Dedicated owner key; enabled for owner-authorized public/OTA builds as well.
+        buildConfigField("String", "DANPLUS_YOUTUBE_DATA_API_KEY", buildConfigString(
+            localProperties.getProperty("DANPLUS_YOUTUBE_DATA_API_KEY", "")
+                .trim().takeIf { it.matches(Regex("[A-Za-z0-9_-]{39}")) }.orEmpty()))
+        // Direct Google Drive OAuth client (owner-supplied via local.properties); enabled for owner-authorized builds.
+        buildConfigField("String", "DANPLUS_DRIVE_CLIENT_ID", buildConfigString(
+            localProperties.getProperty("DANPLUS_DRIVE_CLIENT_ID", "")
+                .trim().takeIf { it.endsWith(".apps.googleusercontent.com") }.orEmpty()))
+        buildConfigField("String", "DANPLUS_DRIVE_CLIENT_SECRET", buildConfigString(
+            localProperties.getProperty("DANPLUS_DRIVE_CLIENT_SECRET", "")
+                .trim().orEmpty()))
+        buildConfigField("boolean", "DANPLUS_FAMILY_LOCAL", (providers.gradleProperty("danplusFamilyLocal").orNull == "true").toString())
+        buildConfigField("boolean", "DANPLUS_ONLINE_BACKUP", (providers.gradleProperty("danplusOnlineBackup").orNull == "true").toString())
+        buildConfigField("boolean", "DANPLUS_DEVICE_BACKUP", (providers.gradleProperty("danplusDeviceBackup").orNull == "true").toString())
         buildConfigField("String", "DANPLUS_REPORTS_ANON_KEY", buildConfigString(resolveProperty(devProperties, localProperties, "DANPLUS_REPORTS_ANON_KEY")))
         buildConfigField("boolean", "DOVI_NATIVE_ENABLED", enableDoviNative.toString())
         buildConfigField("boolean", "DOVI_EXTRACTOR_HOOK_READY", doviExtractorHookReady.toString())
@@ -209,7 +268,7 @@ android {
         // One beta stream for this fork, including GitHub prereleases.
         buildConfigField("String", "GITHUB_OWNER", "\"danilopagotto82\"")
         buildConfigField("String", "GITHUB_REPO", "\"DANPLUS-Shield-Arc31-Private\"")
-        buildConfigField("boolean", "UPDATE_CHECK_ENABLED", "true")
+        buildConfigField("boolean", "UPDATE_CHECK_ENABLED", (!shieldLabArm64Only).toString())
     }
 
     fun ApplicationProductFlavor.enableFullFeatures() {
@@ -226,7 +285,7 @@ android {
     productFlavors {
         create("full") {
             enableFullFeatures()
-            if (buildingUnifiedOta) ndk.abiFilters += "arm64-v8a"
+            if (buildingUnifiedOta || shieldLabArm64Only) ndk.abiFilters += "arm64-v8a"
         }
         if (buildingUnifiedOta) create("fullFire") {
             enableFullFeatures()
@@ -266,7 +325,7 @@ android {
             buildConfigField("String", "TV_LOGIN_WEB_BASE_URL", "\"${devProperties.getProperty("TV_LOGIN_WEB_BASE_URL", "https://nuvio.tv/tv-login")}\"")
             buildConfigField("String", "DEVICE_LOGIN_WEB_BASE_URL", "\"${devProperties.getProperty("DEVICE_LOGIN_WEB_BASE_URL", "https://nuvio.tv/link")}\"")
             buildConfigField("String", "PARENTAL_GUIDE_API_URL", "\"${devProperties.getProperty("PARENTAL_GUIDE_API_URL", "")}\"")
-            buildConfigField("String", "INTRODB_API_URL", "\"${devProperties.getProperty("INTRODB_API_URL", "")}\"")
+            buildConfigField("String", "INTRODB_API_URL", buildConfigString(devProperties.getProperty("INTRODB_API_URL")?.trim()?.takeIf { it.isNotBlank() } ?: "https://api.introdb.app/"))
             buildConfigField("String", "TRAILER_API_URL", "\"${devProperties.getProperty("TRAILER_API_URL", "")}\"")
             buildConfigField("String", "IMDB_RATINGS_API_BASE_URL", "\"${devProperties.getProperty("IMDB_RATINGS_API_BASE_URL", "")}\"")
             buildConfigField("String", "IMDB_TAPFRAME_API_BASE_URL", "\"${devProperties.getProperty("IMDB_TAPFRAME_API_BASE_URL", "")}\"")
@@ -301,7 +360,7 @@ android {
             buildConfigField("String", "TV_LOGIN_WEB_BASE_URL", "\"${localProperties.getProperty("TV_LOGIN_WEB_BASE_URL", "https://nuvio.tv/tv-login")}\"")
             buildConfigField("String", "DEVICE_LOGIN_WEB_BASE_URL", "\"${localProperties.getProperty("DEVICE_LOGIN_WEB_BASE_URL", "https://nuvio.tv/link")}\"")
             buildConfigField("String", "PARENTAL_GUIDE_API_URL", "\"${localProperties.getProperty("PARENTAL_GUIDE_API_URL", "")}\"")
-            buildConfigField("String", "INTRODB_API_URL", "\"${localProperties.getProperty("INTRODB_API_URL", "")}\"")
+            buildConfigField("String", "INTRODB_API_URL", buildConfigString(localProperties.getProperty("INTRODB_API_URL")?.trim()?.takeIf { it.isNotBlank() } ?: "https://api.introdb.app/"))
             buildConfigField("String", "TRAILER_API_URL", "\"${localProperties.getProperty("TRAILER_API_URL", "")}\"")
             buildConfigField("String", "IMDB_RATINGS_API_BASE_URL", "\"${localProperties.getProperty("IMDB_RATINGS_API_BASE_URL", "")}\"")
             buildConfigField("String", "IMDB_TAPFRAME_API_BASE_URL", "\"${localProperties.getProperty("IMDB_TAPFRAME_API_BASE_URL", "")}\"")
@@ -338,7 +397,7 @@ android {
 
     splits {
         abi {
-            isEnable = !buildingAppBundle && !buildingUnifiedOta
+            isEnable = !buildingAppBundle && !buildingUnifiedOta && !shieldLabArm64Only
             reset()
             include("armeabi-v7a", "arm64-v8a")
             isUniversalApk = false

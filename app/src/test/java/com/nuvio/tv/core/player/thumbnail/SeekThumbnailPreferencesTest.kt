@@ -97,7 +97,14 @@ class SeekThumbnailPreferencesTest {
         assertEquals(SeekThumbMode.ALL, SeekThumbnailPreferences.modeOf(prefs { this[modeKey] = SeekThumbMode.HD.name }, SeekThumbMode.OFF))
     }
 
-    private fun onOrOff(mode: SeekThumbMode) = if (mode == SeekThumbMode.OFF) SeekThumbMode.OFF else SeekThumbMode.ALL
+    private fun onOrOff(mode: SeekThumbMode) = if (mode == SeekThumbMode.HD) SeekThumbMode.ALL else mode
+
+    @Test fun `Seekr only keeps the stored choice without enabling a local session`() {
+        val mode = SeekThumbnailPreferences.modeOf(prefs { this[modeKey] = "SEEKR_ONLY" }, SeekThumbMode.ALL)
+        assertEquals(SeekThumbMode.SEEKR_ONLY, mode)
+        assertFalse(mode.generatesLocally)
+        assertTrue(SeekThumbMode.ALL.generatesLocally)
+    }
 
     @Test
     fun `unknown stored mode reads as off`() {
@@ -247,5 +254,22 @@ class SeekThumbnailPreferencesTest {
             assertEquals(ThumbsBeforePlay.FASTER, SeekThumbnailPreferences.beforePlayFlow(data).first())
         }
         file.parentFile?.deleteRecursively()
+    }
+    @Test fun savedKeyValidationKeepsAuthoritativeFailuresWithoutTreatingOtherHostsAsEvidence() {
+        val invalid = SeekrPreviews.KeyCheck.Invalid
+        val limited = SeekrPreviews.KeyCheck.RateLimited
+        val unknown = SeekrPreviews.KeyCheck.Unavailable
+        assertEquals(invalid,SeekrPreviews.keyCheckEvidence("api.seekr.tv",401,false))
+        assertEquals(invalid,SeekrPreviews.keyCheckEvidence("api.seekr.tv",403,false))
+        assertEquals(limited,SeekrPreviews.keyCheckEvidence("api.seekr.tv",429,false))
+        assertEquals(invalid,SeekrPreviews.keyCheckEvidence("api.seekr.tv",200,true))
+        assertEquals(unknown,SeekrPreviews.keyCheckEvidence("api.seekr.tv",503,false))
+        assertEquals(unknown,SeekrPreviews.keyCheckEvidence("else.invalid",401,false))
+        assertEquals(unknown,SeekrPreviews.keyCheckEvidence("else.invalid",200,true))
+        assertEquals(limited,SeekrPreviews.keyCheckOutcome(false,limited))
+        assertEquals(invalid,SeekrPreviews.keyCheckOutcome(false,invalid))
+        assertEquals(invalid,SeekrPreviews.keyCheckOutcome(true,invalid))
+        assertEquals(SeekrPreviews.KeyCheck.Valid,SeekrPreviews.keyCheckOutcome(true,unknown))
+        assertEquals(unknown,SeekrPreviews.keyCheckOutcome(false,unknown))
     }
 }

@@ -30,13 +30,17 @@ class AmbientModeDataStore @Inject constructor(
     private val enabledKey = booleanPreferencesKey("ambient_enabled")
     private val timeoutMinutesKey = intPreferencesKey("ambient_timeout_minutes")
     private val catalogKeysKey = stringPreferencesKey("ambient_catalog_keys")
+    private val trailersEnabledKey = booleanPreferencesKey("ambient_trailers_enabled")
+    private val trailerVolumeKey = intPreferencesKey("ambient_trailer_volume")
 
     val settings: Flow<AmbientModeSettings> = profileManager.activeProfileId.flatMapLatest { pid ->
         factory.get(pid, FEATURE).data.map { prefs ->
             AmbientModeSettings(
                 enabled = prefs[enabledKey] ?: AmbientModeSettings.DEFAULT_ENABLED,
                 timeoutMinutes = prefs[timeoutMinutesKey] ?: AmbientModeSettings.DEFAULT_TIMEOUT_MINUTES,
-                catalogKeys = decodeKeys(prefs[catalogKeysKey])
+                catalogKeys = decodeKeys(prefs[catalogKeysKey]),
+                trailersEnabled = prefs[trailersEnabledKey] ?: false,
+                trailerVolumePercent = (prefs[trailerVolumeKey] ?: 0).coerceIn(0, 100)
             )
         }
     }.distinctUntilChanged()
@@ -52,6 +56,14 @@ class AmbientModeDataStore @Inject constructor(
     suspend fun setCatalogKeys(keys: List<String>) {
         val limited = keys.distinct().take(AmbientModeSettings.MAX_CATALOGS)
         store().edit { it[catalogKeysKey] = JSONArray(limited).toString() }
+    }
+
+    suspend fun setTrailersEnabled(enabled: Boolean) {
+        store().edit { it[trailersEnabledKey] = enabled }
+    }
+
+    suspend fun setTrailerVolume(percent: Int) {
+        store().edit { it[trailerVolumeKey] = percent.coerceIn(0, 100) }
     }
 
     private fun decodeKeys(raw: String?): List<String> {

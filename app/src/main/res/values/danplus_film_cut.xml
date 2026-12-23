@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="film_cut_title">Film edition</string>
+    <string name="film_cut_automatic">Automatic</string>
+    <string name="film_cut_theatrical">Theatrical cut</string>
+    <string name="film_cut_extended">Extended cut</string>
+    <string name="film_cut_directors">Director’s cut</string>
+    <string name="film_cut_final">Final cut</string>
+    <string name="film_cut_unrated">Unrated cut</string>
+    <string name="film_cut_uncut">Uncut</string>
+    <string name="film_cut_source_unavailable">No verified source for this edition and language. Choose a source manually.</string>
+    <string name="film_cut_progress_notice">This edition starts from the beginning. Progress and subtitle timing apply only during this session.</string>
+</resources>

@@ -393,7 +393,8 @@ class ExternalPlaybackTracker @Inject constructor(
         nextEpisodeSnapshot: ExternalNextEpisodeSnapshot? = null,
         cloudSessionToken: String? = null,
         ownsTorrentStream: Boolean = false,
-        context: Context
+        context: Context,
+        allowAutoNext: Boolean = true
     ): Boolean {
         this.ownsTorrentStream = false
         this.pendingOwnsTorrentStream = ownsTorrentStream
@@ -401,7 +402,7 @@ class ExternalPlaybackTracker @Inject constructor(
             Log.d(AUTO_NEXT_TAG, "auto launch cancelled before tracker setup")
             return false
         }
-        val autoNextEnabled = playerSettingsDataStore.playerSettings.first()
+        val autoNextEnabled = allowAutoNext && playerSettingsDataStore.playerSettings.first()
             .streamAutoPlayNextEpisodeEnabled
         if (shouldCancelPendingAutoLaunch(autoLaunch)) {
             Log.d(AUTO_NEXT_TAG, "auto launch cancelled while reading player settings")

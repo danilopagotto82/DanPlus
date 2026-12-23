@@ -41,8 +41,8 @@ class RecommendationAccount @Inject constructor(
     private val server: ServerConfiguration
 ) {
     internal val configured = !server.isCustom && server.backendUrl.trimEnd('/') == "https://api.nuvio.tv" &&
-        BuildConfig.DANPLUS_D12_SUPABASE_URL.matches(Regex("https://[a-z0-9-]+\\.supabase\\.co/?")) &&
-        BuildConfig.DANPLUS_D12_SUPABASE_KEY.startsWith("sb_publishable_")
+        BuildConfig.DANPLUS_INDICATIONS_SUPABASE_URL.matches(Regex("https://[a-z0-9-]+\\.supabase\\.co/?")) &&
+        BuildConfig.DANPLUS_INDICATIONS_SUPABASE_KEY.startsWith("sb_publishable_")
 
     private val client = OkHttpClient.Builder()
         .followRedirects(false)
@@ -79,8 +79,8 @@ class RecommendationAccount @Inject constructor(
             proof?.let { put("proof", it) }
         }
         val request = Request.Builder()
-            .url(BuildConfig.DANPLUS_D12_SUPABASE_URL.trimEnd('/') + "/functions/v1/nuvio-indications")
-            .header("apikey", BuildConfig.DANPLUS_D12_SUPABASE_KEY)
+            .url(BuildConfig.DANPLUS_INDICATIONS_SUPABASE_URL.trimEnd('/') + "/functions/v1/nuvio-indications")
+            .header("apikey", BuildConfig.DANPLUS_INDICATIONS_SUPABASE_KEY)
             .header("X-Nuvio-Publishable-Key", server.publishableKey)
             .header("Authorization", "Bearer ${session.accessToken}")
             .post(body.toString().toRequestBody("application/json".toMediaType()))

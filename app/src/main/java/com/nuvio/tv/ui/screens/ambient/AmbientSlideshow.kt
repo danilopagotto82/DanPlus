@@ -23,6 +23,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import com.nuvio.tv.data.trailer.TrailerPlaybackSource
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -77,7 +81,11 @@ private class LoadedSlide(
 @Composable
 fun AmbientSlideshow(
     slides: List<AmbientSlide>,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    trailersEnabled: Boolean = false,
+    trailerVolume: Float = 0f,
+    profileRevision: Long = 0L,
+    trailerFor: suspend (AmbientSlide) -> TrailerPlaybackSource? = { null }
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
@@ -96,8 +104,12 @@ fun AmbientSlideshow(
     var motion by remember { mutableStateOf(nextAmbientMotion(null)) }
 
     val latestSlides by rememberUpdatedState(slides)
+    val latestTrailerFor by rememberUpdatedState(trailerFor)
+    var currentTrailer by remember(trailersEnabled, profileRevision) { mutableStateOf<TrailerPlaybackSource?>(null) }
+    var trailerRendered by remember { mutableStateOf(false) }
+    var trailerFinished by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(trailersEnabled, profileRevision) {
         coroutineScope {
             var index = 0
             var misses = 0
@@ -105,6 +117,8 @@ fun AmbientSlideshow(
             while (true) {
                 val available = latestSlides
                 if (available.isEmpty()) {
+                    current = null
+                    currentTrailer = null
                     pending?.cancel()
                     pending = null
                     delay(EMPTY_POLL_MS)
@@ -129,6 +143,7 @@ fun AmbientSlideshow(
                 }
                 misses = 0
                 current = loaded
+                val trailerLookup = if (trailersEnabled) async { latestTrailerFor(loaded.slide) } else null
                 motion = nextAmbientMotion(motion)
                 motionProgress.snapTo(0f)
                 val motionJob = launch {
@@ -141,7 +156,29 @@ fun AmbientSlideshow(
                     genresAlpha.animateTo(1f, tween(GENRES_FADE_IN_MS, easing = LinearOutSlowInEasing))
                 }
                 titleAlpha.animateTo(1f, tween(TITLE_FADE_IN_MS, easing = LinearOutSlowInEasing))
-                delay(SLIDE_HOLD_MS)
+                val source = trailerLookup?.await()
+                if (source == null) {
+                    delay(SLIDE_HOLD_MS)
+                } else {
+                    trailerRendered = false
+                    trailerFinished = false
+                    currentTrailer = source
+                    try {
+                        val started = withTimeoutOrNull(8_000L) {
+                            snapshotFlow { trailerRendered || trailerFinished }.first { it }
+                            trailerRendered
+                        } == true
+                        if (started && !trailerFinished) withTimeoutOrNull(45_000L) {
+                            snapshotFlow { trailerFinished }.first { it }
+                        }
+                        if (!started) {
+                            currentTrailer = null
+                            delay(3_000L)
+                        }
+                    } finally {
+                        currentTrailer = null
+                    }
+                }
                 genresJob.cancel()
                 genresAlpha.animateTo(0f, tween(GENRES_FADE_OUT_MS, easing = FastOutSlowInEasing))
                 titleAlpha.animateTo(0f, tween(TITLE_FADE_OUT_MS, easing = FastOutSlowInEasing))
@@ -170,6 +207,26 @@ fun AmbientSlideshow(
                     applyAmbientMotion(motion, motionProgress.value)
                 }
         )
+        if (trailersEnabled) currentTrailer?.let { source ->
+            androidx.compose.runtime.key(source) {
+                com.nuvio.tv.ui.components.TrailerPlayer(
+                    trailerUrl = source.videoUrl,
+                    trailerAudioUrl = source.audioUrl,
+                    isPlaying = true,
+                    muted = trailerVolume <= 0f,
+                    volumeOverride = trailerVolume,
+                    ambientPreview = true,
+                    cropToFill = true,
+                    transparentVideoBackground = true,
+                    enter = androidx.compose.animation.EnterTransition.None,
+                    exit = androidx.compose.animation.ExitTransition.None,
+                    onEnded = { trailerFinished = true },
+                    onError = { trailerFinished = true },
+                    onFirstFrameRendered = { trailerRendered = true },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()

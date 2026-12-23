@@ -56,4 +56,25 @@ class DiagnosticNetworkTrackerTest {
         t.blocked("a", false); assertNotEquals(token, t.token("a"))
     }
 
+    @Test fun deliveryScopeRequiresKnownContinuousRouteAndObserverLifetime() {
+        val t=DiagnosticNetworkTracker(); t.start(); ready(t)
+        val endpoint=com.nuvio.tv.ui.screens.player.PlaybackEndpoint("https","cdn.example",443)
+        val before=t.token("a")
+        val scope=requireNotNull(t.deliveryScope(before,t.token("a"),1,7,endpoint))
+        assertTrue(scope.matchesEndpoint(endpoint))
+        assertFalse(scope.matchesEndpoint(endpoint.copy(host="other.example")))
+        assertFalse(scope.toString().contains("cdn.example"))
+        t.links("a","new-route")
+        assertNull(t.deliveryScope(before,t.token("a"),1,7,endpoint))
+        val after=t.token("a")
+        assertNotEquals(scope,t.deliveryScope(after,after,1,7,endpoint))
+        val other=DiagnosticNetworkTracker();other.start();ready(other)
+        assertNull(other.deliveryScope(before,before,1,7,endpoint))
+        val fresh=other.token("a")
+        assertNotEquals(scope,other.deliveryScope(fresh,fresh,1,7,endpoint))
+        t.close();assertNull(t.deliveryScope(after,after,1,7,endpoint))
+        val unknown=DiagnosticNetworkTracker(false);unknown.start();unknown.available("a")
+        val token=unknown.token("a")
+        assertNull(unknown.deliveryScope(token,token,1,7,endpoint))
+    }
 }

@@ -49,7 +49,9 @@ data class ScoutSettings(
     val tasteRow: String = "titles",
     val sendToTrackers: Boolean = false,
     val useTrackerRatings: Boolean = true,
-    val listEmojis: Boolean = false
+    val listEmojis: Boolean = false,
+    val showInMenu: Boolean = true,
+    val mosaicThemeIds: List<String>? = null
 )
 
 data class ScoutProfile(
@@ -65,7 +67,9 @@ data class ScoutProfile(
 /** A question about one title, waiting for the player to close. */
 data class ScoutAskTarget(
     val title: ScoutTitle,
-    val askKey: String
+    val askKey: String,
+    val ownerProfileId: Int? = null,
+    val ownerRevision: Long? = null
 )
 
 /**
@@ -77,8 +81,16 @@ fun scoutShouldAsk(profile: ScoutProfile, target: ScoutAskTarget): Boolean =
         profile.settings.ratingsEnabled &&
         profile.settings.askAfterFilm &&
         target.title.id.isNotBlank() &&
+        (target.ownerProfileId == null || target.ownerProfileId == profile.profileId) &&
+        target.title.id !in profile.dismissed &&
         profile.rating(target.title.id) == null &&
         target.askKey !in profile.asked
+
+/** Optional feedback needs the actual playhead, never a preview-only seek position. */
+internal fun scoutFeedbackCompletionEligible(
+    actualPositionMs: Long, durationMs: Long, presented: Boolean, fatalError: Boolean
+): Boolean = presented && !fatalError && durationMs > 0 &&
+    actualPositionMs >= 0 && actualPositionMs.toDouble() / durationMs >= WatchProgress.COMPLETED_THRESHOLD.toDouble()
 
 /** Null when the player closing here is not the end of a film or of a season. */
 fun scoutAskTargetFor(
@@ -88,7 +100,8 @@ fun scoutAskTargetFor(
     name: String?,
     poster: String?,
     season: Int?,
-    nextEpisodeSeason: Int?
+    nextEpisodeSeason: Int?,
+    seasonBoundaryKnown: Boolean = true
 ): ScoutAskTarget? {
     if (!completed || contentId.isNullOrBlank() || name.isNullOrBlank()) return null
     val type = contentType?.trim()?.lowercase().orEmpty()
@@ -96,7 +109,7 @@ fun scoutAskTargetFor(
     return when (type) {
         "movie", "film" -> ScoutAskTarget(title, contentId)
         "series", "tv", "show", "tvshow", "anime" ->
-            if (season != null && season != nextEpisodeSeason) ScoutAskTarget(title, "$contentId:$season") else null
+            if (seasonBoundaryKnown && season != null && season != nextEpisodeSeason) ScoutAskTarget(title, "$contentId:$season") else null
         else -> null
     }
 }

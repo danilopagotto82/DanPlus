@@ -69,6 +69,9 @@
         android:supportsRtl="true"
         android:localeConfig="@xml/locale_config"
         android:theme="@style/Theme.MyApplication">
+        <meta-data
+            android:name="android.content.APP_RESTRICTIONS"
+            android:resource="@xml/oc_app_restrictions" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -81,6 +84,7 @@
 
         <receiver
             android:name=".core.sync.androidtv.TvChannelBootReceiver"
+            android:enabled="${danplusSharedJobsEnabled}"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
@@ -90,6 +94,7 @@
 
         <service
             android:name=".core.sync.androidtv.TvChannelRefreshJobService"
+            android:enabled="${danplusSharedJobsEnabled}"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
@@ -97,6 +102,20 @@
             android:name=".core.player.ExternalPlaybackKeepAliveService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+        <activity
+            android:name=".core.ordemcerta.OcOAuthCallbackActivity"
+            android:exported="true"
+            android:noHistory="true"
+            android:excludeFromRecents="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="dev.workers.danilopagotto2013.ordem-certa-danplus-lab.${applicationId}"
+                    android:host="oauth" android:path="/callback" />
+            </intent-filter>
+        </activity>
 
         <activity
             android:name=".MainActivity"
@@ -110,7 +129,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
 
-                <data android:scheme="nuvio" />
+                <data android:scheme="${danplusNuvioScheme}" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -118,7 +137,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
 
-                <data android:scheme="stremio" />
+                <data android:scheme="${danplusStremioScheme}" />
             </intent-filter>
         </activity>
 

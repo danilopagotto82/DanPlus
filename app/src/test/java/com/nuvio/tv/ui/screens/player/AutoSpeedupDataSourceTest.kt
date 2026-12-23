@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 class AutoSpeedupDataSourceTest {
 
-    private val file = ByteArray(12 * 1024 * 1024) { (it * 31 + 7).toByte() }
+    private val file = ByteArray(10 * 1024 * 1024) { (it * 31 + 7).toByte() }
     private val uri: Uri = mockk(relaxed = true)
 
     private inner class FakeSource(
@@ -52,9 +52,11 @@ class AutoSpeedupDataSourceTest {
     /** A path that reads straight into the caller's buffer, as the chunk session does. */
     private inner class FakeBufferSource(private val inner: FakeSource, val bufferReads: AtomicLong) :
         DataSource by inner, ByteBufferDataReader {
+        private var scratch = ByteArray(0)
         override fun supportsByteBufferRead(): Boolean = true
         override fun read(buffer: ByteBuffer, length: Int): Int {
-            val array = ByteArray(length)
+            if (scratch.size < length) scratch = ByteArray(length)
+            val array = scratch
             val n = inner.read(array, 0, length)
             if (n > 0) {
                 buffer.put(array, 0, n)
@@ -200,7 +202,7 @@ class AutoSpeedupDataSourceTest {
     @Test
     fun `a held piece size is tried again later instead of waiting for the next seek`() {
         val log = mutableListOf<String>()
-        val big = ByteArray(40 * 1024 * 1024) { (it * 13 + 3).toByte() }
+        val big = ByteArray(25 * 1024 * 1024) { (it * 13 + 3).toByte() }
         var piece = MB
         val pieces = FakePieces(log, allow = false, data = big)
         pieces.onPrestart = { pieces.allow = true }

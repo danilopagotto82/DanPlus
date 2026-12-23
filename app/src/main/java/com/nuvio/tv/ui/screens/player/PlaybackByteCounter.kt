@@ -26,6 +26,13 @@ internal object PlaybackByteCounter {
 
     fun reset() { current = PlaybackTransferSession(null, PlaybackTransferCoverage.UNAVAILABLE) }
     fun snapshot(): PlaybackTransferSnapshot = current.snapshot(SystemClock::elapsedRealtime)
+    /** The requesting playback must own both the sample and the still-current counter. */
+    fun snapshotFor(url: String): PlaybackTransferSnapshot? {
+        val owner = current
+        if (url.isBlank() || owner.sourceUrl != url) return null
+        val result = owner.snapshot(SystemClock::elapsedRealtime)
+        return result.takeIf { owner === current }
+    }
     /** Media bytes read for [url] since its source began, or null when this route is not counted. */
     fun mediaBytesFor(url: String?): Long? {
         val owner = current

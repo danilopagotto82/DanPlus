@@ -1,6 +1,7 @@
 package com.nuvio.tv.core.debrid
 
 import com.nuvio.tv.data.local.DebridSettingsDataStore
+import com.nuvio.tv.data.local.CinemaCacheOwner
 import com.nuvio.tv.domain.model.StreamBehaviorHints
 import com.nuvio.tv.domain.model.Stream
 import com.nuvio.tv.core.health.AddonHealthStore
@@ -11,12 +12,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -37,7 +40,8 @@ class DirectDebridResolver @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val mutex = Mutex()
     private val resolvedCache = mutableMapOf<String, CachedDirectDebridResolve>()
-    private val inFlightResolves = mutableMapOf<String, Deferred<DirectDebridResolveResult>>()
+    private class InFlightResolve(val deferred: Deferred<DirectDebridResolveResult>, var waiters: Int = 0)
+    private val inFlightResolves = mutableMapOf<String, InFlightResolve>()
 
     /**
      * [mayAddToAccount] false keeps Real-Debrid, AllDebrid and TorBox to titles already in the account. Premiumize
@@ -63,17 +67,25 @@ class DirectDebridResolver @Inject constructor(
         episode: Int?,
         mayAddToAccount: Boolean
     ): DirectDebridResolveResult {
-        if (!shouldResolveToPlayableStream(stream)) {
+        // One immutable credential snapshot for the key, list check and provider request.
+        val owner = dataStore.captureCinemaCacheOwner()
+        val settings = dataStore.settings.first()
+        if (owner != null && (!dataStore.cinemaCacheOwnerCurrent(owner) ||
+                dataStore.settingsForProfile(owner.profileId).first() != settings ||
+                !dataStore.cinemaCacheOwnerCurrent(owner))) return DirectDebridResolveResult.Stale
+        if (!shouldResolveToPlayableStream(stream, settings)) {
             return DirectDebridResolveResult.Stale
         }
-        val cacheKey = stream.directDebridResolveCacheKey(season, episode)
+        val cacheKey = stream.directDebridResolveCacheKey(season, episode, settings)
         if (cacheKey == null) {
-            return resolveUncached(stream, season, episode, mayAddToAccount)
+            return resolveUncached(stream, season, episode, mayAddToAccount, settings)
+                .takeIf { dataStore.settings.first() == settings } ?: DirectDebridResolveResult.Stale
         }
         getCachedResult(cacheKey)?.let {
-            return it
+            return if (dataStore.settings.first() == settings) it else DirectDebridResolveResult.Stale
         }
         linkStore.get(cacheKey)?.let { stored ->
+            if (dataStore.settings.first() != settings) return DirectDebridResolveResult.Stale
             mutex.withLock {
                 resolvedCache[cacheKey] = CachedDirectDebridResolve(stored.result, stored.savedAtMs)
             }
@@ -81,48 +93,41 @@ class DirectDebridResolver @Inject constructor(
         }
 
         val flightKey = if (mayAddToAccount) cacheKey else "$cacheKey|account"
-        var ownsResolve = false
-        val newResolve = scope.async(start = CoroutineStart.LAZY) {
-            resolveUncached(stream, season, episode, mayAddToAccount)
-        }
-        val activeResolve = mutex.withLock {
+        val flight = mutex.withLock {
             getCachedResultLocked(cacheKey)?.let { cached ->
-                return@withLock null to cached
+                return if (dataStore.settings.first() == settings) cached else DirectDebridResolveResult.Stale
             }
-            val existing = inFlightResolves[flightKey]
-            if (existing != null) {
-                existing to null
-            } else {
-                inFlightResolves[flightKey] = newResolve
-                ownsResolve = true
-                newResolve to null
-            }
+            inFlightResolves.getOrPut(flightKey) {
+                InFlightResolve(scope.async(start = CoroutineStart.LAZY) {
+                    val result = resolveUncached(stream, season, episode, mayAddToAccount, settings)
+                    if (result is DirectDebridResolveResult.Success) {
+                        val origin = owner?.takeIf { dataStore.cinemaCacheOwnerCurrent(it) &&
+                            dataStore.settingsForProfile(it.profileId).first() == settings &&
+                            dataStore.settings.first() == settings && dataStore.cinemaCacheOwnerCurrent(it) }
+                        mutex.withLock {
+                            resolvedCache[cacheKey] = CachedDirectDebridResolve(
+                                result = result,
+                                cachedAtMs = System.currentTimeMillis(),
+                                cinemaOwner = origin
+                            )
+                        }
+                        linkStore.put(cacheKey, result)
+                    }
+                    result
+                })
+            }.also { it.waiters++ }
         }
-        activeResolve.second?.let {
-            newResolve.cancel()
-            return it
-        }
-        val deferred = activeResolve.first ?: return DirectDebridResolveResult.Error
-        if (!ownsResolve) newResolve.cancel()
-        if (ownsResolve) deferred.start()
-
         return try {
-            val result = deferred.await()
-            if (ownsResolve && result is DirectDebridResolveResult.Success) {
-                mutex.withLock {
-                    resolvedCache[cacheKey] = CachedDirectDebridResolve(
-                        result = result,
-                        cachedAtMs = System.currentTimeMillis()
-                    )
-                }
-                linkStore.put(cacheKey, result)
-            }
-            result
+            val result = flight.deferred.await()
+            if (dataStore.settings.first() == settings &&
+                (owner == null || dataStore.cinemaCacheOwnerCurrent(owner))) result else DirectDebridResolveResult.Stale
         } finally {
-            if (ownsResolve) {
+            // Playback cancellation releases its claim even if the mutex is contended.
+            withContext(NonCancellable) {
                 mutex.withLock {
-                    if (inFlightResolves[flightKey] === deferred) {
+                    if (--flight.waiters == 0) {
                         inFlightResolves.remove(flightKey)
+                        flight.deferred.cancel()
                     }
                 }
             }
@@ -130,9 +135,37 @@ class DirectDebridResolver @Inject constructor(
     }
 
     suspend fun cachedPlayableStream(stream: Stream, season: Int?, episode: Int?): Stream? {
-        if (!shouldResolveToPlayableStream(stream)) return null
-        val cacheKey = stream.directDebridResolveCacheKey(season, episode) ?: return null
-        return getCachedResult(cacheKey)?.let { result -> stream.withResolvedDebridUrl(result) }
+        val settings = dataStore.settings.first()
+        if (!shouldResolveToPlayableStream(stream, settings)) return null
+        val cacheKey = stream.directDebridResolveCacheKey(season, episode, settings) ?: return null
+        val result = getCachedResult(cacheKey) ?: return null
+        return if (dataStore.settings.first() == settings) stream.withResolvedDebridUrl(result) else null
+    }
+
+    /** Local memory only; uses explicit owner settings, never requests a provider. */
+    internal suspend fun cachedCinemaPlayableStream(stream: Stream, season: Int?, episode: Int?, profileId: Int,
+        stillCurrent: () -> Boolean): Stream? {
+        if (profileId < 1 || !stillCurrent() || !stream.isDirectDebrid() || stream.getStreamUrl() != null ||
+            stream.debridCacheStatus?.state?.let { it != StreamDebridCacheState.CACHED } == true) return null
+        val resolve = stream.clientResolve ?: return null
+        val provider = DebridProviders.byId(resolve.service)?.id ?: return null
+        if (stream.debridCacheStatus?.let { DebridProviders.byId(it.providerId)?.id != provider } == true) return null
+        val hash = resolve.infoHash?.lowercase(java.util.Locale.ROOT)?.takeIf {
+            it.length in setOf(40, 64) && it.all { c -> c in '0'..'9' || c in 'a'..'f' }
+        } ?: return null
+        val index = resolve.fileIdx?.takeIf { it >= 0 } ?: return null
+        if (!hash.equals(stream.getEffectiveInfoHash(), ignoreCase = true) || stream.getEffectiveFileIdx() != index ||
+            !com.nuvio.tv.ui.screens.player.SourceFailoverSelection.isAutoFailoverPlayable(stream, season, episode)) return null
+        val owner = dataStore.captureCinemaCacheOwner()?.takeIf { it.profileId == profileId } ?: return null
+        val settings = dataStore.settingsForProfile(profileId).first()
+        if (!stillCurrent() || !dataStore.cinemaCacheOwnerCurrent(owner) || dataStore.settings.first() != settings) return null
+        val key = stream.directDebridResolveCacheKey(season, episode, settings) ?: return null
+        val cached = mutex.withLock {
+            if (resolvedCache[key]?.cinemaOwner == owner) getCachedResultLocked(key) else null
+        } ?: return null
+        if (!stillCurrent() || dataStore.settingsForProfile(profileId).first() != settings ||
+            dataStore.settings.first() != settings || !dataStore.cinemaCacheOwnerCurrent(owner) || !stillCurrent()) return null
+        return stream.withResolvedDebridUrl(cached).takeIf { com.nuvio.tv.core.player.cinemaRuntimeReady(it, season, episode) }
     }
 
     suspend fun resolveToPlayableStream(
@@ -153,8 +186,10 @@ class DirectDebridResolver @Inject constructor(
         }
     }
 
-    suspend fun shouldResolveToPlayableStream(stream: Stream): Boolean {
-        val settings = dataStore.settings.first()
+    suspend fun shouldResolveToPlayableStream(stream: Stream): Boolean =
+        shouldResolveToPlayableStream(stream, dataStore.settings.first())
+
+    private fun shouldResolveToPlayableStream(stream: Stream, settings: com.nuvio.tv.domain.model.DebridSettings): Boolean {
         if (!settings.canResolvePlayableLinks) return false
         if (stream.needsLocalDebridResolve()) {
             return DebridProviders.plainTorrentServices(settings).isNotEmpty()
@@ -199,12 +234,13 @@ class DirectDebridResolver @Inject constructor(
         stream: Stream,
         season: Int?,
         episode: Int?,
-        mayAddToAccount: Boolean
+        mayAddToAccount: Boolean,
+        settings: com.nuvio.tv.domain.model.DebridSettings
     ): DirectDebridResolveResult {
         if (stream.needsLocalDebridResolve()) {
-            return resolveLocalTorrentStream(stream, season, episode, mayAddToAccount)
+            return resolveLocalTorrentStream(stream, season, episode, mayAddToAccount, settings)
         }
-        return resolveWithProvider(stream.clientResolve?.service, stream, season, episode, mayAddToAccount)
+        return resolveWithProvider(stream.clientResolve?.service, stream, season, episode, mayAddToAccount, settings)
     }
 
     private suspend fun resolveWithProvider(
@@ -212,18 +248,19 @@ class DirectDebridResolver @Inject constructor(
         stream: Stream,
         season: Int?,
         episode: Int?,
-        mayAddToAccount: Boolean
+        mayAddToAccount: Boolean,
+        settings: com.nuvio.tv.domain.model.DebridSettings
     ): DirectDebridResolveResult =
         when (DebridProviders.byId(service)?.id) {
             DebridProviders.TORBOX_ID ->
-                if (mayAddToAccount || torboxCopies.inTorboxList(stream) == true) {
-                    torboxResolver.resolve(stream, season, episode)
+                if (mayAddToAccount || torboxCopies.inTorboxList(stream, settings) == true) {
+                    torboxResolver.resolve(stream, season, episode, settings.torboxApiKey)
                 } else {
                     DirectDebridResolveResult.NotCached
                 }
-            DebridProviders.PREMIUMIZE_ID -> premiumizeResolver.resolve(stream, season, episode)
-            DebridProviders.REAL_DEBRID_ID -> realDebridResolver.resolve(stream, season, episode, mayAddToAccount)
-            DebridProviders.ALL_DEBRID_ID -> allDebridResolver.resolve(stream, season, episode, mayAddToAccount)
+            DebridProviders.PREMIUMIZE_ID -> premiumizeResolver.resolve(stream, season, episode, settings.premiumizeApiKey)
+            DebridProviders.REAL_DEBRID_ID -> realDebridResolver.resolve(stream, season, episode, mayAddToAccount, settings.realDebridApiKey)
+            DebridProviders.ALL_DEBRID_ID -> allDebridResolver.resolve(stream, season, episode, mayAddToAccount, settings.allDebridApiKey)
             else -> DirectDebridResolveResult.Error
         }
 
@@ -248,9 +285,10 @@ class DirectDebridResolver @Inject constructor(
         accounts.warmUp()
     }
 
-    private suspend fun Stream.directDebridResolveCacheKey(season: Int?, episode: Int?): String? {
+    private suspend fun Stream.directDebridResolveCacheKey(season: Int?, episode: Int?,
+        scopedSettings: com.nuvio.tv.domain.model.DebridSettings? = null): String? {
         if (needsLocalDebridResolve()) {
-            val settings = dataStore.settings.first()
+            val settings = scopedSettings ?: dataStore.settings.first()
             val account = plainTorrentCredential(settings, this) ?: return null
             val apiKey = account.apiKey.trim().takeIf { it.isNotBlank() } ?: return null
             val identity = getEffectiveInfoHash() ?: torrentMagnetUri() ?: behaviorHints?.filename ?: return null
@@ -262,11 +300,11 @@ class DirectDebridResolver @Inject constructor(
                 behaviorHints?.filename.orEmpty().trim().lowercase(),
                 season?.toString().orEmpty(),
                 episode?.toString().orEmpty()
-            ).joinToString("|")
+            ).let(::directDebridCacheIdentity)
         }
         val resolve = clientResolve ?: return null
         val providerId = DebridProviders.byId(resolve.service)?.id ?: return null
-        val settings = dataStore.settings.first()
+        val settings = scopedSettings ?: dataStore.settings.first()
         if (!settings.canResolvePlayableLinks || !DebridProviders.isVisible(providerId)) return null
         val apiKey = settings.apiKeyFor(providerId).trim().takeIf { it.isNotBlank() } ?: return null
         val identity = resolve.infoHash
@@ -283,16 +321,16 @@ class DirectDebridResolver @Inject constructor(
             (resolve.filename ?: behaviorHints?.filename).orEmpty().trim().lowercase(),
             (season ?: resolve.season)?.toString().orEmpty(),
             (episode ?: resolve.episode)?.toString().orEmpty()
-        ).joinToString("|")
+        ).let(::directDebridCacheIdentity)
     }
 
     private suspend fun resolveLocalTorrentStream(
         stream: Stream,
         season: Int?,
         episode: Int?,
-        mayAddToAccount: Boolean
+        mayAddToAccount: Boolean,
+        settings: com.nuvio.tv.domain.model.DebridSettings
     ): DirectDebridResolveResult {
-        val settings = dataStore.settings.first()
         val services = DebridProviders.plainTorrentServices(settings)
         if (services.isEmpty()) return DirectDebridResolveResult.MissingApiKey
         val hash = stream.getEffectiveInfoHash()?.trim()?.lowercase()
@@ -328,7 +366,7 @@ class DirectDebridResolver @Inject constructor(
             )
         )
 
-        return resolveWithProvider(account.provider.id, resolveStream, season, episode, mayAddToAccount)
+        return resolveWithProvider(account.provider.id, resolveStream, season, episode, mayAddToAccount, settings)
     }
 
     /**
@@ -370,7 +408,8 @@ private const val DIRECT_DEBRID_RESOLVE_CACHE_TTL_MS = 15L * 60L * 1000L
 
 private data class CachedDirectDebridResolve(
     val result: DirectDebridResolveResult.Success,
-    val cachedAtMs: Long
+    val cachedAtMs: Long,
+    val cinemaOwner: CinemaCacheOwner? = null
 )
 
 sealed class DirectDebridPlayableResult {
@@ -381,10 +420,15 @@ sealed class DirectDebridPlayableResult {
     data object Error : DirectDebridPlayableResult()
 }
 
-private fun String.stableFingerprint(): String {
-    val hash = fold(1125899906842597L) { acc, char -> (acc * 31L) + char.code }
-    return hash.toULong().toString(16)
-}
+/** Field boundaries remain unambiguous even when a provider supplies separators in names or magnets. */
+internal fun directDebridCacheIdentity(fields: List<String>): String =
+    "key4:" + fields.joinToString("") { "${it.length}:$it" }.stableFingerprint()
+
+// Versioned cryptographic identity; old weak-fingerprint cache entries are deliberately not reused.
+private fun String.stableFingerprint(): String =
+    "v2:" + java.security.MessageDigest.getInstance("SHA-256")
+        .digest(toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(java.util.Locale.ROOT, it.toInt() and 255) }
 
 private fun Stream.withResolvedDebridUrl(result: DirectDebridResolveResult.Success): Stream =
     copy(

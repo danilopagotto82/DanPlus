@@ -69,6 +69,7 @@ internal class PlayerMediaSourceFactory(
     private val isMediaServerUrl: (String) -> Boolean = { false }
 ) {
     private var customExtractorsFactory: ExtractorsFactory? = null
+    private var decorateBdavExtractors: (ExtractorsFactory) -> ExtractorsFactory = { it }
     private var customSubtitleParserFactory: SubtitleParser.Factory? = null
     private val loadErrorHandlingPolicy = PlayerLoadErrorHandlingPolicy()
     private val playbackStart = NewPlaybackGate()
@@ -94,7 +95,7 @@ internal class PlayerMediaSourceFactory(
         val key = cacheKey?.takeIf { it.isNotBlank() }
             ?: url?.takeIf { it.isNotBlank() }
             ?: return -1L
-        val cache = synchronized(vodCacheLock) { sharedSimpleCache } ?: return -1L
+        val cache = sharedSimpleCache ?: return -1L
         return try {
             cache.getCachedSpans(key).sumOf { it.length }
         } catch (e: Exception) {
@@ -181,6 +182,9 @@ internal class PlayerMediaSourceFactory(
             .build()
     }
 
+    private fun transportRetryUrl(url: String): String? =
+        url.takeUnless { isLoopbackUrl(it) || isMediaServerUrl(it) || SlowStartServer.matches(it) }
+
     private fun chunkSessionClient(url: String): okhttp3.OkHttpClient =
         if (SlowStartServer.matches(url)) chunkSessionSlowStartHttpClient else chunkSessionHttpClient
 
@@ -196,6 +200,10 @@ internal class PlayerMediaSourceFactory(
     ) {
         customExtractorsFactory = extractorsFactory
         customSubtitleParserFactory = subtitleParserFactory
+    }
+
+    fun configureBdavExtractors(decorator: (ExtractorsFactory) -> ExtractorsFactory) {
+        decorateBdavExtractors = decorator
     }
 
     /**
@@ -271,7 +279,10 @@ internal class PlayerMediaSourceFactory(
         if (!shape.useChunkSessionSource || shape.mp4SessionMode) return
         val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
         val sanitizedHeaders = sanitizeHeaders(headers)
-        val okHttpFactory = OkHttpDataSource.Factory(chunkSessionClient(url)).apply {
+        val callFactory = PlayerPlaybackNetworking.playbackCallFactory(
+            chunkSessionClient(url), transportRetryUrl(url), sanitizedHeaders
+        )
+        val okHttpFactory = OkHttpDataSource.Factory(callFactory).apply {
             setDefaultRequestProperties(sanitizedHeaders)
             if (sanitizedHeaders.none { it.key.equals("User-Agent", ignoreCase = true) }) {
                 setUserAgent(DEFAULT_USER_AGENT)
@@ -302,10 +313,20 @@ internal class PlayerMediaSourceFactory(
         mimeTypeOverride: String? = null,
         audioDelayUsProvider: (() -> Long)? = null,
         mediaMetadata: androidx.media3.common.MediaMetadata? = null,
-        cacheKey: String? = null
+        cacheKey: String? = null,
+        restrictedFilmCut: Boolean = false
     ): MediaSource {
         notePlaybackStart(url)
         val sanitizedHeaders = sanitizeHeaders(headers)
+        if (restrictedFilmCut) {
+            val dataSource = OkHttpDataSource.Factory(PlayerPlaybackNetworking.restrictedFilmCutHttpClient)
+                .setDefaultRequestProperties(sanitizedHeaders)
+            val factory = androidx.media3.exoplayer.source.ProgressiveMediaSource.Factory(
+                dataSource, customExtractorsFactory ?: DefaultExtractorsFactory()
+            ).setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+            val item = MediaItem.Builder().setUri(url).apply { mediaMetadata?.let { setMediaMetadata(it) } }.build()
+            return wrapAudioDelay(factory.createMediaSource(item), audioDelayUsProvider)
+        }
         val chunkSessionShape = resolveChunkSessionShape(
             url = url,
             filename = filename,
@@ -324,11 +345,14 @@ internal class PlayerMediaSourceFactory(
                 PlayerPlaybackNetworking.createHttpDataSourceFactory(
                     sanitizedHeaders,
                     useLongReadTimeout = isLoopbackUrl(url),
-                    slowStart = slowStart
+                    slowStart = slowStart,
+                    transportRetryUrl = transportRetryUrl(url)
                 )
             )
         } else {
-            PlayerPlaybackNetworking.createDataSourceFactory(context, sanitizedHeaders, slowStart = slowStart)
+            PlayerPlaybackNetworking.createDataSourceFactory(
+                context, sanitizedHeaders, slowStart = slowStart, transportRetryUrl = transportRetryUrl(url)
+            )
         }
 
         val mediaItemBuilder = MediaItem.Builder().setUri(url)
@@ -382,7 +406,10 @@ internal class PlayerMediaSourceFactory(
                         "for progressive MP4 with parallel connections off"
                 )
             }
-            val okHttpFactory = OkHttpDataSource.Factory(chunkSessionClient(url)).apply {
+            val callFactory = PlayerPlaybackNetworking.playbackCallFactory(
+                chunkSessionClient(url), transportRetryUrl(url), sanitizedHeaders
+            )
+            val okHttpFactory = OkHttpDataSource.Factory(callFactory).apply {
                 setDefaultRequestProperties(sanitizedHeaders)
                 if (sanitizedHeaders.none { it.key.equals("User-Agent", ignoreCase = true) }) {
                     setUserAgent(DEFAULT_USER_AGENT)
@@ -438,45 +465,43 @@ internal class PlayerMediaSourceFactory(
                 onStreamRedirected?.invoke(url, resolvedUrl)
             }
 
-        // 2. VOD disk cache (opt-in).
-        val useVodCache = ENABLE_VOD_CACHE && vodCacheEnabled && !isHls && !isDash && shouldUseVodCache(url)
-        // A playback started inside the delay window would have its own data swept out from under it.
+        // An eligible open uses disk only if the cache is ready. A cold or slow disk
+        // cannot hold the first read; a later reopen may use the initialized cache.
+        val useVodCache = shouldUsePlaybackVodCache(
+            enabled = ENABLE_VOD_CACHE && vodCacheEnabled && !isVodCacheDisabled,
+            formatCheck = com.nuvio.tv.core.formatcheck.FormatCheckSession.active,
+            adaptive = isHls || isDash,
+            url = url
+        )
         pendingEvictionJob?.cancel()
         pendingEvictionJob = null
         currentVodCacheUrl = url
         currentVodCacheResolvedUrl = null
+        currentVodCacheActive = false
         vodCacheEvictor?.resetTrimAnchor()
-        // Size the cache only when used; 0 means off or not enough free space (skip, stream direct).
-        val vodCacheMaxBytes = if (useVodCache && !isVodCacheDisabled) resolveVodCacheMaxBytes() else 0L
-        val vodCacheActive = vodCacheMaxBytes > 0L
-
-        val cachedProgressiveFactory: DataSource.Factory = if (vodCacheActive) {
-            val cache = obtainVodCache(context, vodCacheMaxBytes)
-            if (cache != null) {
-                currentVodCacheActive = true
-                buildVodCacheDataSourceFactory(progressiveUpstreamFactory, cache)
-            } else {
-                currentVodCacheActive = false
-                progressiveUpstreamFactory
+        val progressiveFactory: DataSource.Factory = if (useVodCache) {
+            val applicationContext = context.applicationContext
+            val mode = vodCacheSizeMode
+            val manualSize = vodCacheSizeMb
+            ensureVodCachePrepared(applicationContext, mode, manualSize)
+            DataSource.Factory {
+                VodCacheWhenReadyDataSource(progressiveUpstreamFactory) {
+                    val cache = sharedSimpleCache ?: return@VodCacheWhenReadyDataSource null
+                    val freeBytes = runCatching { applicationContext.cacheDir.usableSpace + cache.cacheSpace }
+                        .getOrElse { return@VodCacheWhenReadyDataSource null }
+                    if (VodCacheSizing.resolveMaxBytes(freeBytes, mode, manualSize) <= 0L) {
+                        return@VodCacheWhenReadyDataSource null
+                    }
+                    if (currentVodCacheUrl == url) currentVodCacheActive = true
+                    BufferedReadDataSource(buildVodCacheDataSourceFactory(progressiveUpstreamFactory, cache).createDataSource())
+                }
             }
         } else {
-            currentVodCacheActive = false
             progressiveUpstreamFactory
         }
-        // The buffer only pays off against the cache's per-call cost, so a direct stream keeps its original chain.
-        val progressiveFactory: DataSource.Factory = if (currentVodCacheActive) {
-            DataSource.Factory { BufferedReadDataSource(cachedProgressiveFactory.createDataSource()) }
-        } else {
-            cachedProgressiveFactory
-        }
-        // BUFFER_NETWORK reports the setting before this runs, so report what the stream actually got.
-        Log.i(
-            LOG_TAG,
-            "VOD_CACHE: enabled=$vodCacheEnabled active=$currentVodCacheActive " +
-                "requestedCap=${vodCacheMaxBytes / (1024L * 1024L)}MB stats=${vodCacheStatsSnapshot()}"
-        )
+        Log.i(LOG_TAG, "VOD_CACHE: eligible=$useVodCache ready=${sharedSimpleCache != null}")
 
-        val extractorsFactory = customExtractorsFactory ?: DefaultExtractorsFactory()
+        val defaultExtractors = customExtractorsFactory ?: DefaultExtractorsFactory()
         // MediaItem subtitle tracks load through this factory too; route addon subtitles through the
         // subtitle download path so they don't inherit the stream's headers and client.
         val transferSession = PlaybackByteCounter.beginSource(url, when {
@@ -485,10 +510,17 @@ internal class PlayerMediaSourceFactory(
             else -> PlaybackTransferCoverage.PROGRESSIVE
         })
         val countedMediaFactory = CountingDataSourceFactory(progressiveFactory, transferSession)
+        val bdav = if (resolvedMimeType == MimeTypes.VIDEO_MP2T && isHttpDiscClip(url, filename)) {
+            BdavM2tsDataSourceFactory(upstream = countedMediaFactory)
+        } else null
+        val mediaFactory: DataSource.Factory = bdav ?: countedMediaFactory
+        val extractorsFactory = bdav?.let {
+            BlurayMediaSources.extractors(it, defaultExtractors, decorateBdavExtractors)
+        } ?: defaultExtractors
         val defaultSourceFactory = if (subtitleConfigurations.isNotEmpty()) {
-            SubtitleRoutingDataSourceFactory(countedMediaFactory, url, headers, subtitleRoutes)
+            SubtitleRoutingDataSourceFactory(mediaFactory, url, headers, subtitleRoutes)
         } else {
-            countedMediaFactory
+            mediaFactory
         }
         // Media-only listeners belong to this source. Adaptive instrumentation remains unavailable;
         // chunk prestart/retained-session coverage is explicitly partial until reconciled.
@@ -555,7 +587,8 @@ internal class PlayerMediaSourceFactory(
             .cookieJar(NuvioApplication.extensionCookieJar)
             .let(::withChunkSessionTimeouts)
             .build()
-        val okHttpFactory = OkHttpDataSource.Factory(client).apply {
+        val callFactory = PlayerPlaybackNetworking.playbackCallFactory(client, transportRetryUrl(url), headers)
+        val okHttpFactory = OkHttpDataSource.Factory(callFactory).apply {
             setDefaultRequestProperties(headers)
             if (headers.none { it.key.equals("User-Agent", ignoreCase = true) }) setUserAgent(DEFAULT_USER_AGENT)
         }
@@ -650,19 +683,6 @@ internal class PlayerMediaSourceFactory(
                 }
             })
     }
-
-    private fun shouldUseVodCache(url: String): Boolean {
-        val scheme = Uri.parse(url).scheme?.lowercase()
-        return scheme == "https" || scheme == "http"
-    }
-
-    // Sizing maths shared with the Device Assessment through VodCacheSizing; free space is read once.
-    // What the cache already holds is reclaimable, so leaving it out would shrink the cap on every stream.
-    private fun resolveVodCacheMaxBytes(): Long = VodCacheSizing.resolveMaxBytes(
-        freeSpaceBytes = reclaimableVodCacheSpaceBytes(context),
-        mode = vodCacheSizeMode,
-        manualSizeMb = vodCacheSizeMb
-    )
 
     companion object {
         private const val MIME_VIDEO_QUICK_TIME = "video/quicktime"
@@ -783,11 +803,6 @@ internal class PlayerMediaSourceFactory(
             }
         }
 
-        // A crash leaves the previous session's titles behind, so start each app run clean.
-        private fun clearStaleVodCache(cache: SimpleCache) {
-            vodCacheMaintenanceScope.launch { clearAllCachedResources(cache) }
-        }
-
         // Removing only the key the player reports orphans anything written under a resolved url,
         // which then survives until the cap forces an eviction mid playback.
         private suspend fun clearAllCachedResources(cache: SimpleCache) {
@@ -893,6 +908,26 @@ internal class PlayerMediaSourceFactory(
             }
         }
 
+        internal fun shouldUsePlaybackVodCache(enabled: Boolean, formatCheck: Boolean, adaptive: Boolean, url: String): Boolean =
+            enabled && !formatCheck && !adaptive &&
+                (url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true))
+
+        private val vodCacheInitInFlight = AtomicBoolean(false)
+
+        private fun ensureVodCachePrepared(context: Context, mode: VodCacheSizeMode, manualSize: Int) {
+            if (sharedSimpleCache != null || isVodCacheDisabled || !vodCacheInitInFlight.compareAndSet(false, true)) return
+            vodCacheMaintenanceScope.launch {
+                try {
+                    val maxBytes = VodCacheSizing.resolveMaxBytes(reclaimableVodCacheSpaceBytes(context), mode, manualSize)
+                    if (maxBytes > 0L) obtainVodCache(context, maxBytes)
+                } catch (_: SecurityException) {
+                    Log.w(LOG_TAG, "VOD_CACHE: cache storage unavailable, streaming direct")
+                } finally {
+                    vodCacheInitInFlight.set(false)
+                }
+            }
+        }
+
         private fun obtainVodCache(context: Context, maxBytes: Long): SimpleCache? {
             synchronized(vodCacheLock) {
                 if (isVodCacheDisabled) return null
@@ -908,7 +943,12 @@ internal class PlayerMediaSourceFactory(
 
                 val dir = File(context.applicationContext.cacheDir, VOD_CACHE_DIR_NAME)
                 // Clearing the last run in place raced the first title's writes, and a resumed title shares its key.
-                val movedAside = moveStaleVodCacheAside(dir)
+                if (!moveStaleVodCacheAside(dir)) {
+                    isVodCacheDisabled = true
+                    Log.w(LOG_TAG, "VOD_CACHE: stale directory unavailable, streaming direct")
+                    deleteStaleVodCacheFolders(context)
+                    return null
+                }
                 var created = createVodCache(context, dir, maxBytes)
                 if (created == null) {
                     // A crash mid-write can leave an index the cache cannot read, so drop it and rebuild once.
@@ -927,7 +967,6 @@ internal class PlayerMediaSourceFactory(
                     vodCacheBytesTrimmed.set(0L)
                     vodCacheBytesRemoved.set(0L)
                     vodCacheWriteCounters.reset()
-                    if (!movedAside) clearStaleVodCache(created)
                 }
                 deleteStaleVodCacheFolders(context)
                 sharedSimpleCache = created
@@ -1105,6 +1144,13 @@ internal class PlayerMediaSourceFactory(
                 delegate.onSpanTouched(cache, oldSpan, newSpan)
         }
 
+        internal fun isHttpDiscClip(url: String, filename: String?): Boolean {
+            val httpUrl = url.toHttpUrlOrNull() ?: return false
+            return listOfNotNull(httpUrl.pathSegments.lastOrNull(), filename).any {
+                it.endsWith(".m2ts", ignoreCase = true) || it.endsWith(".mts", ignoreCase = true)
+            }
+        }
+
         private fun inferAdaptiveMimeTypeFromPath(path: String?): String? {
             val normalized = path?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotBlank() } ?: return null
             val pathWithoutFragment = normalized.substringBefore('#')
@@ -1124,8 +1170,8 @@ internal class PlayerMediaSourceFactory(
             filename: String?,
             responseHeaders: Map<String, String>? = null
         ): String? {
-            val adaptiveMime = inferAdaptiveMimeTypeFromPath(filename)
-                ?: inferAdaptiveMimeTypeFromPath(url)
+            val adaptiveMime = inferAdaptiveMimeTypeFromPath(url)
+                ?: inferAdaptiveMimeTypeFromPath(filename)
             if (adaptiveMime != null) {
                 return adaptiveMime
             }

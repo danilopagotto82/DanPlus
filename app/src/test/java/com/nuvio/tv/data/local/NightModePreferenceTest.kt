@@ -30,6 +30,8 @@ class NightModePreferenceTest {
         val memory = MemoryStore()
         val manager = mockk<ProfileManager>()
         every { manager.activeProfileId } returns MutableStateFlow(0)
+        every { manager.activeProfileReady } returns MutableStateFlow(true)
+        every { manager.profileSelectionRevision } returns MutableStateFlow(0L)
         val factory = mockk<ProfileDataStoreFactory>()
         every { factory.get(0, "player_settings") } returns memory
         val settings = PlayerSettingsDataStore(factory, manager, mockk(relaxed = true))

@@ -6,7 +6,9 @@ import com.nuvio.tv.domain.model.Video
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneId
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -16,6 +18,96 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlayerNextEpisodeRulesTest {
+    @Test fun malformedOutroOrThresholdCannotAdvanceEarly() {
+        val outro = SkipInterval(startTime = 90.0, endTime = 100.0, type = "outro", provider = "fixture")
+        fun show(position: Long, duration: Long, intervals: List<SkipInterval>, percent: Float = 98f) =
+            PlayerNextEpisodeRules.shouldShowNextEpisodeCard(position, duration, intervals,
+                NextEpisodeThresholdMode.PERCENTAGE, percent, 1f)
+        assertFalse(show(1L, 100_000L, listOf(outro.copy(startTime = -1.0))))
+        assertFalse(show(1L, 100_000L, listOf(outro.copy(endTime = Double.POSITIVE_INFINITY))))
+        assertFalse(show(1L, 100_000L, listOf(outro.copy(startTime = Double.NaN))))
+        assertFalse(show(1L, 100_000L, listOf(outro.copy(endTime = 200.0))))
+        assertFalse(show(-1L, 100_000L, listOf(outro)))
+        assertFalse(show(99_000L, 100_000L, emptyList(), Float.NaN))
+        assertTrue(show(95_000L, 100_000L, listOf(outro)))
+    }
+
+    @Test fun onlySettledNonEmptyEpisodeSourcesCanBeReused() {
+        assertFalse(PlayerNextEpisodeRules.reusableEpisodePayload(false, "offline", false))
+        assertFalse(PlayerNextEpisodeRules.reusableEpisodePayload(true, "failed", false))
+        assertFalse(PlayerNextEpisodeRules.reusableEpisodePayload(false, null, false))
+        assertFalse(PlayerNextEpisodeRules.reusableEpisodePayload(true, null, true))
+        assertTrue(PlayerNextEpisodeRules.reusableEpisodePayload(true, null, false))
+    }
+
+    @Test fun activeSearchRequiresExactEpisodeIdentity() {
+        val key = "series|tt1|1|2"
+        assertTrue(PlayerNextEpisodeRules.ownsActiveEpisodeSearch(true, key, key))
+        assertFalse(PlayerNextEpisodeRules.ownsActiveEpisodeSearch(false, key, key))
+        assertFalse(PlayerNextEpisodeRules.ownsActiveEpisodeSearch(true, null, key))
+        assertFalse(PlayerNextEpisodeRules.ownsActiveEpisodeSearch(true, "series|tt1|1|3", key))
+        assertFalse(PlayerNextEpisodeRules.ownsActiveEpisodeSearch(true, "series|tt2|1|2", key))
+    }
+
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun repeatedPressPromotesOnePendingSearchAndSkipsCountdown() = runTest {
+        val settled = CompletableDeferred<Unit>()
+        val press = CompletableDeferred<Unit>()
+        var promotions = 0
+        var starts = 0
+        val job = launch {
+            PlayerNextEpisodeRules.awaitEpisodeSearch(settled, press, 10_000L) {
+                promotions++
+                settled.complete(Unit)
+            }
+            PlayerNextEpisodeRules.countEpisodeDown(press, { true }) { error("unexpected countdown") }
+            starts++
+        }
+        runCurrent()
+        assertTrue(press.complete(Unit))
+        assertFalse(press.complete(Unit))
+        runCurrent()
+        assertTrue(job.isCompleted)
+        assertEquals(1, promotions)
+        assertEquals(1, starts)
+        assertEquals(0L, testScheduler.currentTime)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun promotionWithoutAReadySourceWaitsForTheSameSearchAndHonorsCancellation() = runTest {
+        val press = CompletableDeferred(Unit)
+        val settled = CompletableDeferred<Unit>()
+        var starts = 0
+        val job = launch {
+            PlayerNextEpisodeRules.awaitEpisodeSearch(settled, press, 10_000L) {}
+            starts++
+        }
+        runCurrent()
+        assertTrue(job.isActive)
+        job.cancel()
+        settled.complete(Unit)
+        runCurrent()
+        assertEquals(0, starts)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun settledSearchAndPressDuringCountdownDoNotResolveTwice() = runTest {
+        val press = CompletableDeferred<Unit>()
+        val shown = mutableListOf<Int>()
+        val job = launch {
+            PlayerNextEpisodeRules.awaitEpisodeSearch(CompletableDeferred(Unit), press, 10_000L) {
+                error("already settled")
+            }
+            PlayerNextEpisodeRules.countEpisodeDown(press, { true }) { shown.add(it) }
+        }
+        advanceTimeBy(1_200L)
+        assertEquals(listOf(3, 2), shown)
+        press.complete(Unit)
+        runCurrent()
+        assertTrue(job.isCompleted)
+        assertEquals(1_200L, testScheduler.currentTime)
+    }
 
     private fun ep(season: Int?, episode: Int?, id: String = "s${season}e${episode}") =
         Video(

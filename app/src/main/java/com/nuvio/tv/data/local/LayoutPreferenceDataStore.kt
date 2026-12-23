@@ -40,6 +40,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -77,6 +78,7 @@ class LayoutPreferenceDataStore @Inject constructor(
     private val heroCatalogKey = stringPreferencesKey("hero_catalog_key")
     private val heroCatalogKeysKey = stringPreferencesKey("hero_catalog_keys")
     private val homeCatalogOrderKeysKey = stringPreferencesKey("home_catalog_order_keys")
+    private val homeManualOrderKey = booleanPreferencesKey("home_catalog_manual_order")
     private val disabledHomeCatalogKeysKey = stringPreferencesKey("disabled_home_catalog_keys")
     private val offByDefaultSeenKeysKey = stringPreferencesKey("off_by_default_seen_catalog_keys")
     private val customCatalogTitlesKey = stringPreferencesKey("custom_catalog_titles")
@@ -114,6 +116,7 @@ class LayoutPreferenceDataStore @Inject constructor(
     private val randomEpisodeEnabledKey = booleanPreferencesKey("random_episode_enabled")
     private val startupSplashEnabledKey = booleanPreferencesKey("startup_splash_enabled")
     private val alwaysShowLandscapeClearlogoKey = booleanPreferencesKey("always_show_landscape_clearlogo")
+    private val showLibraryBadgeKey = booleanPreferencesKey("show_library_badge")
     private val addonLandscapeBackdropLogoKey = booleanPreferencesKey("addon_landscape_backdrop_logo")
     private val heroDescriptionAutoScrollEnabledKey = booleanPreferencesKey("hero_description_auto_scroll_enabled")
     private val episodeOptionsOverlayStyleKey = stringPreferencesKey("episode_options_overlay_style")
@@ -210,14 +213,7 @@ class LayoutPreferenceDataStore @Inject constructor(
         selections.firstOrNull()
     }
 
-    val homeCatalogOrderKeys: Flow<List<String>> = profileManager.activeProfileId.flatMapLatest { pid ->
-        val profile = profileManager.profiles.value.find { it.id == pid }
-        val usePrimary = profile != null && !profile.isPrimary && profile.usesPrimaryAddons
-        val effectivePid = if (usePrimary) 1 else pid
-        factory.get(effectivePid, FEATURE).data.map { prefs ->
-            parseCatalogKeys(prefs.getStringOrMigrateSet(homeCatalogOrderKeysKey))
-        }
-    }
+    val homeCatalogOrderKeys: Flow<List<String>> = observeHomeDisplayOrder().map { it.keys }
 
     val disabledHomeCatalogKeys: Flow<List<String>> = profileManager.activeProfileId.flatMapLatest { pid ->
         val profile = profileManager.profiles.value.find { it.id == pid }
@@ -371,6 +367,16 @@ class LayoutPreferenceDataStore @Inject constructor(
         prefs[startupSplashEnabledKey] ?: true
     }
 
+    val showLibraryBadge: Flow<Boolean> = profileFlow { prefs -> prefs[showLibraryBadgeKey] ?: true }
+
+    fun showLibraryBadgeForProfile(profileId: Int): Flow<Boolean> =
+        store(profileId).data.map { it[showLibraryBadgeKey] ?: true }
+
+    suspend fun setShowLibraryBadge(enabled: Boolean) {
+        val profileId = profileManager.activeProfileId.value
+        store(profileId).edit { prefs -> prefs[showLibraryBadgeKey] = enabled }
+    }
+
     val alwaysShowLandscapeClearlogo: Flow<Boolean> = profileFlow { prefs ->
         prefs[alwaysShowLandscapeClearlogoKey] ?: false
     }
@@ -380,7 +386,7 @@ class LayoutPreferenceDataStore @Inject constructor(
     }
 
     val heroDescriptionAutoScrollEnabled: Flow<Boolean> = profileFlow { prefs ->
-        prefs[heroDescriptionAutoScrollEnabledKey] ?: false
+        prefs[heroDescriptionAutoScrollEnabledKey] ?: true
     }
 
     val episodeOptionsOverlayStyle: Flow<EpisodeOptionsOverlayStyle> = profileFlow { prefs ->
@@ -444,9 +450,13 @@ class LayoutPreferenceDataStore @Inject constructor(
         prefs[hideUnreleasedContentKey] ?: false
     }
 
-    val watchedTitlesMode: Flow<WatchedTitlesMode> = profileFlow { prefs ->
-        WatchedTitlesMode.fromStored(prefs[watchedTitlesModeKey])
-    }
+    val watchedTitlesMode: Flow<WatchedTitlesMode> =
+        profileManager.activeProfileId.flatMapLatest(::watchedTitlesModeForProfile)
+
+    internal fun watchedTitlesModeForProfile(profileId: Int): Flow<WatchedTitlesMode> =
+        factory.get(profileId, FEATURE).data.map { prefs ->
+            WatchedTitlesMode.fromStored(prefs[watchedTitlesModeKey])
+        }
 
     val hidePlanToWatch: Flow<Boolean> = profileFlow { prefs -> prefs[hidePlanToWatchKey] ?: false }
 
@@ -487,6 +497,16 @@ class LayoutPreferenceDataStore @Inject constructor(
 
     val customPosterEnabledScreens: Flow<Set<com.nuvio.tv.core.poster.CustomPosterScreen>> = profileFlow { prefs ->
         com.nuvio.tv.core.poster.CustomPosterScreen.fromStorageValue(prefs[customPosterEnabledScreensKey])
+    }
+
+    /** Same existing poster preference, read atomically for a captured personal-library owner. */
+    internal fun observeCustomPosterPatternForProfile(
+        profileId: Int, screen: com.nuvio.tv.core.poster.CustomPosterScreen
+    ): Flow<String> = factory.get(profileId, FEATURE).data.map { prefs ->
+        com.nuvio.tv.core.poster.patternForScreen(
+            prefs[customPosterUrlPatternKey] ?: "", screen,
+            com.nuvio.tv.core.poster.CustomPosterScreen.fromStorageValue(prefs[customPosterEnabledScreensKey])
+        )
     }
 
     suspend fun setMemoryOnlyVerticalScroll(enabled: Boolean) {
@@ -595,6 +615,110 @@ class LayoutPreferenceDataStore @Inject constructor(
                 prefs[homeCatalogOrderKeysKey] = gson.toJson(normalizedKeys)
             }
         }
+    }
+
+    internal fun homeOrderOwner() = profileManager.activeProfileId.value to profileManager.profileSelectionRevision.value
+
+    internal fun observeHomeOrderOwner(): Flow<Pair<Int, Long>> =
+        combine(profileManager.activeProfileId, profileManager.profileSelectionRevision) { id, revision -> id to revision }
+
+    internal fun observeHomeOrderSnapshot(): Flow<HomeOrderSnapshot> = observeHomeOrderOwner().flatMapLatest { owner ->
+        store(owner.first).data.map { prefs ->
+            HomeOrderSnapshot(owner, readHomeCatalogSettingsState(prefs), prefs[followAddonsOrderKey] ?: false,
+                prefs[homeManualOrderKey] ?: false)
+        }
+    }
+
+    /** Observe the rendered order atomically with its explicit local manual preference. */
+    internal fun observeHomeDisplayOrder(): Flow<HomeDisplayOrder> = observeHomeOrderOwner().flatMapLatest { owner ->
+        val pid = owner.first
+        val profile = profileManager.profiles.value.find { it.id == pid }
+        val usePrimary = profile != null && !profile.isPrimary && profile.usesPrimaryAddons
+        val local = store(pid).data
+        fun display(own: Preferences, primary: Preferences): HomeDisplayOrder {
+            val follow = own[followAddonsOrderKey] ?: false
+            val manual = own[homeManualOrderKey] == true && !follow
+            val order = if (manual || !usePrimary) own else primary
+            return HomeDisplayOrder(owner, parseCatalogKeys(order.getStringOrMigrateSet(homeCatalogOrderKeysKey)), follow, manual)
+        }
+        if (usePrimary) combine(local, store(1).data) { own, primary -> display(own, primary) }
+        else local.map { display(it, it) }
+    }
+
+    internal fun homeOrderUsesPrimaryAddons(owner: Pair<Int, Long>): Boolean? {
+        if (homeOrderOwner() != owner) return null
+        return profileManager.profiles.value.firstOrNull { it.id == owner.first }?.usesPrimaryAddons
+    }
+
+    internal suspend fun saveDraftHomeOrder(expected: HomeOrderSnapshot, baseline: List<String>, keys: List<String>,
+        manualFromHome: Boolean = false, hideFromHome: String? = null, stillCurrent: () -> Boolean = { true }): Boolean {
+        val before = normalizeCatalogOrderKeys(baseline)
+        val normalized = normalizeCatalogOrderKeys(keys)
+        if (!stillCurrent() || normalized.size != keys.size || normalized.toSet() != before.toSet()) return false
+        if (hideFromHome == null && normalized == before) return false
+        if (hideFromHome != null && (hideFromHome !in before || normalized != before || manualFromHome)) return false
+        var saved = false
+        store(expected.owner.first).edit { prefs ->
+            val stored = parseCatalogKeys(prefs[homeCatalogOrderKeysKey])
+            if (!stillCurrent() || homeOrderOwner() != expected.owner || stored != expected.settings.orderKeys ||
+                (prefs[followAddonsOrderKey] ?: false) != expected.followAddonsOrder ||
+                (prefs[homeManualOrderKey] ?: false) != expected.manualOrder) return@edit
+            if (manualFromHome || hideFromHome != null) {
+                if (!profileManager.activeProfileReady.value ||
+                    readHomeCatalogSettingsState(prefs).disabledKeys != expected.settings.disabledKeys) return@edit
+            }
+            if (hideFromHome != null) {
+                if (hideFromHome in expected.settings.disabledKeys) return@edit
+                prefs[disabledHomeCatalogKeysKey] = gson.toJson((expected.settings.disabledKeys + hideFromHome).toList())
+                check(stillCurrent())
+                saved = true
+                return@edit
+            }
+            val updated = normalized.toMutableList()
+            stored.forEachIndexed { index, key ->
+                if (key !in before) updated.add(index.coerceAtMost(updated.size), key)
+            }
+            if (updated == stored && !(manualFromHome && expected.followAddonsOrder)) return@edit
+            prefs[homeCatalogOrderKeysKey] = gson.toJson(updated)
+            if (manualFromHome && expected.followAddonsOrder) prefs[followAddonsOrderKey] = false
+            if (manualFromHome || !expected.followAddonsOrder) prefs[homeManualOrderKey] = true
+            check(stillCurrent())
+            saved = true
+        }
+        return saved
+    }
+
+    internal suspend fun setHomeFollowOrder(expected: HomeOrderSnapshot, enabled: Boolean): Boolean {
+        if (expected.followAddonsOrder == enabled || homeOrderOwner() != expected.owner) return false
+        var saved = false
+        store(expected.owner.first).edit { prefs ->
+            if (homeOrderOwner() != expected.owner || !profileManager.activeProfileReady.value ||
+                readHomeCatalogSettingsState(prefs) != expected.settings ||
+                (prefs[followAddonsOrderKey] ?: false) != expected.followAddonsOrder ||
+                (prefs[homeManualOrderKey] ?: false) != expected.manualOrder) return@edit
+            prefs[followAddonsOrderKey] = enabled
+            saved = true
+        }
+        return saved
+    }
+
+    internal suspend fun setHomeDraftVisibility(expected: HomeOrderSnapshot, key: String, visible: Boolean,
+        legacyKey: String? = null, stillCurrent: () -> Boolean): Boolean {
+        val aliases = setOfNotNull(key, legacyKey?.takeIf { it.isNotBlank() })
+        if (!stillCurrent() || key.isBlank() || aliases.any { it in expected.settings.disabledKeys } == !visible) return false
+        var saved = false
+        store(expected.owner.first).edit { prefs ->
+            val actual = readHomeCatalogSettingsState(prefs)
+            if (!stillCurrent() || homeOrderOwner() != expected.owner || !profileManager.activeProfileReady.value ||
+                actual.orderKeys != expected.settings.orderKeys || actual.disabledKeys != expected.settings.disabledKeys ||
+                (prefs[followAddonsOrderKey] ?: false) != expected.followAddonsOrder ||
+                (prefs[homeManualOrderKey] ?: false) != expected.manualOrder) return@edit
+            val next = if (visible) actual.disabledKeys - aliases else actual.disabledKeys + key
+            prefs[disabledHomeCatalogKeysKey] = gson.toJson(next.toList())
+            check(stillCurrent())
+            saved = true
+        }
+        return saved
     }
 
     suspend fun setDisabledHomeCatalogKeys(keys: List<String>) {
@@ -993,8 +1117,8 @@ class LayoutPreferenceDataStore @Inject constructor(
         }
     }
 
-    internal suspend fun getHomeCatalogSettingsState(): LocalHomeCatalogSettingsState {
-        return readHomeCatalogSettingsState(store().data.first())
+    internal suspend fun getHomeCatalogSettingsState(profileId: Int = profileManager.activeProfileId.value): LocalHomeCatalogSettingsState {
+        return readHomeCatalogSettingsState(store(profileId).data.first())
     }
 
     internal suspend fun exportCatalogSettingsToSyncPayload(
@@ -1068,3 +1192,11 @@ class LayoutPreferenceDataStore @Inject constructor(
 internal val legacySearchDiscoverEnabledKey = booleanPreferencesKey("search_discover_enabled")
 internal val discoverLocationKey = stringPreferencesKey("discover_location")
 internal val lastNonOffDiscoverLocationKey = stringPreferencesKey("last_non_off_discover_location")
+internal data class HomeOrderSnapshot(
+    val owner: Pair<Int, Long>, val settings: LocalHomeCatalogSettingsState, val followAddonsOrder: Boolean,
+    val manualOrder: Boolean = false
+)
+
+internal data class HomeDisplayOrder(
+    val owner: Pair<Int, Long>, val keys: List<String>, val followAddonsOrder: Boolean, val manualOrder: Boolean
+)

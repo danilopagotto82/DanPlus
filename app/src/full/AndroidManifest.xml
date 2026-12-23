@@ -7,11 +7,13 @@
     <application>
         <service
             android:name=".updater.UpdateJobService"
+            android:enabled="${danplusSharedJobsEnabled}"
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <receiver
             android:name=".updater.UpdateInstallResultReceiver"
+            android:enabled="${danplusSharedJobsEnabled}"
             android:exported="false" />
     </application>
 </manifest>

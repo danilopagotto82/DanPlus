@@ -1,0 +1,137 @@
+{
+  "schema": "danplus.handoff.v1",
+  "timestamp": "2026-12-19T00:33:27.057Z",
+  "status": "HANDOFF_COMPLETE — COMMANDER_PAGOTTODAN",
+  "fromWriter": "Assistant (DanPlus Lab Writer)",
+  "toWriter": "Commander PagottoDan",
+  "worktree": "D:/APK/Worktrees/DanPlus_YT_EXTRAS_01_20261217",
+  "branch": "feat/danplus-yt-extras-01-20261217",
+  "head": "dc891a3f5d7373baa2ab6a2ecad2b2a67a4ea4a9",
+  "locks": {
+    "originalWriterLockPath": ".danplus-mission/WRITER.lock",
+    "originalWriterLockContent": {
+      "mission": "YT-EXTRAS-01",
+      "base_manifest_sha256": "E7F18905B1786C670311722350A7A57DACC38A8970643AD4487BB5FA9036AC0A",
+      "branch": "feat/danplus-yt-extras-01-20261217",
+      "source": "D:\\APK\\Worktrees\\DanPlus_SIGNATURE_FINAL_20261214"
+    },
+    "originalWriterLockPreserved": true,
+    "assistantOperationalLockReleased": true,
+    "assistantWriterActive": false
+  },
+  "consolidatedState": {
+    "porcelainEntries": 840,
+    "porcelainSample": [
+      "M CHECKPOINT_CONTINUIDADE.md",
+      " M app/build.gradle.kts",
+      " M app/src/androidTest/java/com/nuvio/tv/ui/screens/settings/TrackingSettingsOverviewTest.kt",
+      " M app/src/full/AndroidManifest.xml",
+      " M app/src/full/java/com/nuvio/tv/updater/UpdateJobService.kt",
+      " M app/src/full/java/com/nuvio/tv/updater/UpdatePreferences.kt",
+      " M app/src/full/java/com/nuvio/tv/updater/UpdateViewModel.kt",
+      " M app/src/full/java/com/nuvio/tv/updater/ui/UpdateDialogs.kt",
+      " M app/src/main/AndroidManifest.xml",
+      " M app/src/main/assets/scout_art/acclaim_crowd.webp",
+      " M app/src/main/assets/scout_art/acclaim_cult.webp",
+      " M app/src/main/assets/scout_art/acclaim_gems.webp",
+      " M app/src/main/assets/scout_art/acclaim_top.webp",
+      " M app/src/main/assets/scout_art/award_actor.webp",
+      " M app/src/main/assets/scout_art/award_bafta.webp",
+      " M app/src/main/assets/scout_art/award_criterion.webp",
+      " M app/src/main/assets/scout_art/award_emmy.webp",
+      " M app/src/main/assets/scout_art/award_globes.webp",
+      " M app/src/main/assets/scout_art/award_lion.webp",
+      " M app/src/main/assets/scout_art/award_oscar_nominees.webp",
+      " M app/src/main/assets/scout_art/award_oscar_winners.webp",
+      " M app/src/main/assets/scout_art/award_palme.webp",
+      " M app/src/main/assets/scout_art/country_AU.webp",
+      " M app/src/main/assets/scout_art/country_CA.webp",
+      " M app/src/main/assets/scout_art/country_CN.webp",
+      " M app/src/main/assets/scout_art/country_DE.webp",
+      " M app/src/main/assets/scout_art/country_DK.webp",
+      " M app/src/main/assets/scout_art/country_ES.webp",
+      " M app/src/main/assets/scout_art/country_FR.webp",
+      " M app/src/main/assets/scout_art/country_GB.webp",
+      " M app/src/main/assets/scout_art/country_HK.webp",
+      " M app/src/main/assets/scout_art/country_IN.webp",
+      " M app/src/main/assets/scout_art/country_IT.webp",
+      " M app/src/main/assets/scout_art/country_JP.webp",
+      " M app/src/main/assets/scout_art/country_KR.webp",
+      " M app/src/main/assets/scout_art/country_MX.webp",
+      " M app/src/main/assets/scout_art/country_SE.webp",
+      " M app/src/main/assets/scout_art/country_US.webp",
+      " M app/src/main/assets/scout_art/decade_1950.webp",
+      " M app/src/main/assets/scout_art/decade_1960.webp",
+      " M app/src/main/assets/scout_art/decade_1970.webp",
+      " M app/src/main/assets/scout_art/decade_1980.webp",
+      " M app/src/main/assets/scout_art/decade_1990.webp",
+      " M app/src/main/assets/scout_art/decade_2000.webp",
+      " M app/src/main/assets/scout_art/decade_2010.webp",
+      " M app/src/main/assets/scout_art/decade_2020.webp",
+      " M app/src/main/assets/scout_art/language_da.webp",
+      " M app/src/main/assets/scout_art/language_de.webp",
+      " M app/src/main/assets/scout_art/language_en.webp",
+      " M app/src/main/assets/scout_art/language_es.webp"
+    ],
+    "debugApks": [
+      {
+        "file": "app-full-arm64-v8a-debug.apk",
+        "path": "D:\\APK\\Worktrees\\DanPlus_YT_EXTRAS_01_20261217\\app\\build\\outputs\\apk\\full\\debug\\app-full-arm64-v8a-debug.apk",
+        "sizeBytes": 196778133,
+        "sizeMB": 187.66,
+        "sha256": "EE5344344D93EDF1BB5CE1A38BB83DCFC80C365676B63A959629F096B9F550FF",
+        "mtime": "2026-12-18T23:15:02.478Z"
+      },
+      {
+        "file": "app-full-armeabi-v7a-debug.apk",
+        "path": "D:\\APK\\Worktrees\\DanPlus_YT_EXTRAS_01_20261217\\app\\build\\outputs\\apk\\full\\debug\\app-full-armeabi-v7a-debug.apk",
+        "sizeBytes": 187084033,
+        "sizeMB": 178.42,
+        "sha256": "87AC7EFA54CB3C27D506CD1212DE05A41F2838DF4426E95610ADDF0890703432",
+        "mtime": "2026-12-18T23:15:02.538Z"
+      }
+    ],
+    "latestGradleLog": "build_gradle_shield_fire_run3.log",
+    "liveStatusFile": "danplus-live-status.json",
+    "panelFile": "danplus-prebuild-panel.html"
+  },
+  "preservation": {
+    "requirements84Preserved": true,
+    "lab1665Fronts": 27,
+    "holdH3": true,
+    "historicalArtifactsAndSnapshotsPreserved": true
+  },
+  "pendingItemsNoSecrets": {
+    "apisAndKeys": [
+      "NUVIO_SUPABASE_URL",
+      "NUVIO_SUPABASE_ANON_KEY",
+      "NUVIO_SUPABASE_FALLBACK_URL",
+      "TRAKT_CLIENT_ID / DANPLUS_LAB_RECOVERED_TRAKT_CLIENT_ID",
+      "WETRAKR_CLIENT_ID / DANPLUS_LAB_RECOVERED_WETRAKR_CLIENT_ID",
+      "SIMKL_CLIENT_ID",
+      "MDBLIST_CLIENT_ID",
+      "TVDB_API_KEY",
+      "PREMIUMIZE_CLIENT_ID",
+      "INTRODB_API_URL (default fallback active)"
+    ],
+    "authAndQrCode": [
+      "QrCode unavailable / Account server not configured until NUVIO_SUPABASE_URL and NUVIO_SUPABASE_ANON_KEY are configured",
+      "YouTube central mode in .signaturelab requires active primary profile (id=1), live account session and central consent (setCentralEnabled)"
+    ],
+    "signingAndDistribution": [
+      "Debug certificate used for assembleFullDebug; release keystore/signing credentials and OTA/production gates remain gated/untested"
+    ],
+    "preApkHygieneCleanDp01": [
+      "Pending formal CLEAN-DP-01 sign-off and dirty worktree consolidation before release/OTA"
+    ]
+  },
+  "rulesRespected": {
+    "noGradle": true,
+    "noApk": true,
+    "noAdb": true,
+    "noOta": true,
+    "noProduction": true,
+    "noNewFeatures": true
+  },
+  "commanderPagottoDanSafeToAssume": true
+}

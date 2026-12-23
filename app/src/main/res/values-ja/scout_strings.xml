@@ -18,7 +18,7 @@
     <string name="scout_row_because_sub">最近見終えた作品に連動</string>
     <string name="scout_row_gems">隠れた名作</string>
     <string name="scout_row_gems_sub">高評価だがあまり知られていない作品</string>
-    <string name="scout_row_tiles">Scoutタイル</string>
+    <string name="scout_row_tiles">DanPlusタイル</string>
     <string name="scout_row_tiles_sub">おまかせ、気分、年代</string>
     <string name="scout_ratings_enabled">作品を評価</string>
     <string name="scout_ratings_enabled_sub">評価ボタン、長押しメニューの親指、映画後の質問を表示</string>
@@ -37,7 +37,6 @@
     </plurals>
     <string name="scout_your_thumbs_page_sub">作品でOKを押すと評価を変更・解除できます</string>
     <string name="scout_row_because_title">%1$s を観たあなたへ</string>
-    <string name="scout_tile_surprise">おまかせ</string>
     <string name="scout_tile_more">もっと見る…</string>
     <string name="scout_picker_title">作品を探す</string>
     <string name="scout_save_row">ホームの列として保存</string>

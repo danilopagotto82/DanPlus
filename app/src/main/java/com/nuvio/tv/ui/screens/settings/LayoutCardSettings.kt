@@ -344,6 +344,12 @@ internal fun LayoutPosterCardSection(
         onToggle = { onEvent(LayoutSettingsEvent.SetAlwaysShowLandscapeClearlogo(!uiState.alwaysShowLandscapeClearlogo)) }
     )
     SettingsToggleRow(
+        title = stringResource(R.string.layout_show_library_badge),
+        subtitle = stringResource(R.string.layout_show_library_badge_sub),
+        checked = uiState.showLibraryBadge,
+        onToggle = { onEvent(LayoutSettingsEvent.SetShowLibraryBadge(!uiState.showLibraryBadge)) }
+    )
+    SettingsToggleRow(
         title = stringResource(R.string.layout_addon_landscape_backdrop_logo),
         subtitle = stringResource(R.string.layout_addon_landscape_backdrop_logo_sub),
         checked = uiState.addonLandscapeBackdropLogo,

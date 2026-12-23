@@ -288,6 +288,10 @@ object NetworkModule {
     @Singleton
     @Named("simkl")
     fun provideSimklOkHttpClient(): OkHttpClient = OkHttpClient.Builder()
+        .addInterceptor { chain ->
+            if (!com.nuvio.tv.data.simkl.SIMKL_RELEASE_ENABLED) throw java.io.IOException("Simkl disabled in this release")
+            chain.proceed(chain.request())
+        }
         .dns(IPv4FirstDns())
         .socketFactory(NoDelaySocketFactory)
         .connectTimeout(30, TimeUnit.SECONDS)
@@ -303,11 +307,14 @@ object NetworkModule {
     fun provideSimklApiClient(
         @Named("simkl") okHttpClient: OkHttpClient,
         configuration: SimklApiConfiguration,
-        storage: SimklAuthStorage
+        storage: SimklAuthStorage,
+        profiles: com.nuvio.tv.core.profile.ProfileManager
     ): SimklApiClient = SimklApiClient(
         engine = OkHttpSimklEngine(okHttpClient),
         configuration = configuration,
         authorization = storage::authorization,
+        isSelectedProfile = { profiles.savedActiveProfileId() == it },
+        isCurrentScope = storage::isCurrent,
         onUnauthorized = { authorization ->
             storage.clearAuth(
                 error = SimklAuthError.AUTHORIZATION_REVOKED,
@@ -683,12 +690,8 @@ object NetworkModule {
     @Singleton
     @Named("seriesGraph")
     fun provideSeriesGraphRetrofit(okHttpClient: OkHttpClient, moshi: Moshi): Retrofit {
-        val rawBaseUrl = BuildConfig.IMDB_RATINGS_API_BASE_URL
-        val normalizedBaseUrl = if (rawBaseUrl.isNotBlank()) {
-            if (rawBaseUrl.endsWith('/')) rawBaseUrl else "$rawBaseUrl/"
-        } else {
-            "http://localhost/"
-        }
+        val rawBaseUrl = BuildConfig.IMDB_RATINGS_API_BASE_URL.trim().ifBlank { "https://seriesgraph.com/" }
+        val normalizedBaseUrl = if (rawBaseUrl.endsWith('/')) rawBaseUrl else "$rawBaseUrl/"
         return Retrofit.Builder()
             .baseUrl(normalizedBaseUrl)
             .client(okHttpClient)

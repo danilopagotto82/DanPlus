@@ -37,7 +37,7 @@ class SubtitlePlayerChoiceTest {
     private val offKeptAside = preferencesOf(preferredKey to "none", beforeOffKey to "es-419", secondaryKey to "es", tertiaryKey to "en")
 
     private fun settings(initial: Preferences, block: suspend (PlayerSettingsDataStore, MemoryStore) -> Unit) = runBlocking {
-        val manager = mockk<ProfileManager> { every { activeProfileId } returns MutableStateFlow(0) }
+        val manager = mockk<ProfileManager> { every { activeProfileId } returns MutableStateFlow(0); every { activeProfileReady } returns MutableStateFlow(true); every { profileSelectionRevision } returns MutableStateFlow(0L) }
         val store = MemoryStore(initial)
         val factory = mockk<ProfileDataStoreFactory>()
         every { factory.get(any(), "player_settings") } returns store

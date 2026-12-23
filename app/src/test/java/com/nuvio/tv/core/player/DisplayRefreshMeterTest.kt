@@ -7,6 +7,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DisplayRefreshMeterTest {
+    @Test fun invalidDisplayRatesAndNonMonotonicTicksAreNeverEvidence() {
+        for (bad in listOf(0f, -1f, Float.NaN, Float.POSITIVE_INFINITY)) {
+            assertFalse(DisplayRefreshMeter.plausible(bad, 24f))
+            assertFalse(DisplayRefreshMeter.plausible(24f, bad))
+            assertFalse(DisplayRefreshMeter.onAnotherRealRate(24f, bad))
+            assertNull(DisplayRefreshMeter.repeatEverySeconds(bad, 24f))
+        }
+        val samples = ticks(24.0, 4.0).toMutableList()
+        samples[50] = samples[49]
+        assertNull(DisplayRefreshMeter.hzFrom(samples))
+        samples[50] = samples[49] - 1
+        assertNull(DisplayRefreshMeter.hzFrom(samples))
+        assertTrue(DisplayRefreshMeter.plausible(24f, 23.976f))
+    }
+
+    @Test fun impossibleTickGapsCannotOverflowPeriodCounter() {
+        assertNull(DisplayRefreshMeter.hzFrom((0L..39L).toList() + 3_000_000_000L))
+        assertNull(DisplayRefreshMeter.hzFrom((0L..39L).toList() + listOf(1_100_000_000L, 2_200_000_000L)))
+    }
+
     private fun ticks(hz: Double, seconds: Double, skip: Set<Int> = emptySet(), jitterNs: Long = 0L): List<Long> {
         val period = 1_000_000_000.0 / hz
         return (0..(hz * seconds).toInt()).filter { it !in skip }

@@ -1,5 +1,6 @@
 package com.nuvio.tv.core.player
 
+import com.nuvio.tv.core.debrid.DirectDebridStreamFilter
 import com.nuvio.tv.core.build.AppFeaturePolicy
 import com.nuvio.tv.data.local.StreamAutoPlayMode
 import com.nuvio.tv.data.local.StreamAutoPlaySource
@@ -11,6 +12,23 @@ import com.nuvio.tv.domain.model.indexOfPluginBingeMatch
 import com.nuvio.tv.domain.model.scraperIdFromPluginBingeGroup
 
 object StreamAutoPlaySelector {
+    internal fun languageEligible(
+        streams: List<Stream>, choice: PlaybackLanguageChoice,
+        base: DebridStreamPreferences? = null, contentName: String? = null
+    ): List<Stream> {
+        if (choice != PlaybackLanguageChoice.DUBBED) return streams
+        val preferences = choice.sourcePreferences(base ?: DebridStreamPreferences())
+        return streams.filter { DirectDebridStreamFilter.passesRequiredAudioFilters(it, preferences, contentName) }
+    }
+
+    internal fun matchesLanguage(
+        stream: Stream, choice: PlaybackLanguageChoice,
+        base: DebridStreamPreferences? = null, contentName: String? = null
+    ): Boolean = choice != PlaybackLanguageChoice.DUBBED ||
+        DirectDebridStreamFilter.passesRequiredAudioFilters(
+            stream, choice.sourcePreferences(base ?: DebridStreamPreferences()), contentName
+        )
+
     fun orderAddonStreams(
         streams: List<AddonStreams>,
         installedOrder: List<String>,
@@ -69,15 +87,17 @@ object StreamAutoPlaySelector {
         streams: List<Stream>,
         nextFilename: String,
         bingeGroup: String? = null,
-        debridStreamPreferences: DebridStreamPreferences? = null
+        debridStreamPreferences: DebridStreamPreferences? = null,
+        languageChoice: PlaybackLanguageChoice = PlaybackLanguageChoice.DEFAULT,
+        contentName: String? = null
     ): Stream? {
-        val matches = streams.filter { stream ->
+        val matches = languageEligible(streams, languageChoice, debridStreamPreferences, contentName).filter { stream ->
             !stream.isExternal() &&
                 (bingeGroup == null || stream.behaviorHints?.bingeGroup == bingeGroup) &&
                 FilenameEpisodeMatcher.matches(stream.behaviorHints?.filename, nextFilename) &&
                 isPlayable(stream)
         }
-        return StreamQualityRank.rank(matches, debridStreamPreferences).firstOrNull()
+        return rankCacheFirst(matches, debridStreamPreferences, languageChoice, contentName).firstOrNull()
     }
 
     /**
@@ -127,9 +147,14 @@ object StreamAutoPlaySelector {
         preferredBingeGroup: String? = null,
         preferBingeGroupInSelection: Boolean = false,
         bingeGroupOnly: Boolean = false,
-        debridStreamPreferences: DebridStreamPreferences? = null
+        debridStreamPreferences: DebridStreamPreferences? = null,
+        languageChoice: PlaybackLanguageChoice = PlaybackLanguageChoice.DEFAULT,
+        contentName: String? = null,
+        selectedFilmCut: String? = null,
+        strictCinema: Boolean = false
     ): Stream? {
-        if (streams.isEmpty()) return null
+        val eligible = languageEligible(streams, languageChoice, debridStreamPreferences, contentName)
+        if (eligible.isEmpty()) return null
 
         val effectiveSource = if (!AppFeaturePolicy.pluginsEnabled && source == StreamAutoPlaySource.ENABLED_PLUGINS_ONLY) {
             StreamAutoPlaySource.INSTALLED_ADDONS_ONLY
@@ -138,9 +163,9 @@ object StreamAutoPlaySelector {
         }
 
         val sourceScopedStreams = when (effectiveSource) {
-            StreamAutoPlaySource.ALL_SOURCES -> streams
-            StreamAutoPlaySource.INSTALLED_ADDONS_ONLY -> streams.filter { it.serverTarget != null || it.addonName in installedAddonNames }
-            StreamAutoPlaySource.ENABLED_PLUGINS_ONLY -> streams.filter { it.addonName !in installedAddonNames }
+            StreamAutoPlaySource.ALL_SOURCES -> eligible
+            StreamAutoPlaySource.INSTALLED_ADDONS_ONLY -> eligible.filter { it.serverTarget != null || it.addonName in installedAddonNames }
+            StreamAutoPlaySource.ENABLED_PLUGINS_ONLY -> eligible.filter { it.addonName !in installedAddonNames }
         }
         val candidateStreams = sourceScopedStreams.filter { stream ->
             val isAddonStream = stream.addonName in installedAddonNames
@@ -152,6 +177,37 @@ object StreamAutoPlaySelector {
                 selectedPlugins.isEmpty() || stream.addonName in selectedPlugins
             }
         }
+        if (strictCinema) {
+            if (mode != StreamAutoPlayMode.QUALITY_RANK || selectedFilmCut != null) return null
+            return rankCacheFirst(candidateStreams.filter { cinemaTransportAllowed(it) },
+                debridStreamPreferences, languageChoice, contentName).firstOrNull()
+        }
+        if (selectedFilmCut != null) {
+            val cut = FilmCut.entries.firstOrNull { it.name == selectedFilmCut } ?: return null
+            if (mode == StreamAutoPlayMode.MANUAL) return null
+            val configured = debridStreamPreferences ?: DebridStreamPreferences()
+            val effective = languageChoice.sourcePreferences(configured)
+            val scoped = FilmCutPolicy.eligible(candidateStreams, cut) { it.filmCutEvidence(contentName) }
+                .filter {
+                    val needsCache = it.isTorrent() || it.clientResolve?.type.equals("debrid", ignoreCase = true)
+                    isPlayable(it) && (!needsCache || it.confirmedCinemaCache()) &&
+                        DirectDebridStreamFilter.passesCinemaConstraints(it, configured) &&
+                        DirectDebridStreamFilter.passesCinemaConstraints(it, effective)
+                }
+            val group = preferredBingeGroup?.trim()?.takeIf { it.isNotEmpty() }
+            val matches = if (preferBingeGroupInSelection && group != null)
+                scoped.filter { it.behaviorHints?.bingeGroup == group } else emptyList()
+            // Regex remains a hard constraint even for a stored group.
+            fun choose(pool: List<Stream>): Stream? {
+                val allowed = if (mode == StreamAutoPlayMode.REGEX_MATCH) filterByAutoPlayRegex(pool, regexPattern) else pool
+                return rankCacheFirst(allowed, debridStreamPreferences, languageChoice, contentName).firstOrNull()
+            }
+            if (bingeGroupOnly) return choose(matches)
+            return choose(matches.filter { it.confirmedCinemaCache() })
+                ?: choose(scoped.filter { it.confirmedCinemaCache() })
+                ?: choose(matches) ?: choose(scoped)
+        }
+
         // Binge group matching takes priority over mode and source filters — even in MANUAL mode,
         // a persisted binge group should auto-play without showing the picker.
         // Search ALL streams, not just candidateStreams, since binge group reuse should
@@ -159,15 +215,15 @@ object StreamAutoPlaySelector {
         // filter would otherwise drop a plugin result set and open the sidebar.
         val targetBingeGroup = preferredBingeGroup?.trim().orEmpty()
         if (preferBingeGroupInSelection && targetBingeGroup.isNotEmpty()) {
-            val bingeGroupMatches = streams.filter { stream ->
+            val bingeGroupMatches = eligible.filter { stream ->
                 !stream.isExternal() &&
                     stream.behaviorHints?.bingeGroup == targetBingeGroup &&
                     isPlayable(stream)
             }
             val bingeGroupMatch = if (mode == StreamAutoPlayMode.QUALITY_RANK && bingeGroupMatches.size > 1) {
-                StreamQualityRank.rank(bingeGroupMatches, debridStreamPreferences).firstOrNull()
+                rankCacheFirst(bingeGroupMatches, debridStreamPreferences, languageChoice, contentName).firstOrNull()
             } else {
-                selectBingeGroupMatch(streams, targetBingeGroup)
+                selectBingeGroupMatch(eligible, targetBingeGroup)
             }
             if (bingeGroupMatch != null) return bingeGroupMatch
             // When bingeGroupOnly is set (MANUAL mode with only binge-group
@@ -182,20 +238,29 @@ object StreamAutoPlaySelector {
 
         if (mode == StreamAutoPlayMode.MANUAL) return null
 
-        return selectByMode(candidateStreams, mode, regexPattern, debridStreamPreferences)
+        return selectByMode(candidateStreams, mode, regexPattern, debridStreamPreferences, languageChoice, contentName)
     }
+
+    private fun rankCacheFirst(streams: List<Stream>, preferences: DebridStreamPreferences?,
+                               choice: PlaybackLanguageChoice, contentName: String?): List<Stream> =
+        StreamQualityRank.rank(streams, preferences, choice, contentName).let { ranked ->
+            if (preferences?.preferConfirmedCache == false) ranked
+            else FilmCutPolicy.preferConfirmedCache(ranked) { it.confirmedCinemaCache() }
+        }
 
     private fun selectByMode(
         candidateStreams: List<Stream>,
         mode: StreamAutoPlayMode,
         regexPattern: String,
-        debridStreamPreferences: DebridStreamPreferences?
+        debridStreamPreferences: DebridStreamPreferences?,
+        languageChoice: PlaybackLanguageChoice,
+        contentName: String?
     ): Stream? {
         return when (mode) {
             StreamAutoPlayMode.MANUAL -> null
             StreamAutoPlayMode.FIRST_STREAM -> candidateStreams.firstOrNull { isPlayable(it) }
             StreamAutoPlayMode.QUALITY_RANK ->
-                StreamQualityRank.rank(candidateStreams.filter { isPlayable(it) }, debridStreamPreferences).firstOrNull()
+                rankCacheFirst(candidateStreams.filter { isPlayable(it) }, debridStreamPreferences, languageChoice, contentName).firstOrNull()
             StreamAutoPlayMode.REGEX_MATCH -> filterByAutoPlayRegex(candidateStreams, regexPattern).firstOrNull()
         }
     }

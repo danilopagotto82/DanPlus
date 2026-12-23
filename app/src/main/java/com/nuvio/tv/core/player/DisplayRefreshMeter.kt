@@ -44,32 +44,43 @@ object DisplayRefreshMeter {
     /** Every finished reading, for the player to act on. */
     val readings = kotlinx.coroutines.flow.MutableSharedFlow<Reading>(extraBufferCapacity = 4)
     private val main by lazy { Handler(Looper.getMainLooper()) }
-    private var run = 0
+    private val measurementLock = Any()
+    private var run = 0L
+    private fun invalidate(): Long = synchronized(measurementLock) {
+        latest = null
+        ++run
+    }
+    private fun current(id: Long): Boolean = synchronized(measurementLock) { id == run }
     /** Fire OS keeps timing apps at the old rate after a real mode change, so its count says nothing about the screen. */
     @Volatile private var ticksIgnoreModeChanges = false
 
     /** [seamless]: Android listed the new rate as one it reaches without a mode change; null when nothing was switched. */
     fun measure(androidHz: Float, seamless: Boolean?, fromHz: Float? = null) {
+        val mine = invalidate()
+        if (!validRate(androidHz)) return
         main.post {
-            val mine = ++run
+            if (!current(mine)) return@post
             val ticks = ArrayList<Long>(512)
             val choreographer = runCatching { Choreographer.getInstance() }.getOrNull() ?: return@post
             choreographer.postFrameCallback(object : Choreographer.FrameCallback {
                 override fun doFrame(frameTimeNanos: Long) {
-                    if (mine != run) return
+                    if (!current(mine) || frameTimeNanos < 0L ||
+                        (ticks.isNotEmpty() && frameTimeNanos <= ticks.last())) return
                     ticks += frameTimeNanos
                     if (frameTimeNanos - ticks[0] < MEASURE_NS) {
                         choreographer.postFrameCallback(this)
                         return
                     }
                     val hz = hzFrom(ticks) ?: return
-                    if (ticksMissedModeChange(hz, androidHz, seamless)) ticksIgnoreModeChanges = true
-                    val reading = Reading(
-                        hz, androidHz, seamless, ticks.size,
-                        reliable(seamless, ticksIgnoreModeChanges) && plausible(hz, androidHz)
-                    )
-                    latest = reading
-                    readings.tryEmit(reading)
+                    val reading = synchronized(measurementLock) {
+                        if (mine != run) return
+                        if (ticksMissedModeChange(hz, androidHz, seamless)) ticksIgnoreModeChanges = true
+                        Reading(hz, androidHz, seamless, ticks.size,
+                            reliable(seamless, ticksIgnoreModeChanges) && plausible(hz, androidHz)).also {
+                            latest = it
+                            readings.tryEmit(it)
+                        }
+                    }
                     Log.i(TAG, "DISPLAY_REFRESH ${describe(reading)} ticks=${ticks.size}")
                     PlaybackRecorder.event(
                         RecorderEvent.DISPLAY_MODE,
@@ -80,10 +91,7 @@ object DisplayRefreshMeter {
         }
     }
 
-    fun clear() {
-        main.post { run++ }
-        latest = null
-    }
+    fun clear() { invalidate() }
 
     /**
      * Ticks per second from tick times. A missed callback shows as an interval of two or more periods and is counted
@@ -91,28 +99,37 @@ object DisplayRefreshMeter {
      */
     internal fun hzFrom(tickNanos: List<Long>): Float? {
         if (tickNanos.size < MIN_TICKS) return null
-        val intervals = (1 until tickNanos.size).map { tickNanos[it] - tickNanos[it - 1] }.filter { it > 0 }
-        if (intervals.size < MIN_TICKS - 1) return null
+        if (tickNanos.first() < 0L || tickNanos.zipWithNext().any { (a, b) -> b <= a }) return null
+        val intervals = (1 until tickNanos.size).map { tickNanos[it] - tickNanos[it - 1] }
         val period = intervals.sorted()[intervals.size / 2]
-        val periods = intervals.sumOf { (it.toDouble() / period).roundToInt().coerceAtLeast(1) }
+        var periods = 0L
+        for (interval in intervals) {
+            val count = interval.toDouble() / period
+            if (count > Int.MAX_VALUE.toDouble()) return null
+            periods += count.roundToInt().coerceAtLeast(1)
+            if (periods > Int.MAX_VALUE) return null
+        }
         val span = tickNanos.last() - tickNanos.first()
         if (span <= 0) return null
-        return (periods * 1_000_000_000.0 / span).toFloat()
+        return (periods * 1_000_000_000.0 / span).toFloat().takeIf(::validRate)
     }
 
     /** Only a count that sits on another rate screens really run at says the screen is at the wrong rate. */
     fun differs(reading: Reading): Boolean =
         reading.reliable && onAnotherRealRate(reading.measuredHz, reading.androidHz)
 
+    private fun validRate(hz: Float): Boolean = hz.isFinite() && hz > 0f
+
     private fun off(measuredHz: Float, androidHz: Float): Boolean =
         androidHz > 0f && abs(measuredHz - androidHz) / androidHz > DIFFERS_FRACTION
 
     internal fun onAnotherRealRate(measuredHz: Float, androidHz: Float): Boolean =
-        off(measuredHz, androidHz) && REAL_RATES.any { !off(measuredHz, it) && off(it, androidHz) }
+        validRate(measuredHz) && validRate(androidHz) && off(measuredHz, androidHz) && REAL_RATES.any { !off(measuredHz, it) && off(it, androidHz) }
 
     /** A count that is neither the rate Android reports nor another real rate is a bad count and says nothing. */
     internal fun plausible(measuredHz: Float, androidHz: Float): Boolean =
-        !off(measuredHz, androidHz) || onAnotherRealRate(measuredHz, androidHz)
+        validRate(measuredHz) && validRate(androidHz) &&
+            (!off(measuredHz, androidHz) || onAnotherRealRate(measuredHz, androidHz))
 
     private val REAL_RATES: List<Float> = listOf(24f, 25f, 30f, 48f, 50f, 60f, 100f, 120f)
         .flatMap { listOf(it, it * 1000f / 1001f) }
@@ -122,7 +139,8 @@ object DisplayRefreshMeter {
      * somewhere in between. A screen that really runs at 24.000 for 23.976 is 0.1 % off and is still judged.
      */
     internal fun ticksMissedModeChange(measuredHz: Float, androidHz: Float, seamless: Boolean?): Boolean =
-        seamless == false && androidHz > 0f && abs(measuredHz - androidHz) / androidHz > PLAUSIBLE_FRACTION
+        seamless == false && validRate(measuredHz) && validRate(androidHz) &&
+            abs(measuredHz - androidHz) / androidHz > PLAUSIBLE_FRACTION
 
     /** Without a mode change (QMS or VRR) the count is the only evidence there is, so it always stands. */
     internal fun reliable(seamless: Boolean?, ticksIgnoreModeChanges: Boolean): Boolean =
@@ -150,10 +168,11 @@ object DisplayRefreshMeter {
      * [androidHz]: 24.000 against 23.976 gives 42. Null when they are so far apart that it is a steady judder.
      */
     internal fun repeatEverySeconds(measuredHz: Float, androidHz: Float): Int? {
+        if (!validRate(measuredHz) || !validRate(androidHz)) return null
         val diff = abs(measuredHz - androidHz)
         if (diff <= 0f) return null
         val seconds = 1f / diff
-        return if (seconds >= 5f) seconds.roundToInt() else null
+        return if (seconds.isFinite() && seconds >= 5f && seconds.toDouble() <= Int.MAX_VALUE.toDouble()) seconds.roundToInt() else null
     }
 }
 

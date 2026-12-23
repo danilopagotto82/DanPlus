@@ -1,0 +1,69 @@
+{
+  "schema": "danplus.candidate.manifest.v1",
+  "generatedAt": "2026-12-19T00:33:27.056Z",
+  "status": "HANDOFF_COMPLETE — COMMANDER_PAGOTTODAN",
+  "worktree": "D:/APK/Worktrees/DanPlus_YT_EXTRAS_01_20261217",
+  "branch": "feat/danplus-yt-extras-01-20261217",
+  "head": "dc891a3f5d7373baa2ab6a2ecad2b2a67a4ea4a9",
+  "writerLockPreserved": "{\"mission\": \"YT-EXTRAS-01\", \"base_manifest_sha256\": \"E7F18905B1786C670311722350A7A57DACC38A8970643AD4487BB5FA9036AC0A\", \"branch\": \"feat/danplus-yt-extras-01-20261217\", \"source\": \"D:\\\\APK\\\\Worktrees\\\\DanPlus_SIGNATURE_FINAL_20261214\"}",
+  "operationalLockReleasedForAssistant": true,
+  "assistantWriterActive": false,
+  "assignedSingleWriter": "Commander PagottoDan",
+  "prohibitedActionsExecuted": {
+    "gradle": false,
+    "apkBuild": false,
+    "adb": false,
+    "ota": false,
+    "production": false,
+    "newFeatures": false
+  },
+  "summaryCounts": {
+    "porcelainEntries": 840,
+    "localPropertiesKeysConfigured": [
+      {
+        "key": "DANPLUS_YOUTUBE_DATA_API_KEY",
+        "present": true,
+        "length": 39
+      },
+      {
+        "key": "DANPLUS_DRIVE_CLIENT_ID",
+        "present": true,
+        "length": 72
+      },
+      {
+        "key": "DANPLUS_DRIVE_CLIENT_SECRET",
+        "present": true,
+        "length": 35
+      }
+    ],
+    "debugApksCount": 2
+  },
+  "debugApks": [
+    {
+      "file": "app-full-arm64-v8a-debug.apk",
+      "path": "D:\\APK\\Worktrees\\DanPlus_YT_EXTRAS_01_20261217\\app\\build\\outputs\\apk\\full\\debug\\app-full-arm64-v8a-debug.apk",
+      "sizeBytes": 196778133,
+      "sizeMB": 187.66,
+      "sha256": "EE5344344D93EDF1BB5CE1A38BB83DCFC80C365676B63A959629F096B9F550FF",
+      "mtime": "2026-12-18T23:15:02.478Z"
+    },
+    {
+      "file": "app-full-armeabi-v7a-debug.apk",
+      "path": "D:\\APK\\Worktrees\\DanPlus_YT_EXTRAS_01_20261217\\app\\build\\outputs\\apk\\full\\debug\\app-full-armeabi-v7a-debug.apk",
+      "sizeBytes": 187084033,
+      "sizeMB": 178.42,
+      "sha256": "87AC7EFA54CB3C27D506CD1212DE05A41F2838DF4426E95610ADDF0890703432",
+      "mtime": "2026-12-18T23:15:02.538Z"
+    }
+  ],
+  "gatesAndHolds": {
+    "h3Hold": true,
+    "historical84Preserved": true,
+    "lab1665Fronts": 27
+  },
+  "previousBuildRun3": {
+    "finished": true,
+    "success": true,
+    "tasksCount": 71
+  }
+}

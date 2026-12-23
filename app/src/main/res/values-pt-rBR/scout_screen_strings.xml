@@ -2,7 +2,7 @@
 <resources>
     <string name="scout_mood_question">O que você quer ver?</string>
     <string name="scout_your_taste">Seu gosto</string>
-    <string name="scout_your_taste_sub">Veja o que o Scout aprendeu e ajuste</string>
+    <string name="scout_your_taste_sub">Veja o que o DanPlus aprendeu e ajuste</string>
     <string name="scout_q_watching">O que assistir</string>
     <string name="scout_q_mood">Clima</string>
     <string name="scout_q_who">Quem está assistindo</string>
@@ -121,10 +121,10 @@
     <string name="scout_who_hint">As sugestões servirão a todos que marcar</string>
     <string name="scout_who_you">Você</string>
     <string name="scout_family_suitable">Para todos</string>
-    <string name="scout_for_you">Para você</string>
+    <string name="scout_for_you">Sugestões</string>
     <string name="scout_details">Detalhes</string>
-    <string name="scout_taste_titles">Títulos</string>
-    <string name="scout_taste_shaping_short">O que molda suas sugestões</string>
+    <string name="scout_taste_titles">Filmes / Séries</string>
+    <string name="scout_taste_shaping_short">O que realmente influencia suas sugestões</string>
     <string name="scout_mixes_coming_up">A seguir</string>
     <string name="scout_time_short">Curto</string>
     <string name="scout_time_long">Longo</string>
@@ -157,7 +157,7 @@
     <string name="scout_taste_directors">Diretores e criadores</string>
     <string name="scout_taste_actors">Elenco</string>
     <string name="scout_taste_shaping">Títulos que moldam suas sugestões</string>
-    <string name="scout_taste_learn">Ajude o Scout a aprender</string>
+    <string name="scout_taste_learn">Ajude o DanPlus a aprender</string>
     <string name="scout_taste_seen">Você viu %1$s?</string>
     <string name="scout_taste_learn_sub">Avalie um título de vez em quando e suas sugestões melhoram mais rápido.</string>
     <string name="scout_taste_not_seen">Não vi</string>
@@ -182,7 +182,7 @@
     <string name="scout_genre_thriller">Suspense</string>
     <string name="scout_genre_war">Guerra</string>
     <string name="scout_genre_western">Faroeste</string>
-    <string name="scout_licence_icon_title">Ícone do Scout</string>
+    <string name="scout_licence_icon_title">Ícone da seção Para Você</string>
     <string name="scout_licence_icon_body">De Material Design Icons, licença Apache 2.0.</string>
     <string name="scout_award_oscar_winners">Oscar: vencedores</string>
     <string name="scout_award_oscar_nominees">Oscar: indicados</string>
@@ -192,9 +192,14 @@
     <string name="scout_award_bafta">BAFTA</string>
     <string name="scout_award_emmy">Emmys</string>
     <string name="scout_award_actor">Actor Awards</string>
-    <string name="scout_title">Para Você</string>
     <string name="scout_show_watched_question">Mostrar assistidos?</string>
     <string name="scout_watched_yes">Sim</string>
     <string name="scout_watched_no">Não</string>
     <string name="scout_watched_hidden_empty">Os títulos assistidos foram ocultados.</string>
+    <string name="scout_signature_history_title">Meu Perfil</string>
+    <string name="scout_signature_history_sub">Seu perfil cinematográfico</string>
+    <string name="scout_signature_ask">Pergunte à IA</string>
+    <string name="scout_signature_genre_options">Opções do gênero</string>
+    <string name="scout_signature_no_evidence">Nenhum título identificável neste recorte.</string>
+    <string name="scout_signature_learn_empty">Avalie um título nas recomendações quando disponível.</string>
 </resources>

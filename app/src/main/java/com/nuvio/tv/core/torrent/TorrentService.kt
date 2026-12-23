@@ -1,6 +1,8 @@
 package com.nuvio.tv.core.torrent
 
 import android.content.Context
+import android.app.ActivityManager
+import com.nuvio.tv.BuildConfig
 import android.os.SystemClock
 import android.util.Log
 import com.nuvio.engine.NuvioEngine
@@ -45,7 +47,9 @@ class TorrentService @Inject constructor(
     private data class EngineConfigurationKey(
         val uploadEnabled: Boolean,
         val torrentProfile: TorrentProfile,
-        val diskCacheCapacityBytes: Long
+        val diskCacheCapacityBytes: Long,
+        val memoryCacheCapacityBytes: Long = DEFAULT_TORRENT_MEMORY_BYTES,
+        val ramPreferred: Boolean = false
     )
 
     private data class DetachedStream(
@@ -90,7 +94,7 @@ class TorrentService @Inject constructor(
             }
             _cacheState.value = _cacheState.value.copy(isClearing = true)
             try {
-                val activeEngine = ensureEngine()
+                val activeEngine = ensureEngine(allowRamPreference = false)
                 val before = activeEngine.stats.value
                 activeEngine.reclaimDiskCache(0L)
                 delay(SAMPLE_INTERVAL_MS + 100L)
@@ -191,7 +195,13 @@ class TorrentService @Inject constructor(
                     bufferProgress = 0f,
                     totalProgress = 0f,
                     downloadedBytes = (initial.totalPayloadDownloadBytes - payloadDownloadBaseline)
-                        .coerceAtLeast(0L)
+                        .coerceAtLeast(0L),
+                    replayFileIdentity = torrentId.lowercase(java.util.Locale.ROOT)
+                        .takeIf { it == canonicalHash.lowercase(java.util.Locale.ROOT) &&
+                            it.matches(Regex("[0-9a-f]{40}")) &&
+                            (stream.fileIndex.toString().toIntOrNull() ?: -1) >= 0 &&
+                            (stream.fileSize.toString().toLongOrNull() ?: 0L) > 0L }
+                        ?.let { it + ":" + stream.fileIndex + ":" + stream.fileSize }
                 )
             )
             if (!published) {
@@ -304,33 +314,58 @@ class TorrentService @Inject constructor(
         }
     }
 
-    private suspend fun ensureEngine(): NuvioEngine {
+    private suspend fun ensureEngine(allowRamPreference: Boolean = true): NuvioEngine {
         val settings = torrentSettings.settings.first()
-        val configurationKey = EngineConfigurationKey(
+        val normal = EngineConfigurationKey(
             uploadEnabled = settings.enableUpload,
             torrentProfile = settings.torrentProfile,
             diskCacheCapacityBytes = settings.cacheSize.bytes
         )
+        val requested = allowRamPreference && BuildConfig.SIGNATURE_LAB &&
+            settings.p2pEnabled && settings.preferRamCache
+        val info = if (requested) runCatching {
+            val manager = requireNotNull(context.getSystemService(ActivityManager::class.java))
+            ActivityManager.MemoryInfo().also { manager.getMemoryInfo(it) }
+        }.getOrNull() else null
+        val budget = torrentCacheBudget(requested, normal.diskCacheCapacityBytes,
+            info?.availMem ?: 0L, info?.threshold ?: 0L, info?.lowMemory ?: true)
+        val configurationKey = normal.copy(diskCacheCapacityBytes = budget.diskBytes,
+            memoryCacheCapacityBytes = budget.memoryBytes, ramPreferred = budget.ramPreferred)
         engine?.takeIf { engineConfigurationKey == configurationKey }?.let { return it }
 
         closeEngine(engine)
         currentCoroutineContext().ensureActive()
-        val stateDirectory = File(context.noBackupFilesDir, "nuvio-engine/state")
-        val cacheDirectory = File(context.cacheDir, "nuvio-engine")
+        return try {
+            createEngine(configurationKey)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (!configurationKey.ramPreferred) throw error
+            Log.w(TAG, "Experimental memory cache initialization failed; using configured disk cache.")
+            currentCoroutineContext().ensureActive()
+            createEngine(normal)
+        }
+    }
+
+    private suspend fun createEngine(configurationKey: EngineConfigurationKey): NuvioEngine {
+        val directory = if (configurationKey.ramPreferred) "nuvio-engine-ram-lab" else "nuvio-engine"
+        val stateDirectory = File(context.noBackupFilesDir, "$directory/state")
+        val cacheDirectory = File(context.cacheDir, directory)
         check(stateDirectory.mkdirs() || stateDirectory.isDirectory) {
             "Could not create the Nuvio Engine state directory"
         }
         check(cacheDirectory.mkdirs() || cacheDirectory.isDirectory) {
             "Could not create the Nuvio Engine cache directory"
         }
-        migrateNestedPayloadDirectory(cacheDirectory)
+        if (!configurationKey.ramPreferred) migrateNestedPayloadDirectory(cacheDirectory)
         return NuvioEngine.create(
             buildTorrentEngineConfig(
                 stateDirectory = stateDirectory,
                 cacheDirectory = cacheDirectory,
                 uploadEnabled = configurationKey.uploadEnabled,
                 torrentProfile = configurationKey.torrentProfile,
-                diskCacheCapacityBytes = configurationKey.diskCacheCapacityBytes
+                diskCacheCapacityBytes = configurationKey.diskCacheCapacityBytes,
+                memoryCacheCapacityBytes = configurationKey.memoryCacheCapacityBytes
             )
         ).also { created ->
             engine = created

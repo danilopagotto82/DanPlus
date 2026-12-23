@@ -13,6 +13,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlayerControlLayoutStoreTest {
+    @Test fun fixedLanguageIsOwnedAndLeavesExistingTrackSettingsIntact() = runBlocking {
+        fixture { f ->
+            val store = f.settings
+            val before = store.playerSettings.first()
+            val editor = store.languageEditors().filterNotNull().first()
+            assertEquals("DEFAULT", editor.value)
+            assertTrue(store.saveLanguage(editor, "DUBBED"))
+            assertFalse(store.saveLanguage(editor, "SUBTITLED"))
+            val dubbed = store.languageEditors().filterNotNull().first()
+            assertEquals("DUBBED", dubbed.value)
+            assertEquals(before.preferredAudioLanguage, store.playerSettings.first().preferredAudioLanguage)
+            f.active.value = 2
+            assertFalse(store.saveLanguage(dubbed, "SUBTITLED"))
+            assertEquals("DEFAULT", store.languageEditors().filterNotNull().first().value)
+            f.active.value = 1
+            assertTrue(store.saveLanguage(dubbed, "SUBTITLED"))
+            val sub = store.languageEditors().filterNotNull().first()
+            assertEquals("SUBTITLED", sub.value)
+            assertTrue(store.saveLanguage(sub, "ASK"))
+            assertTrue(store.playerSettings.first().askPlaybackLanguage)
+            assertFalse(store.playerSettings.first().preferredSessionLanguage.usesSessionTracks)
+        }
+    }
+
     private val key = stringPreferencesKey("player_control_layout")
     private class MemoryStore : DataStore<Preferences> {
         override val data = MutableStateFlow(emptyPreferences())
@@ -24,6 +48,8 @@ class PlayerControlLayoutStoreTest {
     private suspend fun fixture(block: suspend (Fixture) -> Unit) {
         val first = MemoryStore(); val second = MemoryStore(); val active = MutableStateFlow(1)
         val manager = mockk<ProfileManager>(); every { manager.activeProfileId } returns active
+        every { manager.activeProfileReady } returns MutableStateFlow(true)
+        every { manager.profileSelectionRevision } returns MutableStateFlow(0L)
         val factory = mockk<ProfileDataStoreFactory>()
         every { factory.get(1, "player_settings") } returns first
         every { factory.get(2, "player_settings") } returns second

@@ -22,7 +22,8 @@ internal fun trailerPreviewLookupSettleMs(showAfterMs: Long): Long =
 /** [rememberMiss] is set when nothing exists to try or YouTube refused it, never for timeouts or rate limits. */
 internal data class TrailerPreviewLookup(
     val source: TrailerPlaybackSource?,
-    val rememberMiss: Boolean = false
+    val rememberMiss: Boolean = false,
+    val hasCandidate: Boolean = source != null
 )
 
 internal fun trailerPreviewYtIds(ids: List<String>): List<String> =
@@ -72,8 +73,12 @@ internal suspend fun lookupTrailerPreview(
     if (!lookup.source?.videoUrl.isNullOrBlank()) return TrailerPreviewLookup(lookup.source)
 
     var ownIdsRefused = true
-    val ownIds = if (trailerService.isYouTubeResting()) emptyList() else ytIds
+    val ownIds = if (lookup.allowItemIds) trailerPreviewYtIds(ytIds) else emptyList()
     val fallbackSource = ownIds.firstNotNullOfOrNull { ytId ->
+        if (trailerService.isYouTubeResting() || trailerService.isRateLimited()) {
+            ownIdsRefused = false
+            return@firstNotNullOfOrNull null
+        }
         val own = trailerService.lookupYouTubeTrailer(
             youtubeUrl = "https://www.youtube.com/watch?v=$ytId",
             title = title,
@@ -82,11 +87,12 @@ internal suspend fun lookupTrailerPreview(
         if (own.unplayable == null) ownIdsRefused = false
         own.source?.takeIf { it.videoUrl.isNotBlank() }
     }
-    val nothingToTry = lookup.definiteMiss && ytIds.isEmpty()
+    val nothingToTry = lookup.definiteMiss && ownIds.isEmpty()
     val allRefused = (lookup.refused || lookup.definiteMiss) && ownIdsRefused &&
-        (lookup.refused || ytIds.isNotEmpty())
+        (lookup.refused || ownIds.isNotEmpty())
     return TrailerPreviewLookup(
         source = fallbackSource,
+        hasCandidate = lookup.hasCandidate || ownIds.isNotEmpty(),
         rememberMiss = fallbackSource == null && (nothingToTry || allRefused)
     )
 }

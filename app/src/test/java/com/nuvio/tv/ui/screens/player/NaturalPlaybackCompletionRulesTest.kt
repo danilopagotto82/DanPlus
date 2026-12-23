@@ -97,4 +97,18 @@ class NaturalPlaybackCompletionRulesTest {
         assertFalse(isShortPlaceholderDuration(121_000L))
         assertFalse(isShortPlaceholderDuration(2_400_000L))
     }
+    @Test fun verifiedCreditsRequireSameEditionNaturalCrossingAndExactTerminalEnd() {
+        val marker=TerminalCreditsEvidence("edition-a",7200000L,6900000L,7200000L,true)
+        val crossing=PlayedCreditsCrossing("edition-a",7200000L,6899500L,6900000L,true,true)
+        assertTrue(verifiedTerminalCreditsReached(marker,crossing))
+        assertFalse(verifiedTerminalCreditsReached(null,crossing))
+        assertFalse(verifiedTerminalCreditsReached(marker,crossing.copy(editionId="edition-b")))
+        assertFalse(verifiedTerminalCreditsReached(marker,crossing.copy(durationMs=0L)))
+        assertFalse(verifiedTerminalCreditsReached(marker,crossing.copy(uninterruptedPlayback=false)))
+        assertFalse(verifiedTerminalCreditsReached(marker,crossing.copy(existingProgressGuardPassed=false)))
+        assertFalse(verifiedTerminalCreditsReached(marker,crossing.copy(previousMs=6900000L)))
+        assertFalse(verifiedTerminalCreditsReached(marker.copy(postCreditsVerifiedClear=false),crossing))
+        assertFalse(verifiedTerminalCreditsReached(marker.copy(endMs=7199999L),crossing))
+        assertFalse(verifiedTerminalCreditsReached(marker.copy(editionId=""),crossing.copy(editionId="")))
+    }
 }

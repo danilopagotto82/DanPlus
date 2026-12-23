@@ -164,6 +164,7 @@ internal class PostPlayRecommendationController(
     private var currentContentIds = emptySet<String>()
     private var recommendationJob: Job? = null
     private var recommendationSelectionJob: Job? = null
+    private var recommendationTrailerJob: Job? = null
     private var postEndCountdownJob: Job? = null
     private var returnToPlayerAnimationJob: Job? = null
     private var recommendationCandidates = emptyList<MetaPreview>()
@@ -172,6 +173,7 @@ internal class PostPlayRecommendationController(
     private val recommendationDetailJobs = mutableMapOf<Int, Job>()
     private val recommendationCache = mutableMapOf<Int, PostPlayRecommendation>()
     private val completedRecommendationDetails = mutableSetOf<Int>()
+    private val checkedRecommendationTrailers = mutableSetOf<Int>()
     private var pipelineRevision = 0L
     private var detailRevision = 0L
     private var selectedCandidateIndex = 0
@@ -254,7 +256,7 @@ internal class PostPlayRecommendationController(
                         inputs = inputs
                     ),
                     contentType = playerState.contentType,
-                    postPlayRecommendationsEnabled = playerSettings.postPlayRecommendationsEnabled,
+                    postPlayRecommendationsEnabled = playerSettings.postPlayRecommendationsEnabled && playerState.discExtraId == null,
                     postPlayMovieThresholdPercent = playerSettings.postPlayMovieThresholdPercent,
                     isNextEpisodeMetadataResolved = playerState.isNextEpisodeMetadataResolved,
                     nextEpisodeHasAired = playerState.nextEpisode?.hasAired,
@@ -403,6 +405,9 @@ internal class PostPlayRecommendationController(
         detailRevision++
         selectedCandidateIndex = 0
         completedRecommendationDetails.clear()
+        checkedRecommendationTrailers.clear()
+        recommendationTrailerJob?.cancel()
+        recommendationTrailerJob = null
         recommendationSelectionJob?.cancel()
         recommendationSelectionJob = null
         candidateResolutionJobs.values.forEach { it.cancel() }
@@ -417,6 +422,15 @@ internal class PostPlayRecommendationController(
     }
 
     private fun evaluate(snapshot: PlaybackSnapshot) {
+        if (!snapshot.playbackEnded &&
+            (recommendationTrailerJob != null || postEndCountdownJob != null || _uiState.value.isLoadingTrailer)
+        ) {
+            recommendationTrailerJob?.cancel()
+            recommendationTrailerJob = null
+            postEndCountdownJob?.cancel()
+            postEndCountdownJob = null
+            _uiState.update { it.copy(isLoadingTrailer = false, countdownSeconds = null) }
+        }
         // Preferences/history may only be used by the profile owning this playback session.
         if (snapshot.identity.activeProfileId != playbackController.profileId ||
             profileManager.activeProfileId.value != playbackController.profileId) return
@@ -521,6 +535,7 @@ internal class PostPlayRecommendationController(
             }
         }
 
+        if (snapshot.playbackEnded) loadSelectedTrailerAfterPlayback()
         if (state.isTrailerPlaying || state.hasAutoPlayedTrailer || !recommendation.hasTrailer) return
         if (!autoPlayTrailerEnabled) {
             if (state.countdownSeconds != null) {
@@ -530,13 +545,8 @@ internal class PostPlayRecommendationController(
         }
 
         if (snapshot.playbackEnded) {
-            // Timeline updates must leave the admitted five-second job in control.
-            if (postEndCountdownJob?.isActive == true) return
-            if (state.countdownSeconds != null) {
-                startTrailer()
-            } else {
-                startPostEndCountdown()
-            }
+            // Only a countdown admitted after playback ends may start the trailer.
+            startPostEndCountdown()
             return
         }
 
@@ -594,7 +604,7 @@ internal class PostPlayRecommendationController(
                         recommendationIndex = 0,
                         recommendationCount = candidates.size,
                         isLoadingRecommendation = false,
-                        isLoadingTrailer = postPlayTrailerPlaybackEnabled
+                        isLoadingTrailer = false
                     ) else it
                 }
                 lastSnapshot?.let(::evaluate)
@@ -649,6 +659,8 @@ internal class PostPlayRecommendationController(
         val selectionRevision = ++detailRevision
         selectedCandidateIndex = targetIndex
         retireOffscreenWork(targetIndex)
+        recommendationTrailerJob?.cancel()
+        recommendationTrailerJob = null
         postEndCountdownJob?.cancel()
         postEndCountdownJob = null
         if (state.isTrailerPlaying) trailerPlayerPool.stop()
@@ -673,10 +685,11 @@ internal class PostPlayRecommendationController(
                         recommendation = recommendation,
                         recommendationIndex = targetIndex,
                         isChangingRecommendation = false,
-                        isLoadingTrailer = postPlayTrailerPlaybackEnabled && !detailsComplete
+                        isLoadingTrailer = false
                     ) else it
                 }
                 if (resolved != null) loadRecommendationDetails(targetIndex, resolved, preferences, token, selectionRevision)
+                lastSnapshot?.let(::evaluate)
             } finally {
                 if (recommendationSelectionJob === currentCoroutineContext()[Job]) recommendationSelectionJob = null
             }
@@ -698,44 +711,66 @@ internal class PostPlayRecommendationController(
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 ensureSelected(token, index, selectionRevision)
-                val ratingsJob = launch {
-                    val ratings = loadRatings(candidate, resolved.meta, preferences.isMdbListActive)
-                    ensureSelected(token, index, selectionRevision)
-                    updateCachedRecommendation(index, token, selectionRevision) { it.copy(mdbListRatings = ratings) }
-                }
-                val trailerJob = launch {
-                    if (!postPlayTrailerPlaybackEnabled) return@launch
-                    val recommendation = recommendationCache[index] ?: return@launch
-                    val trailerSource = try {
-                        withTimeoutOrNull(15_000L) {
-                            trailerService.getTrailerPlaybackSource(
-                                title = recommendation.title, year = recommendation.releaseInfo,
-                                tmdbId = recommendation.tmdbId, type = recommendation.contentType,
-                                ignoreUseTrailersGate = true
-                            )
-                        }
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        null
-                    }
-                    ensureSelected(token, index, selectionRevision)
-                    updateCachedRecommendation(index, token, selectionRevision) {
-                        it.copy(trailerVideoUrl = trailerSource?.videoUrl, trailerAudioUrl = trailerSource?.audioUrl)
-                    }
-                    _uiState.update { if (isSelected(token, index, selectionRevision)) it.copy(isLoadingTrailer = false) else it }
-                    if (isSelected(token, index, selectionRevision)) lastSnapshot?.let(::evaluate)
-                }
-                ratingsJob.join()
-                trailerJob.join()
+                val ratings = loadRatings(candidate, resolved.meta, preferences.isMdbListActive)
                 ensureSelected(token, index, selectionRevision)
+                updateCachedRecommendation(index, token, selectionRevision) { it.copy(mdbListRatings = ratings) }
                 completedRecommendationDetails.add(index)
-                _uiState.update { if (isSelected(token, index, selectionRevision)) it.copy(isLoadingTrailer = false) else it }
             } finally {
                 if (recommendationDetailJobs[index] === currentCoroutineContext()[Job]) recommendationDetailJobs.remove(index)
             }
         }
         recommendationDetailJobs[index] = job
+        job.start()
+    }
+
+    private fun mainPlaybackEnded(): Boolean =
+        lastSnapshot?.playbackEnded == true && playbackController.uiState.value.playbackEnded
+
+    private fun loadSelectedTrailerAfterPlayback() {
+        if (!postPlayTrailerPlaybackEnabled || !mainPlaybackEnded() ||
+            recommendationTrailerJob?.isActive == true
+        ) return
+        val token = currentToken() ?: return
+        val index = selectedCandidateIndex
+        val revision = detailRevision
+        val state = _uiState.value
+        if (!isSelected(token, index, revision) || state.isChangingRecommendation ||
+            state.recommendationIndex != index || index in checkedRecommendationTrailers
+        ) return
+        val recommendation = recommendationCache[index] ?: return
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                ensureSelected(token, index, revision)
+                if (!mainPlaybackEnded()) return@launch
+                _uiState.update { it.copy(isLoadingTrailer = true, countdownSeconds = null) }
+                val source = try {
+                    withTimeoutOrNull(15_000L) {
+                        trailerService.getTrailerPlaybackSource(
+                            title = recommendation.title, year = recommendation.releaseInfo,
+                            tmdbId = recommendation.tmdbId, type = recommendation.contentType,
+                            ignoreUseTrailersGate = true
+                        )
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                ensureSelected(token, index, revision)
+                if (!mainPlaybackEnded()) return@launch
+                checkedRecommendationTrailers.add(index)
+                updateCachedRecommendation(index, token, revision) {
+                    it.copy(trailerVideoUrl = source?.videoUrl, trailerAudioUrl = source?.audioUrl)
+                }
+                _uiState.update { it.copy(isLoadingTrailer = false) }
+                lastSnapshot?.let(::evaluate)
+            } finally {
+                if (recommendationTrailerJob === currentCoroutineContext()[Job]) {
+                    recommendationTrailerJob = null
+                }
+            }
+        }
+        recommendationTrailerJob = job
         job.start()
     }
 
@@ -789,7 +824,7 @@ internal class PostPlayRecommendationController(
         ensureCurrent(token)
         val owner = token.identity
         val preferences = owner.inputs.preferences
-        val currentIds = setOfNotNull(meta.id.normalizedId(), owner.contentId?.normalizedId())
+        val currentIds = setOfNotNull(meta.id.normalizedId(), meta.imdbId?.normalizedId(), owner.contentId?.normalizedId())
         currentContentIds = currentIds
         val tmdbContentType = resolvePostPlayContentType(
             apiType = owner.contentType,
@@ -851,9 +886,9 @@ internal class PostPlayRecommendationController(
 
         ensureCurrent(token)
         val hideUnreleased = preferences.hideUnreleased
-        watchedCandidateKeys = candidates.asSequence()
-            .filterNot { it.id.normalizedId() in currentIds }
-            .filterNot { hideUnreleased && it.isUnreleased(LocalDate.now()) }
+        val today = LocalDate.now()
+        val eligible = candidates.filterNot { it.id.normalizedId() in currentIds || (hideUnreleased && it.isUnreleased(today)) }
+        watchedCandidateKeys = eligible.asSequence()
             .mapNotNull { candidate ->
                 resolvePostPlayContentType(candidate.apiType, candidate.type)?.let { type ->
                     WatchedCandidateKey(type, candidate.id, candidate.imdbId)
@@ -864,9 +899,7 @@ internal class PostPlayRecommendationController(
             watchedSeriesStateHolder.fullyWatchedSeriesIds
         ) { movieIds, seriesIds -> movieIds to seriesIds }.first()
         ensureCurrent(token)
-        val filtered = candidates
-            .asSequence()
-            .filterNot { it.id.normalizedId() in currentIds }
+        val filtered = eligible.asSequence()
             .filterNot { candidate ->
                 isPostPlayCandidateWatched(
                     candidate = candidate,
@@ -874,9 +907,8 @@ internal class PostPlayRecommendationController(
                     watchedSeriesIds = watchedIds.second
                 )
             }
-            .filterNot { hideUnreleased && it.isUnreleased(LocalDate.now()) }
-            .distinctBy { it.apiType.normalizedId() to it.id.normalizedId() }
             .toList()
+            .distinctPostPlayTitles()
         val first = filtered.firstOrNull { !it.backdropUrl.isNullOrBlank() }
             ?: filtered.firstOrNull()
             ?: return emptyList()
@@ -970,6 +1002,7 @@ internal class PostPlayRecommendationController(
     }
 
     private fun startPostEndCountdown() {
+        if (!mainPlaybackEnded()) return
         val state = _uiState.value
         if (!postPlayTrailerPlaybackEnabled ||
             postEndCountdownJob?.isActive == true ||
@@ -1000,6 +1033,7 @@ internal class PostPlayRecommendationController(
     }
 
     private fun startTrailer() {
+        if (!mainPlaybackEnded()) return
         val token = currentToken() ?: return
         if (!isCurrent(token)) return
         val state = _uiState.value
@@ -1028,3 +1062,19 @@ internal class PostPlayRecommendationController(
 private const val MAX_POST_PLAY_RECOMMENDATIONS = 4
 
 private fun String.normalizedId(): String = trim().lowercase()
+
+internal fun List<MetaPreview>.distinctPostPlayTitles(): List<MetaPreview> {
+    val seen = mutableSetOf<String>()
+    return filter { candidate ->
+        val rawType = candidate.apiType.normalizedId()
+        val type = if (rawType == "tv") "series" else rawType
+        val id = candidate.id.normalizedId()
+        val imdb = (candidate.imdbId?.normalizedId() ?: id).takeIf { it.matches(POST_PLAY_IMDB_ID) }
+        val keys = listOfNotNull("$type:$id", imdb)
+        val duplicate = keys.any(seen::contains)
+        seen.addAll(keys)
+        !duplicate
+    }
+}
+
+private val POST_PLAY_IMDB_ID = Regex("tt[0-9]+")

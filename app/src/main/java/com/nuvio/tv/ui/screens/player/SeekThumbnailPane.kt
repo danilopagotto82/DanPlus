@@ -67,13 +67,13 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.nuvio.tv.R
 import com.nuvio.tv.core.player.thumbnail.SeekThumbnails
+import com.nuvio.tv.core.player.thumbnail.SeekrPreviewTrack
 import com.nuvio.tv.ui.theme.NuvioTheme
 import com.nuvio.tv.ui.v2.appearance.LocalV2Appearance
 import com.nuvio.tv.ui.v2.components.GlassRole
 import com.nuvio.tv.ui.v2.components.nuvioGlass
 import com.nuvio.tv.ui.v2.components.nuvioV2Focus
 import kotlin.math.abs
-import tv.seekr.previews.android.SeekrTrack
 import tv.seekr.previews.android.SeekrThumbnail
 
 /** Root bounds of the seek bar on screen, reported by the bar; thumbnails sit just above it. */
@@ -193,10 +193,10 @@ private fun croppedPainter(shown: SeekThumbnails.Shown?): BitmapPainter? {
  * times a second); the strip slides with the cursor every frame.
  */
 @Composable
-fun SeekThumbnailOverlayHost(
+internal fun SeekThumbnailOverlayHost(
     uiState: PlayerUiState,
     viewModel: PlayerViewModel,
-    track: SeekrTrack?,
+    track: SeekrPreviewTrack?,
     modifier: Modifier = Modifier,
     onRemotePreviewReady: () -> Unit = {},
     onRemotePreviewMissing: () -> Unit = {}
@@ -295,8 +295,17 @@ fun SeekThumbnailOverlayHost(
                 Modifier.padding(bottom = NuvioTheme.spacing.sm))
             Box(Modifier.height(height).width(height * aspect).landingFrame(shape).thumbnailSurface(shape)) {
                 if (painter != null) {
-                    Image(painter, contentDescription = null, contentScale = ContentScale.Crop,
+                    Image(painter, contentDescription = null, contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize())
+                }
+                if (matchingRemote != null && painter != null) {
+                    Text(
+                        stringResource(R.string.seekr_preview_source),
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)
+                            .background(Color.Black.copy(alpha = .78f), RoundedCornerShape(4.dp))
+                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall, color = Color.White
+                    )
                 }
             }
         }
@@ -373,7 +382,7 @@ private fun SeekThumbnailStrip(
                         .thumbnailSurface(tileShape)
                 ) {
                     if (painter != null) {
-                        Image(painter, contentDescription = null, contentScale = ContentScale.Crop,
+                        Image(painter, contentDescription = null, contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize())
                     }
                 }
@@ -392,7 +401,7 @@ private fun SeekThumbnailStrip(
                 .thumbnailSurface(centreShape)
         ) {
             if (centre != null) {
-                Image(centre, contentDescription = null, contentScale = ContentScale.Crop,
+                Image(centre, contentDescription = null, contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxSize())
             }
         }

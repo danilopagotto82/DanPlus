@@ -182,6 +182,27 @@ class TraktProgressService @Inject constructor(
     private val metadataState = MutableStateFlow<Map<String, ContentMetadata>>(emptyMap())
     private val watchedMoviesState = MutableStateFlow<Set<String>>(emptySet())
     private val watchedMovieHistory = MutableStateFlow<List<WatchedItem>>(emptyList())
+    private data class DetailDateOwner(val profile: Int, val revision: Long, val history: Long, val auth: Long,
+        val slug: String?, val username: String?)
+    private data class DetailDates(val owner: DetailDateOwner, val dates: Map<String, Long>)
+    private val detailMovieDates = MutableStateFlow<DetailDates?>(null)
+
+    private fun detailDateOwner(auth: com.nuvio.tv.data.local.TraktAuthState): DetailDateOwner? =
+        if (!auth.isAuthenticated || !profileManager.activeProfileReady.value) null else DetailDateOwner(
+            profileManager.activeProfileId.value, profileManager.profileSelectionRevision.value,
+            profileManager.profileHistoryGenerationChanges.value, auth.authorizationGeneration, auth.userSlug, auth.username
+        )
+
+    internal fun observeDetailMovieDate(ids: Set<String>): Flow<Long?> =
+        combine(profileManager.activeProfileId, profileManager.profileSelectionRevision,
+            profileManager.activeProfileReady, profileManager.profileHistoryGenerationChanges) { _, _, _, _ -> Unit }
+            .flatMapLatest {
+                combine(detailMovieDates, traktAuthDataStore.state) { snapshot, auth ->
+                    if (snapshot == null || snapshot.owner != detailDateOwner(auth)) null
+                    else ids.mapNotNull(snapshot.dates::get).maxOrNull()
+                }
+            }.distinctUntilChanged()
+
     private val watchedMoviesRestored = MutableStateFlow(false)
     private val watchedShowSeedsState = MutableStateFlow<List<WatchProgress>>(emptyList())
     /** Content IDs of shows dropped on Trakt (from users/hidden/progress_watched). */
@@ -358,6 +379,7 @@ class TraktProgressService @Inject constructor(
         metadataState.value = emptyMap()
         watchedMoviesState.value = emptySet()
         watchedMovieHistory.value = emptyList()
+        detailMovieDates.value = null
         watchedMoviesRestored.value = false
         watchedShowSeedsState.value = emptyList()
         hiddenProgressShowIds.value = emptySet()
@@ -832,6 +854,7 @@ class TraktProgressService @Inject constructor(
                         watchedMoviesAccountGeneration.incrementAndGet()
                         watchedMoviesState.value = emptySet()
         watchedMovieHistory.value = emptyList()
+        detailMovieDates.value = null
                         watchedMoviesUpdatedAtMs = 0L
                         hasLoadedWatchedMovies = false
                         watchedMoviesStale = true
@@ -1018,6 +1041,38 @@ class TraktProgressService @Inject constructor(
         return watchedMovies.contains(rawKey)
             || watchedMovies.contains(canonicalKey)
             || (videoCanonicalKey != null && watchedMovies.contains(videoCanonicalKey))
+    }
+
+    suspend fun removeMatchingPartialProgress(progress: WatchProgress, isCurrent: () -> Boolean) {
+        val movie = progress.contentType.equals("movie", true)
+        if (!movie && (progress.season == null || progress.episode == null)) return
+        val profileId = profileManager.activeProfileId.value
+        val auth = traktAuthDataStore.getCurrentState(profileId)
+        if (!auth.isAuthenticated || !isCurrent()) return
+        suspend fun accountIsCurrent(): Boolean {
+            val current = traktAuthDataStore.getCurrentState(profileId)
+            return isCurrent() && profileManager.activeProfileId.value == profileId && current.isAuthenticated &&
+                current.authorizationGeneration == auth.authorizationGeneration && current.userSlug == auth.userSlug
+        }
+        val rows = getPlayback(if (movie) "movies" else "episodes", force = true).orEmpty()
+        val target = rows.firstOrNull { row ->
+            val timestamp = parseIsoToMillis(row.pausedAt)
+            val sameContent = normalizeContentId(if (movie) row.movie?.ids else row.show?.ids) == progress.contentId
+            val sameEpisode = movie || (row.episode?.season == progress.season && row.episode?.number == progress.episode)
+            sameContent && sameEpisode && timestamp in 1..progress.lastWatched &&
+                (progress.traktPlaybackId == null || row.id == progress.traktPlaybackId) &&
+                row.progress?.let { it > 0f && it < 90f } == true
+        }
+        val id = target?.id ?: return
+        if (!accountIsCurrent()) return
+        val response = traktAuthService.executeAuthorizedWriteRequest { authHeader ->
+            if (!accountIsCurrent()) throw kotlinx.coroutines.CancellationException("Playback ownership changed")
+            traktApi.deletePlayback(authHeader, id)
+        }
+        if (response?.isSuccessful == true && accountIsCurrent()) {
+            applyOptimisticRemoval(progress.contentId, progress.season, progress.episode)
+            refreshNow()
+        }
     }
 
     suspend fun removeProgress(contentId: String, season: Int?, episode: Int?) {
@@ -1538,9 +1593,23 @@ class TraktProgressService @Inject constructor(
             val generation = refreshGeneration.get()
             val accountGeneration = watchedMoviesAccountGeneration.get()
             val profileId = profileManager.activeProfileId.value
+            val detailOwner = detailDateOwner(traktAuthDataStore.getCurrentState(profileId))
             val watchedMovieItems = fetchWatchedMoviePages() ?: run {
                 return@withLock watchedMoviesState.value
             }
+
+            val detailOwnerAfter = detailDateOwner(traktAuthDataStore.getCurrentState(profileId))
+            val validDetailDates = if (detailOwner != null && detailOwner == detailOwnerAfter) {
+                val dates = mutableMapOf<String, Long>()
+                val nowMs = System.currentTimeMillis()
+                watchedMovieItems.forEach { item ->
+                    val timestamp = strictDetailWatchedMillis(item.lastWatchedAt, nowMs)
+                    if (timestamp != null) watchedMovieLookupKeys(item.movie?.ids)
+                        .filter { it.matches(Regex("tt[0-9]+|tmdb:[0-9]+|trakt:[0-9]+")) }
+                        .forEach { id -> dates[id] = maxOf(dates[id] ?: 0L, timestamp) }
+                }
+                DetailDates(detailOwner, dates)
+            } else null
 
             val watchedMovies = watchedMovieItems
                 .flatMap { item ->
@@ -1555,6 +1624,11 @@ class TraktProgressService @Inject constructor(
                 if (current) {
                     watchedMoviesState.value = watchedMovies
                     watchedMovieHistory.value = watchedMovieItems.mapNotNull(::watchedMovieToItem)
+                    detailMovieDates.value = validDetailDates?.takeIf {
+                        it.owner.profile == profileManager.activeProfileId.value &&
+                        it.owner.revision == profileManager.profileSelectionRevision.value &&
+                        it.owner.history == profileManager.profileHistoryGenerationChanges.value
+                    }
                     watchedMoviesUpdatedAtMs = System.currentTimeMillis()
                     hasLoadedWatchedMovies = true
                     watchedMoviesStale = false
@@ -3149,3 +3223,18 @@ class TraktProgressService @Inject constructor(
         return minutes * 60_000L
     }
 }
+
+
+internal fun detailRecordedMovieDate(ids: Set<String>, local: List<WatchedItem>,
+    remote: Long?, now: Long): Long? {
+    val localDate = local.asSequence().filter {
+        it.contentType.equals("movie", ignoreCase = true) &&
+            it.season == null && it.episode == null && it.contentId in ids && it.watchedAt in 1..now
+    }.map { it.watchedAt }.maxOrNull()
+    return listOfNotNull(remote?.takeIf { it in 1..now }, localDate).maxOrNull()
+}
+
+internal fun strictDetailWatchedMillis(value: String?, now: Long): Long? =
+    value?.takeIf { it.isNotBlank() }?.let {
+        runCatching { java.time.Instant.parse(it).toEpochMilli() }.getOrNull()
+    }?.takeIf { it in 1..now }

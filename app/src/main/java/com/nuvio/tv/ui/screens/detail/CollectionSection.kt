@@ -25,6 +25,8 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import com.nuvio.tv.ui.components.FocusMarqueeText
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.geometry.Rect
@@ -157,8 +159,9 @@ fun CollectionSection(
                     else -> remember(item.id) { itemFocusRequesters.getOrPut(item.id) { FocusRequester() } }
                 }
 
+                var cardFocused by remember(item) { mutableStateOf(false) }
                 Column(
-                    modifier = restoreItemModifier.then(
+                    modifier = restoreItemModifier.onFocusChanged { cardFocused = it.hasFocus }.then(
                         if (isRestoreTarget && suppressRestoreScroll) {
                             Modifier.onPlaced {
                                 if (placedFocused) return@onPlaced
@@ -192,12 +195,11 @@ fun CollectionSection(
                     )
                     val year = item.releaseInfo
                     if (!year.isNullOrBlank()) {
-                        Text(
+                        FocusMarqueeText(
                             text = year,
+                            focused = cardFocused,
                             style = MaterialTheme.typography.bodySmall,
                             color = NuvioTheme.colors.TextTertiary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .width(landscapeStyle.width)
                                 .padding(start = NuvioTheme.spacing.xxs, end = NuvioTheme.spacing.xxs, top = NuvioTheme.spacing.xxs)

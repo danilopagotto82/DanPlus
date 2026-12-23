@@ -1,8 +1,8 @@
 package com.nuvio.tv.ui.screens.detail
 
+import kotlinx.coroutines.flow.onStart
 import com.nuvio.tv.core.stream.withFileSizeVisibility
 import com.nuvio.tv.core.stream.withSourceLineVisibility
-import kotlinx.coroutines.flow.stateIn
 import android.util.Log
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -26,7 +26,10 @@ import com.nuvio.tv.data.local.TraktSettingsDataStore
 import com.nuvio.tv.data.local.TmdbSettingsDataStore
 import com.nuvio.tv.data.repository.rankedEntries
 import com.nuvio.tv.data.repository.ImdbEpisodeRatingsRepository
+import com.nuvio.tv.data.repository.canonicalRatingsImdbId
+import com.nuvio.tv.domain.model.EpisodeRatingsResult
 import com.nuvio.tv.data.trailer.TrailerPlaybackFailures
+import com.nuvio.tv.data.trailer.lookupTrailerPreview
 import com.nuvio.tv.data.trailer.YouTubeUnplayableReason
 import com.nuvio.tv.data.trailer.shouldRetryTrailerPreviewAfterFailure
 import com.nuvio.tv.data.repository.MDBListRepository
@@ -58,12 +61,26 @@ import com.nuvio.tv.data.local.TrailerSettingsDataStore
 import com.nuvio.tv.data.mediaserver.ServerItemRef
 import com.nuvio.tv.data.mediaserver.withoutUnmarked
 import com.nuvio.tv.data.trailer.TrailerService
+import com.nuvio.tv.data.trailer.OfficialTrailerDiscovery
+import com.nuvio.tv.data.trailer.OfficialTrailerKnownReferences
+import com.nuvio.tv.data.trailer.OfficialTrailerUiOwner
+import com.nuvio.tv.data.trailer.OfficialTrailerProfilePreferences
+import com.nuvio.tv.data.trailer.lookupOfficialTrailerReference
+import com.nuvio.tv.data.trailer.officialTrailerKnownReferences
+import com.nuvio.tv.data.trailer.youTubeVideoIdOf
 import com.nuvio.tv.core.util.withAppLocale
 import com.nuvio.tv.core.util.isUnreleased
 import com.nuvio.tv.core.util.selectEpisodeReleaseValue
 import java.time.LocalDate
 import dagger.hilt.android.lifecycle.HiltViewModel
+import com.nuvio.tv.core.stream.SourcePrefetchPhase
+import com.nuvio.tv.core.stream.SourcePrefetchPriority
+import com.nuvio.tv.core.stream.SourcePrefetchSignal
+import com.nuvio.tv.core.stream.SourcePrefetchSignalStore
+import com.nuvio.tv.core.stream.StreamPrefetchCache
+import com.nuvio.tv.data.local.StreamAutoPlayMode
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
@@ -77,6 +94,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
@@ -93,6 +112,8 @@ import javax.inject.Inject
 
 private const val TAG = "MetaDetailsViewModel"
 private const val STREAM_PREFETCH_DEBOUNCE_MS = 300L
+private const val HERO_SOURCE_VISUAL_TIMEOUT_MS = 12_000L
+private const val HERO_SOURCE_RANK_TIMEOUT_MS = 3_000L
 
 // Episode focus moves on every D-pad press while scrolling a season,
 // which is far faster than opening a details page, so this is deliberately
@@ -127,6 +148,7 @@ class MetaDetailsViewModel @Inject constructor(
     private val mdbListRepository: MDBListRepository,
     private val mdbListSettingsDataStore: MDBListSettingsDataStore,
     private val libraryRepository: LibraryRepository,
+    private val personalCollectionAccess: com.nuvio.tv.ui.screens.collection.PersonalCollectionAccess,
     private val watchProgressRepository: WatchProgressRepository,
     private val watchedItemsPreferences: WatchedItemsPreferences,
     private val trailerService: TrailerService,
@@ -150,9 +172,11 @@ class MetaDetailsViewModel @Inject constructor(
     private val trackingProgressRefreshCoordinator: TrackingProgressRefreshCoordinator,
     // Scopes the watched-episodes refresh to the active profile.
     private val profileManager: com.nuvio.tv.core.profile.ProfileManager,
+    private val sourceLimits: com.nuvio.tv.core.ratinglimit.RatingLimitGate,
     private val streamBadgeSettingsDataStore: com.nuvio.tv.data.local.StreamBadgeSettingsDataStore,
     private val serverEpisodeStates: com.nuvio.tv.data.mediaserver.ServerEpisodeStates,
-    private val addonRepository: com.nuvio.tv.domain.repository.AddonRepository
+    private val addonRepository: com.nuvio.tv.domain.repository.AddonRepository,
+    private val detailTraktProgress: com.nuvio.tv.data.repository.TraktProgressService
 ) : ViewModel() {
     private val traceSetup = com.nuvio.tv.core.performance.DetailEntryTrace.mark("viewmodel_setup")
     private val itemId: String = savedStateHandle["itemId"] ?: ""
@@ -200,34 +224,128 @@ class MetaDetailsViewModel @Inject constructor(
     private val secondaryContentReady = MutableStateFlow(false)
     val secondaryReady = secondaryContentReady.asStateFlow()
     private val detailsResumed = MutableStateFlow(true)
-    private var lastStreamPrefetchKey: String? = null
-    private var streamPrefetchJob: Job? = null
+    private val heroSourceStore = SourcePrefetchSignalStore()
+    private val sourceProfileRevision = profileManager.profileSelectionRevision
+    private data class SourceProfile(val id: Int, val revision: Long, val generation: Long)
+    private val sourceProfile = combine(
+        profileManager.activeProfileId, sourceProfileRevision, profileManager.activeProfileReady,
+        profileManager.profileHistoryGenerationChanges
+    ) { id, revision, ready, generation -> SourceProfile(id, revision, generation).takeIf { ready } }
 
-    /** Fork: details-page source line. Key of the hero-target prefetch; SEARCHING until the supplier signals. */
-    private val heroSourceKey = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
-    val heroSourceSignal: kotlinx.coroutines.flow.StateFlow<com.nuvio.tv.core.stream.SourcePrefetchSignal?> =
-        kotlinx.coroutines.flow.combine(
-            heroSourceKey,
-            prefetchSelectionSupplier.uiSignals,
-            playerSettingsDataStore.playerSettings,
-            streamBadgeSettingsDataStore.settings
-        ) { key, sig, settings, badgeSettings ->
-            when {
-                key == null || !heroSourceLineOn(settings.speculativeStreamSearchEnabled, settings.streamAutoPlayMode) -> null
-                sig?.uiKey != key -> com.nuvio.tv.core.stream.SourcePrefetchSignal(
-                    key, com.nuvio.tv.core.stream.SourcePrefetchPhase.SEARCHING, null
-                )
-                sig.phase == com.nuvio.tv.core.stream.SourcePrefetchPhase.EMPTY -> null
-                else -> sig.withFileSizeVisibility(badgeSettings.showFileSizeBadges)
-            }.withSourceLineVisibility(settings.showSourceLineBadges, settings.showSourceLineReleaseGroup)
-        }.stateIn(
-            viewModelScope,
-            kotlinx.coroutines.flow.SharingStarted.Eagerly,
+    private fun currentSourceProfile(): SourceProfile? =
+        SourceProfile(profileManager.activeProfileId.value, sourceProfileRevision.value,
+            profileManager.profileHistoryGenerationChanges.value)
+            .takeIf { profileManager.activeProfileReady.value }
+
+    private fun detailListIdentity(meta: Meta?): Pair<String, String>? =
+        meta?.let { it.id.ifBlank { itemId } to it.apiType.ifBlank { itemType } }?.takeIf { it.first.isNotBlank() }
+
+    internal val confirmedLists = combine(
+        _uiState.map { detailListIdentity(it.meta) }.distinctUntilChanged(), sourceProfile, sourceLimits.limits
+    ) { key, profile, _ -> if (key != null && profile != null) key to profile else null }
+        .flatMapLatest { current ->
+            if (current == null) kotlinx.coroutines.flow.flowOf(emptyList<com.nuvio.tv.domain.repository.ConfirmedDetailList>())
+            else libraryRepository.confirmedDetailLists(current.first.first, current.first.second).map { lists ->
+                val limit = sourceLimits.limitFor(current.second.id)
+                val safe = if (limit == null) lists else lists.map { list ->
+                    list.copy(entries = list.entries.filter { sourceLimits.knownToFit(limit, it.id, it.type) == true })
+                }
+                if (currentSourceProfile() == current.second && detailListIdentity(_uiState.value.meta) == current.first) safe else emptyList()
+            }.onStart { emit(emptyList()) }
+        }
+
+    internal suspend fun revalidateDetailList(key: String): com.nuvio.tv.domain.repository.ConfirmedDetailList? {
+        val owner = currentSourceProfile() ?: return null
+        val identity = detailListIdentity(_uiState.value.meta) ?: return null
+        val list = libraryRepository.confirmedDetailLists(identity.first, identity.second).first().firstOrNull { it.key == key } ?: return null
+        val limit = sourceLimits.limitFor(owner.id)
+        val safe = if (limit == null) list else list.copy(entries = list.entries.filter {
+            sourceLimits.knownToFit(limit, it.id, it.type) == true
+        })
+        return safe.takeIf { currentSourceProfile() == owner && detailListIdentity(_uiState.value.meta) == identity &&
+            sourceLimits.limitFor(owner.id) == limit }
+    }
+
+    internal val detailWatchedDate = combine(_uiState.map { it.meta }.distinctUntilChanged(), sourceProfile) { meta, owner ->
+        if (meta?.type != com.nuvio.tv.domain.model.ContentType.MOVIE || owner == null) null
+        else buildSet {
+            listOfNotNull(meta.id, meta.imdbId).filter { it.matches(Regex("tt[0-9]+|tmdb:[0-9]+|trakt:[0-9]+")) }.forEach { add(it) }
+        }.takeIf { it.isNotEmpty() }?.let { it to owner }
+    }.flatMapLatest { target ->
+        if (target == null) kotlinx.coroutines.flow.flowOf<Long?>(null)
+        else combine(
+            detailTraktProgress.observeDetailMovieDate(target.first),
+            watchedItemsPreferences.observeAllItems(target.second.id)
+        ) { traktDate, items ->
+            com.nuvio.tv.data.repository.detailRecordedMovieDate(target.first, items, traktDate, System.currentTimeMillis())
+                .takeIf { currentSourceProfile() == target.second }
+        }.onStart { emit(null) }
+    }.distinctUntilChanged()
+
+    private fun confirmedCollectionRef(meta: Meta?): com.nuvio.tv.domain.model.CollectionTitleRef? {
+        val current = meta ?: return null
+        val id = current.id.ifBlank { itemId }
+        val type = when (current.apiType.ifBlank { itemType }.trim().lowercase()) {
+            "movie" -> "movie"
+            "tv", "series" -> "series"
+            else -> return null
+        }
+        return when {
+            id.startsWith("tt") -> com.nuvio.tv.domain.model.CollectionTitleRef.create("imdb", type, id)
+            id.startsWith("tmdb:") -> com.nuvio.tv.domain.model.CollectionTitleRef.create("tmdb", type, id.removePrefix("tmdb:"))
+            else -> null
+        }
+    }
+
+    internal val confirmedPersonalCollections = combine(
+        _uiState.map { confirmedCollectionRef(it.meta) }.distinctUntilChanged(), sourceProfile, secondaryContentReady
+    ) { ref, profile, ready -> if (ready && ref != null && profile != null) ref to profile else null }
+        .distinctUntilChanged().flatMapLatest { current ->
+            if (current == null) kotlinx.coroutines.flow.flowOf(emptyList<com.nuvio.tv.ui.screens.collection.ConfirmedPersonalCollectionBadge>())
+            else personalCollectionAccess.confirmedBadges(current.first).map { badges ->
+                if (currentSourceProfile() != current.second || confirmedCollectionRef(_uiState.value.meta) != current.first) emptyList() else badges
+            }.onStart { emit(emptyList()) }
+        }
+
+    internal suspend fun openConfirmedPersonalCollection(badge: com.nuvio.tv.ui.screens.collection.ConfirmedPersonalCollectionBadge): com.nuvio.tv.ui.screens.collection.PersonalCollectionLocation? {
+        val owner = currentSourceProfile() ?: return null
+        if (owner.id != badge.location.owner.id || owner.revision != badge.location.owner.revision ||
+            confirmedCollectionRef(_uiState.value.meta) != badge.location.title) return null
+        return try {
+            personalCollectionAccess.revalidateBadge(badge)?.takeIf {
+                currentSourceProfile() == owner && confirmedCollectionRef(_uiState.value.meta) == badge.location.title
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+        catch (_: Exception) { null }
+    }
+
+    private val activeHeroSettings = sourceProfile.flatMapLatest { profile ->
+        if (profile == null) kotlinx.coroutines.flow.flowOf(null) else heroSettings(profile)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val heroSourceSignal: StateFlow<SourcePrefetchSignal?> = combine(
+        heroSourceStore.signals,
+        playerSettingsDataStore.playerSettings,
+        streamBadgeSettingsDataStore.settings,
+        activeHeroSettings
+    ) { signal, settings, badgeSettings, hero ->
+        if (signal == null || hero == null || !StreamPrefetchCache.isCurrentRequestKey(signal.uiKey) ||
+            !(hero.ask || heroSourceLineOn(settings.speculativeStreamSearchEnabled, hero.mode))
+        ) {
             null
-        )
+        } else if (hero.ask && !hero.language.usesSessionTracks) {
+            SourcePrefetchSignal(signal.uiKey, SourcePrefetchPhase.AWAITING_LANGUAGE, null)
+        } else {
+            signal.withFileSizeVisibility(badgeSettings.showFileSizeBadges)
+                .withSourceLineVisibility(settings.showSourceLineBadges, settings.showSourceLineReleaseGroup)
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    val heroSourceLineEnabled: kotlinx.coroutines.flow.StateFlow<Boolean> = playerSettingsDataStore.playerSettings
-        .map { heroSourceLineOn(it.speculativeStreamSearchEnabled, it.streamAutoPlayMode) }
+    val heroSourceLineEnabled: kotlinx.coroutines.flow.StateFlow<Boolean> =
+        combine(playerSettingsDataStore.playerSettings, activeHeroSettings) { settings, hero ->
+            (hero?.ask ?: settings.askPlaybackLanguage) ||
+                heroSourceLineOn(settings.speculativeStreamSearchEnabled, hero?.mode ?: settings.streamAutoPlayMode)
+        }
         .distinctUntilChanged()
         .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, false)
 
@@ -235,11 +353,11 @@ class MetaDetailsViewModel @Inject constructor(
      * Kick the stream prefetch as early as the play target is knowable -
      * at raw-meta time, before enrichment - so the prewarm has the maximum head
      * start to finish before the user presses. Mirrors the post-applyMeta
-     * observer's target selection exactly (movie -> the meta id; series -> the
-     * nextToWatch episode, or nothing when there is no next), so the key matches
-     * and the observer's later fire is a dedup no-op rather than a re-scrape.
+     * observer's target selection. The observer owns the visible request and
+     * can join this metadata warm-up.
      */
     private fun launchEarlyStreamPrefetch(rawMeta: Meta) {
+        val profile = currentSourceProfile() ?: return
         viewModelScope.launch {
             val isSeries = rawMeta.videos.any { it.season != null }
             val target: StreamPrefetchTarget? = if (isSeries) {
@@ -268,63 +386,131 @@ class MetaDetailsViewModel @Inject constructor(
             } else {
                 StreamPrefetchTarget(rawMeta.apiType, rawMeta.id, null, null, rawMeta.id)
             }
-            target?.let {
-                onStreamPrefetchTarget(it.type, it.videoId, it.season, it.episode, it.contentId, "details_hero_early")
+            if (target != null) warmDetailTarget(target, profile, "details_hero_early")
+        }
+    }
+
+    private suspend fun warmDetailTarget(target: StreamPrefetchTarget, profile: SourceProfile, source: String) {
+        presentationGate.awaitPresentation()
+        delay(STREAM_PREFETCH_DEBOUNCE_MS)
+        if (!detailsResumed.value || profile != currentSourceProfile() ||
+            !StreamPrefetchCache.speculationAllowed.value || heroSourceStore.signals.value?.phase == SourcePrefetchPhase.SEARCHING
+        ) return
+        val settings = playerSettingsDataStore.playerSettingsForProfile(profile.id).first()
+        if (profile != currentSourceProfile() || !detailsResumed.value) return
+        StreamPrefetchCache.prefetch(
+            repository = streamRepository,
+            type = target.type,
+            videoId = target.videoId,
+            season = target.season,
+            episode = target.episode,
+            source = source,
+            background = true,
+            capMs = settings.eagerReadyCapMs(),
+            rank = if (settings.askPlaybackLanguage || settings.preferredSessionLanguage.usesSessionTracks) null else { groups ->
+                prefetchSelectionSupplier.rankForPrefetch(
+                    groups, target.contentId, target.season, target.episode,
+                    type = target.type, videoId = target.videoId, profileId = profile.id
+                )
+            }
+        )
+    }
+
+    private data class HeroPrefetchSettings(
+        val mode: StreamAutoPlayMode,
+        val ask: Boolean,
+        val language: com.nuvio.tv.core.player.PlaybackLanguageChoice,
+        val capMs: Long?,
+        val audio: String,
+        val subtitles: String,
+        val cinema: com.nuvio.tv.core.player.CinemaPreferences?
+    )
+
+    private fun heroSettings(profile: SourceProfile) =
+        combine(playerSettingsDataStore.playerSettingsForProfile(profile.id), sourceLimits.limits,
+            prefetchSelectionSupplier.automaticCinema(profile.id)) { settings, limits, cinema ->
+            val fixed = settings.preferredSessionLanguage
+            val ask = settings.askPlaybackLanguage || (fixed.usesSessionTracks && limits[profile.id] != null) ||
+                (cinema != null && !fixed.usesSessionTracks)
+            val preview = if (ask && limits[profile.id] == null && !fixed.usesSessionTracks)
+                settings.previewSessionLanguage else fixed
+            val tracks = preview.playerSettings(settings)
+            HeroPrefetchSettings(
+                if (cinema == null) settings.streamAutoPlayMode else StreamAutoPlayMode.QUALITY_RANK,
+                ask, preview, settings.eagerReadyCapMs(), tracks.preferredAudioLanguage,
+                tracks.subtitleStyle.preferredLanguage, cinema
+            )
+        }.distinctUntilChanged()
+
+    private suspend fun observeHeroRequest(target: StreamPrefetchTarget, settings: HeroPrefetchSettings, profile: SourceProfile) {
+        presentationGate.awaitPresentation()
+        delay(STREAM_PREFETCH_DEBOUNCE_MS)
+        fun ownsScreen() = detailsResumed.value && profile == currentSourceProfile()
+        fun ownsRequest() = ownsScreen() && StreamPrefetchCache.speculationAllowed.value &&
+            (!settings.language.usesSessionTracks || sourceLimits.limitFor(profile.id) == null)
+
+        if (!ownsScreen()) return
+        val key = StreamPrefetchCache.keyOf(target.type, target.videoId, target.season, target.episode)
+        val metadata = if (ownsRequest()) StreamPrefetchCache.prefetch(
+            repository = streamRepository,
+            type = target.type,
+            videoId = target.videoId,
+            season = target.season,
+            episode = target.episode,
+            source = "details_hero",
+            capMs = settings.capMs
+        ) else null
+        if (!ownsScreen()) return
+        if (settings.ask && (!settings.language.usesSessionTracks || sourceLimits.limitFor(profile.id) != null)) {
+            heroSourceStore.begin(key, SourcePrefetchPhase.AWAITING_LANGUAGE)
+            return
+        }
+        if (!ownsRequest() || settings.mode == StreamAutoPlayMode.MANUAL) return
+        if (metadata == null) {
+            heroSourceStore.begin(key, SourcePrefetchPhase.UNAVAILABLE)
+            return
+        }
+        // The labels are configured priorities, not a claim about the selected stream.
+        val previewPreferences = try {
+            withTimeoutOrNull(500L) { prefetchSelectionSupplier.previewPreferences(profile.id) }
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { null }
+        if (!ownsRequest()) return
+        val priority = SourcePrefetchPriority(settings.mode, previewPreferences, settings.audio, settings.subtitles,
+            prefersCache = settings.mode == StreamAutoPlayMode.QUALITY_RANK &&
+                previewPreferences?.preferConfirmedCache != false)
+        val ticket = heroSourceStore.begin(key, SourcePrefetchPhase.SEARCHING, priority)
+        heroSourceStore.complete(ticket, HERO_SOURCE_VISUAL_TIMEOUT_MS, ::ownsRequest) {
+            val groups = metadata.await()
+            if (!ownsRequest()) return@complete SourcePrefetchSignal(key, SourcePrefetchPhase.UNAVAILABLE, null)
+            val ranking = viewModelScope.async(Dispatchers.Default) {
+                val selection = prefetchSelectionSupplier.rankForPrefetch(
+                    groups, target.contentId, target.season, target.episode,
+                    type = target.type, videoId = target.videoId, profileId = profile.id,
+                    contentName = _uiState.value.meta?.takeIf { it.id == target.contentId }?.name,
+                    expectedLanguage = settings.language,
+                    cinemaPreview = settings.cinema != null
+                ) ?: return@async SourcePrefetchSignal(key, SourcePrefetchPhase.EMPTY, null)
+                currentCoroutineContext().ensureActive()
+                if (!ownsRequest()) return@async SourcePrefetchSignal(key, SourcePrefetchPhase.UNAVAILABLE, null)
+                StreamPrefetchCache.rememberSelection(key, groups, selection)
+                val usesQualityRank = selection.snapshot.inputs.mode == StreamAutoPlayMode.QUALITY_RANK
+                prefetchSelectionSupplier.rankedSignal(key, selection).copy(
+                    priority = SourcePrefetchPriority(
+                        selection.snapshot.inputs.mode, selection.snapshot.preferences,
+                        settings.audio, settings.subtitles,
+                        prefersCache = usesQualityRank && selection.snapshot.preferences?.preferConfirmedCache != false
+                    )
+                )
+            }
+            try {
+                withTimeoutOrNull(HERO_SOURCE_RANK_TIMEOUT_MS) { ranking.await() }
+                    ?: SourcePrefetchSignal(key, SourcePrefetchPhase.TIMED_OUT, null)
+            } finally {
+                ranking.cancel()
             }
         }
     }
-
-    private fun onStreamPrefetchTarget(
-        type: String,
-        videoId: String,
-        season: Int?,
-        episode: Int?,
-        contentId: String?,
-        source: String
-    ) {
-        if (!detailsResumed.value || !com.nuvio.tv.core.stream.StreamPrefetchCache.speculationAllowed.value || type.isBlank() || videoId.isBlank()) return
-        val key = com.nuvio.tv.core.stream.StreamPrefetchCache.keyOf(type, videoId, season, episode)
-        if (key == lastStreamPrefetchKey) return
-        lastStreamPrefetchKey = key
-        if (source != "episode_focus") heroSourceKey.value = key
-        streamPrefetchJob?.cancel()
-        streamPrefetchJob = viewModelScope.launch {
-            presentationGate.awaitPresentation()
-            delay(STREAM_PREFETCH_DEBOUNCE_MS)
-            if (!detailsResumed.value) return@launch
-            // Cap the prefetch's wait at the auto-play timeout when eager
-            // ready is on, so a slow source (a bridge can take 6-9 s for 2-3
-            // streams) does not hold up ranking and the hero
-            // source line. Null = wait for full completion,
-            // used when the toggle is off or the timeout is instant/unlimited.
-            val capMs = playerSettingsDataStore.playerSettings.first().eagerReadyCapMs()
-            // Covers BOTH shapes: a movie's own id, and a series' hero
-            // target (resume/next episode). Both rank locally
-            // through the same supplier the Continue Watching path uses.
-            com.nuvio.tv.core.stream.StreamPrefetchCache.prefetch(
-                repository = streamRepository,
-                type = type,
-                videoId = videoId,
-                season = season,
-                episode = episode,
-                source = source,
-                capMs = capMs,
-                republishOnDedup = source != "episode_focus",
-                rank = { groups ->
-                    prefetchSelectionSupplier.rankForPrefetch(
-                        groups = groups,
-                        contentId = contentId,
-                        season = season,
-                        episode = episode,
-                        uiKey = if (source != "episode_focus") key else null,
-                        type = type,
-                        videoId = videoId
-                    )
-                }
-            )
-        }
-    }
-
 
     /**
      * Prefetch for an episode picked from the list. The hero button's target
@@ -337,9 +523,8 @@ class MetaDetailsViewModel @Inject constructor(
      * into that callback rather than adding a MetaDetailsEvent.
      *
      * Focus is not intent, so this is debounced harder than the hero path. The
-     * cost of over-firing is bounded by StreamPrefetchCache being single-flight
-     * -- a new target cancels the previous scrape. Resolution/media access is
-     * never performed by focus, regardless of the optional search setting.
+     * warmer yields to the hero request. Resolution and media access require
+     * an explicit playback selection.
      */
     fun onEpisodeFocusedForPrefetch(episode: Video) {
         val meta = _uiState.value.meta ?: return
@@ -362,15 +547,9 @@ class MetaDetailsViewModel @Inject constructor(
         episodeFocusPrefetchRequests
             .distinctUntilChanged()
             .collectLatest { target ->
+                val profile = currentSourceProfile() ?: return@collectLatest
                 delay(EPISODE_FOCUS_PREFETCH_DEBOUNCE_MS)
-                onStreamPrefetchTarget(
-                    target.type,
-                    target.videoId,
-                    target.season,
-                    target.episode,
-                    target.contentId,
-                    "episode_focus"
-                )
+                warmDetailTarget(target, profile, "episode_focus")
             }
     }
 
@@ -395,35 +574,22 @@ class MetaDetailsViewModel @Inject constructor(
                 }
             }
             .distinctUntilChanged()
-            .combine(com.nuvio.tv.core.stream.StreamPrefetchCache.speculationAllowed) { target, enabled ->
-                target.takeIf { enabled }
-            }
             .combine(detailsResumed) { target, resumed -> target.takeIf { resumed } }
-            .collectLatest { target ->
-                if (target != null) {
-                    onStreamPrefetchTarget(
-                        target.type,
-                        target.videoId,
-                        target.season,
-                        target.episode,
-                        target.contentId,
-                        "details_hero"
-                    )
-                } else {
-                    // Fork: a null target must CLEAR the hero-key state.
-                    // Otherwise the source line stays keyed to the previous
-                    // target with no prefetch behind it and the combine
-                    // synthesises SEARCHING forever (for example once a series
-                    // is caught up). lastStreamPrefetchKey
-                    // is cleared with it so a later return to the SAME target
-                    // re-enters onStreamPrefetchTarget - re-keying the line via
-                    // a cheap cache-dedup republish - instead of dedup-skipping
-                    // with the line still hidden.
-                    heroSourceKey.value = null
-                    lastStreamPrefetchKey = null
+            .combine(sourceProfile) { target, profile -> target to profile }
+            .combine(StreamPrefetchCache.speculationAllowed) { (target, profile), allowed ->
+                Triple(target, profile, allowed)
+            }
+            .distinctUntilChanged()
+            .collectLatest { (target, profile) ->
+                heroSourceStore.clear()
+                if (target == null || profile == null) return@collectLatest
+                heroSettings(profile).collectLatest { settings ->
+                    heroSourceStore.clear()
+                    observeHeroRequest(target, settings, profile)
                 }
             }
     }
+
     private val _posterCardCornerRadiusDp = MutableStateFlow(12)
     val posterCardCornerRadiusDp: StateFlow<Int> = _posterCardCornerRadiusDp.asStateFlow()
 
@@ -435,11 +601,15 @@ class MetaDetailsViewModel @Inject constructor(
 
     private var idleTimerJob: Job? = null
     private var trailerFetchJob: Job? = null
+    private var sharedTrailerJob: Job? = null
+    private var officialTrailerOwner: OfficialTrailerUiOwner? = null
+    private var trailerLookupInterrupted = false
+    private var trailerCandidateProfile: SourceProfile? = null
+    private var currentTrailerSource: com.nuvio.tv.data.trailer.TrailerPlaybackSource? = null
     private var moreLikeThisJob: Job? = null
     private var collectionJob: Job? = null
 
     val lastFocusedEpisodeIdBySeason = androidx.compose.runtime.mutableStateMapOf<Int, String>()
-    private var episodeRatingsJob: Job? = null
     private var parentalGuideJob: Job? = null
     private var trailerLookupKey: Triple<String, String?, List<String>>? = null
     private var parentalGuideImdbId: String? = null
@@ -493,7 +663,9 @@ class MetaDetailsViewModel @Inject constructor(
                 }
             }
         }
-        if (com.nuvio.tv.domain.model.ScoutFeature.available) com.nuvio.tv.core.scout.ScoutOpenedLog.mark(context, itemId, itemType)
+        if (com.nuvio.tv.domain.model.ScoutFeature.available) {
+            com.nuvio.tv.core.scout.ScoutOpenedLog.mark(context, profileManager.activeProfileId.value, itemId, itemType)
+        }
         posterOptions.bind(viewModelScope)
         observeMetaViewSettings()
         observeTrailerAutoplaySettings()
@@ -1075,9 +1247,7 @@ class MetaDetailsViewModel @Inject constructor(
                 it.copy(
                     isLoading = true,
                     error = null,
-                    episodeImdbRatings = emptyMap(),
-                    isEpisodeRatingsLoading = false,
-                    episodeRatingsError = null,
+                    episodeRatingsBySeason = emptyMap(),
                     mdbListRatings = null,
                     isMdbListRatingsActive = isMdbListActive,
                     tmdbRating = null,
@@ -1430,8 +1600,6 @@ class MetaDetailsViewModel @Inject constructor(
         }
         loadParentalGuide(enriched)
         if (isServerItem) return
-        // Episode ratings and MDBList are independent — launch both without waiting.
-        loadEpisodeRatingsAsync(enriched)
         viewModelScope.launch { loadMDBListRatings(enriched) }
     }
 
@@ -1815,113 +1983,37 @@ class MetaDetailsViewModel @Inject constructor(
         }
     }
 
-    private fun loadEpisodeRatingsAsync(meta: Meta) {
-        episodeRatingsJob?.cancel()
+    internal suspend fun loadEpisodeRatingsSeason(season: Int) {
+        val state = _uiState.value
+        val meta = state.meta ?: return
+        if (season <= 0 || state.episodeRatingsBySeason[season]?.failed == false ||
+            meta.videos.none { it.season == season && (it.episode ?: 0) > 0 }) return
 
-        val isSeries = meta.type == ContentType.SERIES || meta.type == ContentType.TV || meta.apiType in listOf("series", "tv")
-        if (!isSeries) {
-            _uiState.update {
-                it.copy(
-                    episodeImdbRatings = emptyMap(),
-                    isEpisodeRatingsLoading = false,
-                    episodeRatingsError = null
-                )
+        val supplied = episodeRatingsIdentity(meta.id, meta.imdbId, itemId)
+        val isSeries = resolveTmdbContentType(meta) in listOf(ContentType.SERIES, ContentType.TV)
+        val publicResult = if (!isServerItem && isSeries) try {
+            val hasTmdbKey = tmdbService.apiKey().isNotBlank()
+            val tmdb = supplied.tmdb ?: supplied.imdb?.takeIf { hasTmdbKey }?.let { tmdbService.imdbToTmdb(it, "tv") }
+            val imdb = if (supplied.tmdb != null && hasTmdbKey &&
+                supplied.imdb != null) {
+                canonicalRatingsImdbId(tmdbService.tmdbToImdb(supplied.tmdb, "tv")) ?: supplied.imdb
+            } else supplied.imdb
+            if (imdb != null && supplied.imdb != null && imdb != supplied.imdb) EpisodeRatingsResult()
+            else {
+                val candidates = episodeRatingsCandidates(meta.videos, season, EpisodeRatingsIdentity(imdb, tmdb))
+                imdbEpisodeRatingsRepository.getSeasonRatings(tmdb, season, candidates.keys)
             }
-            return
-        }
-
-        episodeRatingsJob = viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    episodeImdbRatings = emptyMap(),
-                    isEpisodeRatingsLoading = true,
-                    episodeRatingsError = null
-                )
-            }
-
-            // Ratings the addon supplied on meta.videos[].rating. The repository below
-            // still wins wherever it has an entry.
-            val addonRatings: Map<Pair<Int, Int>, Double> = meta.videos.mapNotNull { video ->
-                val season = video.season ?: return@mapNotNull null
-                val episode = video.episode ?: return@mapNotNull null
-                val rating = video.rating ?: return@mapNotNull null
-                (season to episode) to rating
-            }.toMap()
-
-            try {
-                val tmdbContentType = resolveTmdbContentType(meta)
-                if (tmdbContentType !in listOf(ContentType.SERIES, ContentType.TV)) {
-                    _uiState.update {
-                        it.copy(
-                            episodeImdbRatings = addonRatings,
-                            isEpisodeRatingsLoading = false,
-                            episodeRatingsError = null
-                        )
-                    }
-                    return@launch
-                }
-
-                val tmdbLookupType = tmdbContentType.toApiString()
-                val tmdbIdString = tmdbService.ensureTmdbId(meta.id, tmdbLookupType, fallbackImdbId = meta.imdbId)
-                    ?: tmdbService.ensureTmdbId(itemId, itemType, fallbackImdbId = meta.imdbId)
-                val tmdbId = tmdbIdString?.toIntOrNull()
-                val imdbId = extractImdbId(meta.id) ?: extractImdbId(itemId) ?: meta.imdbId
-
-                if (tmdbId == null && imdbId == null) {
-                    _uiState.update { state ->
-                        if (state.meta == null || state.meta.id != meta.id) {
-                            state
-                        } else {
-                            state.copy(
-                                episodeImdbRatings = addonRatings,
-                                isEpisodeRatingsLoading = false,
-                                episodeRatingsError = if (addonRatings.isEmpty()) {
-                                    localizedContext.getString(R.string.ratings_unavailable)
-                                } else {
-                                    null
-                                }
-                            )
-                        }
-                    }
-                    return@launch
-                }
-
-                val ratings = imdbEpisodeRatingsRepository.getEpisodeRatings(
-                    imdbId = imdbId,
-                    tmdbId = tmdbId
-                )
-
-                _uiState.update { state ->
-                    if (state.meta == null || state.meta.id != meta.id) {
-                        state
-                    } else {
-                        state.copy(
-                            episodeImdbRatings = addonRatings + ratings,
-                            isEpisodeRatingsLoading = false,
-                            episodeRatingsError = null
-                        )
-                    }
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Log.w(TAG, "Failed to load episode ratings for ${meta.id}: ${error.message}")
-                _uiState.update { state ->
-                    if (state.meta == null || state.meta.id != meta.id) {
-                        state
-                    } else {
-                        state.copy(
-                            episodeImdbRatings = addonRatings,
-                            isEpisodeRatingsLoading = false,
-                            episodeRatingsError = if (addonRatings.isEmpty()) {
-                                localizedContext.getString(R.string.ratings_load_error)
-                            } else {
-                                null
-                            }
-                        )
-                    }
-                }
-            }
+        } catch (_: CancellationException) {
+            currentCoroutineContext().ensureActive()
+            // A different screen can cancel a shared TMDB ID lookup while this screen is still visible.
+            EpisodeRatingsResult(failed = true)
+        } else EpisodeRatingsResult()
+        currentCoroutineContext().ensureActive()
+        val addon = addonEpisodeRatings(episodeRatingsCandidates(meta.videos, season, supplied), season)
+        val result = publicResult.copy(ratings = addon + publicResult.ratings)
+        _uiState.update { current ->
+            if (current.meta?.id != meta.id || current.meta?.apiType != meta.apiType) current
+            else current.copy(episodeRatingsBySeason = current.episodeRatingsBySeason + (season to result))
         }
     }
 
@@ -2000,6 +2092,10 @@ class MetaDetailsViewModel @Inject constructor(
             if (enrichment.genres.isNotEmpty()) {
                 updated = updated.copy(genres = enrichment.genres)
             }
+        }
+
+        if (settings.useArtwork && !enrichment?.seasonPosters.isNullOrEmpty()) {
+            updated = updated.copy(seasonPosters = enrichment?.seasonPosters.orEmpty())
         }
 
         // Store TMDB rating separately so it can be shown with its own icon on the details screen.
@@ -2951,6 +3047,7 @@ class MetaDetailsViewModel @Inject constructor(
     private fun markSeasonWatched(season: Int) {
         val meta = _uiState.value.meta ?: return
         suppressSeasonAutoSwitch = true
+        val ownerProfileId = profileManager.activeProfileId.value
         viewModelScope.launch {
             val episodes = if (meta.apiType.equals("other", ignoreCase = true)) {
                 _uiState.value.episodesForSeason.filter { it.season == season && it.episode != null }
@@ -2969,33 +3066,14 @@ class MetaDetailsViewModel @Inject constructor(
                 return@launch
             }
 
-            val optimisticKeys = unwatched.map { it.season!! to it.episode!! }.toSet()
-            _optimisticUnmarks -= optimisticKeys
-            _optimisticMarks += optimisticKeys
-
-            val pendingKeys = unwatched.map { episodePendingKey(it) }.toSet()
-            _uiState.update {
-                it.copy(episodeWatchedPendingKeys = it.episodeWatchedPendingKeys + pendingKeys)
-            }
-
-            runCatching {
-                val progressList = unwatched.map { buildCompletedEpisodeProgress(meta, it) }
-                watchProgressRepository.markAsCompletedBatch(progressList)
-            }.onFailure { error ->
-                Log.w(TAG, "Failed to batch mark season $season as watched: ${error.message}")
-            }
-
-            _uiState.update {
-                it.copy(episodeWatchedPendingKeys = it.episodeWatchedPendingKeys - pendingKeys)
-            }
-            reevaluateSeriesWatchedBadge()
-            showMessage(localizedContext.getString(R.string.detail_marked_episodes_watched, unwatched.size))
+            commitEpisodeWatchedBatch(meta, unwatched, ownerProfileId, watched = true, messageId = R.string.detail_marked_episodes_watched)
         }
     }
 
     private fun markSeasonUnwatched(season: Int) {
         val meta = _uiState.value.meta ?: return
         suppressSeasonAutoSwitch = true
+        val ownerProfileId = profileManager.activeProfileId.value
         viewModelScope.launch {
             val episodes = if (meta.apiType.equals("other", ignoreCase = true)) {
                 _uiState.value.episodesForSeason.filter { it.season == season && it.episode != null }
@@ -3013,31 +3091,7 @@ class MetaDetailsViewModel @Inject constructor(
                 return@launch
             }
 
-            val optimisticKeys = watched.map { it.season!! to it.episode!! }.toSet()
-            _optimisticMarks -= optimisticKeys
-            _optimisticUnmarks += optimisticKeys
-
-            val pendingKeys = watched.map { episodePendingKey(it) }.toSet()
-            _uiState.update {
-                it.copy(episodeWatchedPendingKeys = it.episodeWatchedPendingKeys + pendingKeys)
-            }
-
-            runCatching {
-                val episodeTriples = watched.map { Triple(it.season!!, it.episode!!, it.id) }
-                watchProgressRepository.removeFromHistoryBatch(
-                    contentId = _effectiveContentId.value,
-                    videoId = resolveFallbackVideoId(),
-                    episodes = episodeTriples
-                )
-            }.onFailure { error ->
-                Log.w(TAG, "Failed to batch unmark season $season: ${error.message}")
-            }
-
-            _uiState.update {
-                it.copy(episodeWatchedPendingKeys = it.episodeWatchedPendingKeys - pendingKeys)
-            }
-            reevaluateSeriesWatchedBadge()
-            showMessage(localizedContext.getString(R.string.detail_marked_episodes_unwatched, watched.size))
+            commitEpisodeWatchedBatch(meta, watched, ownerProfileId, watched = false, messageId = R.string.detail_marked_episodes_unwatched)
         }
     }
 
@@ -3046,6 +3100,7 @@ class MetaDetailsViewModel @Inject constructor(
         val targetSeason = video.season ?: return
         val targetEpisode = video.episode ?: return
 
+        val ownerProfileId = profileManager.activeProfileId.value
         viewModelScope.launch {
             val previous = if (meta.apiType.equals("other", ignoreCase = true)) {
                 _uiState.value.episodesForSeason.filter { v ->
@@ -3068,33 +3123,14 @@ class MetaDetailsViewModel @Inject constructor(
                 return@launch
             }
 
-            val optimisticKeys = unwatched.map { it.season!! to it.episode!! }.toSet()
-            _optimisticUnmarks -= optimisticKeys
-            _optimisticMarks += optimisticKeys
-
-            val pendingKeys = unwatched.map { episodePendingKey(it) }.toSet()
-            _uiState.update {
-                it.copy(episodeWatchedPendingKeys = it.episodeWatchedPendingKeys + pendingKeys)
-            }
-
-            runCatching {
-                val progressList = unwatched.map { buildCompletedEpisodeProgress(meta, it) }
-                watchProgressRepository.markAsCompletedBatch(progressList)
-            }.onFailure { error ->
-                Log.w(TAG, "Failed to batch mark previous episodes as watched: ${error.message}")
-            }
-
-            _uiState.update {
-                it.copy(episodeWatchedPendingKeys = it.episodeWatchedPendingKeys - pendingKeys)
-            }
-            reevaluateSeriesWatchedBadge()
-            showMessage(localizedContext.getString(R.string.detail_marked_previous_watched, unwatched.size))
+            commitEpisodeWatchedBatch(meta, unwatched, ownerProfileId, watched = true, messageId = R.string.detail_marked_previous_watched)
         }
     }
 
     private fun markPreviousSeasonsWatched(targetSeason: Int) {
         val meta = _uiState.value.meta ?: return
         suppressSeasonAutoSwitch = true
+        val ownerProfileId = profileManager.activeProfileId.value
         viewModelScope.launch {
             val episodes = if (meta.apiType.equals("other", ignoreCase = true)) {
                 _uiState.value.episodesForSeason.filter { it.season != null && it.season < targetSeason && it.season > 0 && it.episode != null }
@@ -3113,27 +3149,54 @@ class MetaDetailsViewModel @Inject constructor(
                 return@launch
             }
 
-            val optimisticKeys = unwatched.map { it.season!! to it.episode!! }.toSet()
-            _optimisticUnmarks -= optimisticKeys
-            _optimisticMarks += optimisticKeys
+            commitEpisodeWatchedBatch(meta, unwatched, ownerProfileId, watched = true, messageId = R.string.detail_marked_episodes_watched)
+        }
+    }
 
-            val pendingKeys = unwatched.map { episodePendingKey(it) }.toSet()
-            _uiState.update {
-                it.copy(episodeWatchedPendingKeys = it.episodeWatchedPendingKeys + pendingKeys)
+    private suspend fun commitEpisodeWatchedBatch(
+        meta: Meta,
+        episodes: List<Video>,
+        ownerProfileId: Int,
+        watched: Boolean,
+        messageId: Int
+    ) {
+        val contentId = _effectiveContentId.value
+        fun isCurrent() = profileManager.activeProfileId.value == ownerProfileId &&
+            _effectiveContentId.value == contentId && _uiState.value.meta?.id == meta.id
+
+        if (!isCurrent()) return
+        val unique = episodes.distinctBy { it.season to it.episode }
+        val pending = unique.map(::episodePendingKey).toSet()
+        if (pending.any { it in _uiState.value.episodeWatchedPendingKeys }) return
+        val keys = unique.map { it.season!! to it.episode!! }.toSet()
+        _uiState.update { it.copy(episodeWatchedPendingKeys = it.episodeWatchedPendingKeys + pending) }
+        try {
+            if (watched) {
+                watchProgressRepository.markAsCompletedBatch(unique.map { buildCompletedEpisodeProgress(meta, it) })
+            } else {
+                watchProgressRepository.removeFromHistoryBatch(
+                    contentId = contentId,
+                    videoId = resolveFallbackVideoId(),
+                    episodes = unique.map { Triple(it.season!!, it.episode!!, it.id) }
+                )
             }
-
-            runCatching {
-                val progressList = unwatched.map { buildCompletedEpisodeProgress(meta, it) }
-                watchProgressRepository.markAsCompletedBatch(progressList)
-            }.onFailure { error ->
-                Log.w(TAG, "Failed to batch mark previous seasons as watched: ${error.message}")
-            }
-
-            _uiState.update {
-                it.copy(episodeWatchedPendingKeys = it.episodeWatchedPendingKeys - pendingKeys)
+            if (!isCurrent()) return
+            if (watched) {
+                _optimisticUnmarks -= keys
+                _optimisticMarks += keys
+            } else {
+                _optimisticMarks -= keys
+                _optimisticUnmarks += keys
             }
             reevaluateSeriesWatchedBadge()
-            showMessage(localizedContext.getString(R.string.detail_marked_episodes_watched, unwatched.size))
+            showMessage(localizedContext.getString(messageId, unique.size))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "Batch watched update failed: ${error.javaClass.simpleName}")
+            if (isCurrent()) showMessage(localizedContext.getString(R.string.detail_error_update_episode_watched_failed))
+        } finally {
+            if (isCurrent()) _uiState.update { it.copy(episodeWatchedPendingKeys = it.episodeWatchedPendingKeys - pending) }
         }
     }
 
@@ -3251,6 +3314,240 @@ class MetaDetailsViewModel @Inject constructor(
 
     // --- Trailer ---
 
+    private val officialTrailerProfileSource: StateFlow<OfficialTrailerProfilePreferences?> =
+        sourceProfile.flatMapLatest { profile ->
+            if (profile == null) kotlinx.coroutines.flow.flowOf(null)
+            else combine(tmdbSettingsDataStore.observeUseTrailers(profile.id),
+                trailerSettingsDataStore.settingsForProfile(profile.id)) { enabled, settings ->
+                OfficialTrailerProfilePreferences(profile.id, profile.revision, profile.generation,
+                    enabled, settings.source == com.nuvio.tv.data.local.TrailerSource.YOUTUBE)
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    internal val officialTrailerAdmissionChanges = combine(
+        sourceProfile, detailsResumed, sourceLimits.limits, tmdbSettingsDataStore.settings,
+        officialTrailerProfileSource
+    ) { _, _, _, _, _ -> officialTrailerScope() }.distinctUntilChanged()
+
+    internal data class CinetabSnapshot(
+        val profile: Pair<String, Long>, val itemId: String, val itemType: String,
+        val items: List<MetaTrailer> = emptyList(), val loading: Boolean = true,
+        val languages: List<String> = emptyList(), val retryable: Boolean = false,
+        val completedAt: Long = 0L
+    )
+    private val _cinetabExtras = MutableStateFlow<CinetabSnapshot?>(null)
+    internal val cinetabExtras = _cinetabExtras.asStateFlow()
+
+    internal fun visibleCinetab(snapshot: CinetabSnapshot?, meta: Meta?): CinetabSnapshot? =
+        snapshot?.takeIf { com.nuvio.tv.BuildConfig.SIGNATURE_LAB &&
+            it.profile == officialTrailerScope() && it.itemId == meta?.id && it.itemType == meta?.apiType }
+
+    internal fun loadCinetabExtras() {
+        if (!com.nuvio.tv.BuildConfig.SIGNATURE_LAB) return
+        val meta = _uiState.value.meta ?: return
+        val kind = when (meta.apiType.lowercase(java.util.Locale.ROOT)) {
+            "movie" -> "film"
+            "series", "tv" -> "series"
+            else -> return
+        }
+        val owner = officialTrailerScope() ?: return
+        val prior = visibleCinetab(_cinetabExtras.value, meta)
+        if (prior != null) {
+            if (prior.loading || prior.items.isNotEmpty()) return
+            if (!com.nuvio.tv.data.trailer.CinetabPublicReferences.canRetry(
+                    prior.retryable, android.os.SystemClock.elapsedRealtime() - prior.completedAt)) {
+                showMessage(localizedContext.getString(R.string.cinetab_unavailable))
+                return
+            }
+        }
+        val pending = CinetabSnapshot(owner, meta.id, meta.apiType)
+        _cinetabExtras.value = pending
+        fun current() = _cinetabExtras.value === pending &&
+            officialTrailerScope() == owner && _uiState.value.meta?.id == meta.id &&
+            _uiState.value.meta?.apiType == meta.apiType
+        viewModelScope.launch {
+            val result = try {
+                val year = Regex("""\b(18|19|20|21)\d{2}\b""").find(meta.releaseInfo.orEmpty())
+                    ?.value?.toIntOrNull()
+                val id = if (current()) tmdbService.ensureTmdbId(
+                    meta.id, meta.apiType, fallbackImdbId = meta.imdbId)?.toIntOrNull() else null
+                currentCoroutineContext().ensureActive()
+                if (id != null && current()) {
+                    val catalog = try {
+                        withContext(Dispatchers.IO) {
+                            com.nuvio.tv.data.trailer.CinetabPublicReferences.load(
+                                meta.name, year, id, kind, meta.rawPosterUrl ?: meta.poster,
+                                java.io.File(localizedContext.noBackupFilesDir, "cinetab/catalogue.json")
+                            ) { localizedContext.assets.open("cinetab_catalog_index.json").bufferedReader(Charsets.UTF_8).use { it.readText() } }
+                        }
+                    } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { com.nuvio.tv.data.trailer.CinetabPublicReferences.Result() }
+                    currentCoroutineContext().ensureActive()
+                    if (catalog.items.isEmpty() && current()) {
+                        val extras = try {
+                            trailerService.officialTmdbExtras(id, meta.apiType, ::current)
+                        } catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { emptyList() }
+                        if (extras.isEmpty()) catalog else catalog.copy(items = extras, languages = emptyList())
+                    } else catalog
+                } else com.nuvio.tv.data.trailer.CinetabPublicReferences.Result()
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { com.nuvio.tv.data.trailer.CinetabPublicReferences.Result() }
+            currentCoroutineContext().ensureActive()
+            if (current()) _cinetabExtras.value = pending.copy(items = result.items, loading = false, languages = result.languages,
+                retryable = result.retryable, completedAt = android.os.SystemClock.elapsedRealtime())
+            else if (_cinetabExtras.value === pending) _cinetabExtras.value = null
+        }
+    }
+
+    internal fun officialTrailerScope(): Pair<String, Long>? {
+        val profile = currentSourceProfile() ?: return null
+        if (isServerItem || !detailsResumed.value || sourceLimits.limitFor(profile.id) != null ||
+            !tmdbSettingsDataStore.settings.value.useTrailers ||
+            officialTrailerProfileSource.value?.allows(profile.id, profile.revision, profile.generation) != true) return null
+        return profile.id.toString() to profile.revision
+    }
+
+    internal fun ownsOfficialTrailer(owner: OfficialTrailerUiOwner): Boolean {
+        val meta = _uiState.value.meta ?: return false
+        return officialTrailerOwner == owner && officialTrailerScope() == (owner.profileId to owner.profileRevision) &&
+            meta.id == owner.itemId && meta.apiType == owner.itemType
+    }
+
+    internal fun beginOfficialTrailer(owner: OfficialTrailerUiOwner): Boolean {
+        if (officialTrailerOwner != null) return false
+        officialTrailerOwner = owner
+        if (!ownsOfficialTrailer(owner)) {
+            officialTrailerOwner = null
+            return false
+        }
+        idleTimerJob?.cancel()
+        trailerFetchJob?.cancel()
+        trailerLookupInterrupted = false
+        isPlayButtonFocused = false
+        trailerHasPlayed = true
+        dismissSharedTrailerOverlay()
+        setTrailerPlaybackState(isPlaying = false, showControls = false, hideLogo = false)
+        _uiState.update { it.copy(isTrailerLoading = false) }
+        return true
+    }
+
+    internal fun endOfficialTrailer(owner: OfficialTrailerUiOwner) {
+        if (officialTrailerOwner == owner) officialTrailerOwner = null
+    }
+
+    /** Catalog lookup is metadata-only; never reserve or stop the playback surface. */
+    internal fun officialTrailerCatalogWork(owner: OfficialTrailerUiOwner): OfficialTrailerDiscovery.Work? {
+        val meta = _uiState.value.meta?.takeIf {
+            officialTrailerScope() == (owner.profileId to owner.profileRevision) &&
+                it.id == owner.itemId && it.apiType == owner.itemType
+        } ?: return null
+        val year = Regex("""\b(18|19|20|21)\d{2}\b""").find(meta.releaseInfo.orEmpty())?.value?.toIntOrNull()
+        return OfficialTrailerDiscovery.Work(meta.name, year ?: 0)
+    }
+
+    internal suspend fun officialTrailerBrazilianFirst(
+        owner: OfficialTrailerUiOwner,
+        channels: Set<String>,
+        authorized: () -> Boolean,
+        reserve: suspend (OfficialTrailerDiscovery.Request) -> Boolean,
+        execute: suspend (OfficialTrailerDiscovery.Request) -> String?,
+        fallbackSearch: suspend () -> List<OfficialTrailerDiscovery.Candidate>?
+    ): List<OfficialTrailerDiscovery.Candidate>? {
+        val work = officialTrailerCatalogWork(owner) ?: return null
+        val meta = _uiState.value.meta ?: return null
+        fun live() = authorized() && officialTrailerCatalogWork(owner) == work
+        if (!live()) return null
+        val references = meta.trailers.filter {
+            it.source.equals("TMDB", ignoreCase = true) &&
+                it.type.equals("Trailer", ignoreCase = true) && it.lang.equals("pt-BR", ignoreCase = true)
+        }.mapNotNull { trailer ->
+            trailer.ytId?.let(::youTubeVideoIdOf)?.let { OfficialTrailerDiscovery.Reference(it, true) }
+        }
+        return com.nuvio.tv.data.trailer.brazilianFirstTrailerCatalog(
+            work, { officialTrailerKnownReferences(trailerService, tmdbService, meta.id, meta.apiType,
+                meta.imdbId, references, ::live) }, channels, ::live, reserve, execute, fallbackSearch
+        )
+    }
+
+    internal suspend fun officialTmdbTrailerCatalog(
+        owner: OfficialTrailerUiOwner,
+        channels: Set<String>,
+        authorized: () -> Boolean,
+        reserve: suspend (OfficialTrailerDiscovery.Request) -> Boolean,
+        execute: suspend (OfficialTrailerDiscovery.Request) -> String?
+    ): List<Pair<OfficialTrailerDiscovery.Reference, OfficialTrailerDiscovery.Candidate>>? {
+        val work = officialTrailerCatalogWork(owner) ?: return null
+        val meta = _uiState.value.meta ?: return null
+        fun live() = authorized() && officialTrailerCatalogWork(owner) == work
+        if (!live()) return null
+        return try {
+            val tmdbId = tmdbService.ensureTmdbId(meta.id, meta.apiType, fallbackImdbId = meta.imdbId)
+                ?.toIntOrNull() ?: return null
+            if (!live()) return null
+            val known = trailerService.officialTmdbReferences(tmdbId, meta.apiType, ::live, trailersOnly = true)
+                ?: return null
+            com.nuvio.tv.data.trailer.resolveTmdbCatalogReferences(work, known, channels, ::live, reserve, execute)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun officialTrailerWork(owner: OfficialTrailerUiOwner): OfficialTrailerDiscovery.Work? {
+        val meta = _uiState.value.meta?.takeIf { ownsOfficialTrailer(owner) } ?: return null
+        val year = Regex("""\b(18|19|20|21)\d{2}\b""").find(meta.releaseInfo.orEmpty())?.value?.toIntOrNull()
+        return OfficialTrailerDiscovery.Work(meta.name, year ?: 0)
+    }
+
+    internal suspend fun resolveOfficialTrailer(
+        owner: OfficialTrailerUiOwner,
+        selected: MetaTrailer?,
+        channels: Set<String>,
+        allowTextSearch: Boolean,
+        authorized: () -> Boolean,
+        reserve: suspend (OfficialTrailerDiscovery.Request) -> Boolean,
+        execute: suspend (OfficialTrailerDiscovery.Request) -> String?
+    ): OfficialTrailerDiscovery.Candidate? {
+        val meta = _uiState.value.meta?.takeIf { ownsOfficialTrailer(owner) } ?: return null
+        val year = Regex("""\b(18|19|20|21)\d{2}\b""").find(meta.releaseInfo.orEmpty())?.value?.toIntOrNull()
+        fun reference(trailer: MetaTrailer) = trailer.ytId?.let(::youTubeVideoIdOf)?.let {
+            OfficialTrailerDiscovery.Reference(it, trailer.lang.equals("pt-BR", ignoreCase = true))
+        }
+        val known: suspend () -> OfficialTrailerKnownReferences = if (selected != null) {
+            val exact = (meta.trailers.firstOrNull { it == selected }
+                ?: visibleCinetab(_cinetabExtras.value, meta)?.items?.firstOrNull { it == selected })
+                ?.let(::reference) ?: return null
+            suspend { OfficialTrailerKnownReferences(listOf(exact), complete = false) }
+        } else {
+            val references = meta.trailers.mapNotNull(::reference) + meta.trailerYtIds.mapNotNull {
+                youTubeVideoIdOf(it)?.let { id -> OfficialTrailerDiscovery.Reference(id) }
+            }
+            suspend { officialTrailerKnownReferences(trailerService, tmdbService, meta.id, meta.apiType,
+                meta.imdbId, references, authorized) }
+        }
+        return lookupOfficialTrailerReference(
+            OfficialTrailerDiscovery.Work(meta.name, year ?: 0), known, channels, authorized,
+            reserve, execute, allowTextSearch && selected == null
+        )
+    }
+
+    internal fun showOfficialTrailerUnavailable() {
+        showMessage(localizedContext.getString(R.string.detail_trailer_error), isError = true)
+    }
+
+    internal fun currentLegacyTrailerAvailable(brazilianOnly: Boolean = false): Boolean {
+        val source = currentTrailerSource ?: return false
+        val state = _uiState.value
+        val profile = currentSourceProfile() ?: return false
+        return (!brazilianOnly || source.tmdbBrazilianMetadata) && officialTrailerScope() != null &&
+            state.trailerButtonEnabled && state.trailerUrl == source.videoUrl && trailerCandidateProfile == profile &&
+            state.meta?.let(::trailerLookupKey) == trailerLookupKey &&
+            com.nuvio.tv.data.trailer.TrailerSourceExpiry.isUsable(source) &&
+            !com.nuvio.tv.data.trailer.TrailerPlaybackFailures.hasFailed(source.videoUrl)
+    }
+
     private fun trailerLookupKey(meta: Meta) = Triple(meta.id, meta.imdbId, meta.trailerYtIds)
 
     /** The lookup started with the hero stands; it runs again only if it found nothing and the enriched meta adds to it. */
@@ -3265,10 +3562,16 @@ class MetaDetailsViewModel @Inject constructor(
         }
     }
 
-    private fun fetchTrailerUrl() {
-        if (isServerItem) return
+    private fun fetchTrailerUrl(playOnSuccess: Boolean = false) {
+        if (isServerItem || officialTrailerOwner != null) return
         val meta = _uiState.value.meta ?: return
-        trailerLookupKey = trailerLookupKey(meta)
+        if (!detailsResumed.value) {
+            trailerLookupInterrupted = true
+            return
+        }
+        val requestedTrailerKey = trailerLookupKey(meta)
+        trailerLookupKey = requestedTrailerKey
+        val profileRevision = profileManager.profileSelectionRevision.value
 
         trailerFetchJob?.cancel()
         trailerFetchJob = viewModelScope.launch {
@@ -3281,35 +3584,47 @@ class MetaDetailsViewModel @Inject constructor(
                 else Regex("""\b(19|20)\d{2}\b""").find(info)?.value
             }
 
-            val tmdbId = try {
-                tmdbService.ensureTmdbId(meta.id, meta.apiType, fallbackImdbId = meta.imdbId)
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
+            var candidate = false
+            val source = if (!tmdbSettingsDataStore.settings.first().useTrailers) {
                 null
-            }
-
-            val source = if (AppFeaturePolicy.inAppTrailerPlaybackEnabled) {
-                trailerService.getTrailerPlaybackSourceFromTmdbId(
-                    tmdbId = tmdbId,
-                    type = meta.apiType,
+            } else if (AppFeaturePolicy.inAppTrailerPlaybackEnabled) {
+                lookupTrailerPreview(
+                    trailerService = trailerService,
+                    tmdbService = tmdbService,
+                    itemId = meta.id,
+                    apiType = meta.apiType,
                     title = meta.name,
                     year = year,
-                    brazilianPortugueseOnly = true
-                )
+                    imdbId = meta.imdbId,
+                    ytIds = meta.trailerYtIds
+                ).also { candidate = it.hasCandidate }.source
             } else if (AppFeaturePolicy.externalTrailerPlaybackEnabled) {
+                val tmdbId = try {
+                    tmdbService.ensureTmdbId(meta.id, meta.apiType, fallbackImdbId = meta.imdbId)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
                 trailerService.getExternalTrailerUrl(
                     tmdbId = tmdbId,
                     type = meta.apiType,
-                    brazilianPortugueseOnly = true
+                    preferBrazilian = true
                 )?.let { com.nuvio.tv.data.trailer.TrailerPlaybackSource(videoUrl = it) }
             } else null
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (!detailsResumed.value || !profileManager.activeProfileReady.value ||
+                profileManager.profileSelectionRevision.value != profileRevision ||
+                _uiState.value.meta?.let(::trailerLookupKey) != requestedTrailerKey
+            ) return@launch
+            trailerCandidateProfile = currentSourceProfile().takeIf { candidate }
+            currentTrailerSource = source
             val url = source?.videoUrl
             val audioUrl = source?.audioUrl
 
             _uiState.update { state ->
                 if (state.trailerUrl == url &&
-                    state.trailerAudioUrl == audioUrl &&
+                    state.trailerAudioUrl == audioUrl && state.hasTrailerCandidate == candidate &&
                     !state.isTrailerLoading
                 ) {
                     state
@@ -3317,12 +3632,16 @@ class MetaDetailsViewModel @Inject constructor(
                     state.copy(
                         trailerUrl = url,
                         trailerAudioUrl = audioUrl,
+                        hasTrailerCandidate = candidate,
                         isTrailerLoading = false
                     )
                 }
             }
 
-            if (url != null && isPlayButtonFocused && AppFeaturePolicy.inAppTrailerPlaybackEnabled) {
+            if (playOnSuccess && _uiState.value.trailerButtonEnabled && AppFeaturePolicy.inAppTrailerPlaybackEnabled) {
+                if (url.isNullOrBlank()) showMessage(localizedContext.getString(R.string.detail_trailer_error), isError = true)
+                else handleTrailerButtonClick()
+            } else if (url != null && isPlayButtonFocused && AppFeaturePolicy.inAppTrailerPlaybackEnabled) {
                 startIdleTimer()
             }
         }
@@ -3372,6 +3691,7 @@ class MetaDetailsViewModel @Inject constructor(
 
     private fun startIdleTimer() {
         idleTimerJob?.cancel()
+        if (officialTrailerOwner != null) return
         if (!AppFeaturePolicy.inAppTrailerPlaybackEnabled) return
 
         val state = _uiState.value
@@ -3420,9 +3740,12 @@ class MetaDetailsViewModel @Inject constructor(
 
     private fun handleLifecyclePause() {
         detailsResumed.value = false
-        streamPrefetchJob?.cancel()
-        com.nuvio.tv.core.stream.StreamPrefetchCache.cancelPending()
-        lastStreamPrefetchKey = null
+        if (trailerFetchJob?.isActive == true) {
+            trailerLookupInterrupted = true
+            trailerFetchJob?.cancel()
+            _uiState.update { it.copy(isTrailerLoading = false) }
+        }
+        heroSourceStore.clear()
         idleTimerJob?.cancel()
         isPlayButtonFocused = false
         dismissSharedTrailerOverlay()
@@ -3448,14 +3771,31 @@ class MetaDetailsViewModel @Inject constructor(
      */
     private fun handleLifecycleResume() {
         detailsResumed.value = true
+        if (trailerLookupInterrupted) {
+            trailerLookupInterrupted = false
+            fetchTrailerUrl()
+        }
         viewModelScope.launch {
             trackingProgressRefreshCoordinator.refreshConnected(TrackingRefreshIntent.INVALIDATED)
         }
     }
 
     private fun handleTrailerButtonClick() {
+        if (officialTrailerOwner != null) return
         val state = _uiState.value
-        if (state.trailerUrl.isNullOrBlank()) return
+        if (state.trailerUrl.isNullOrBlank()) {
+            if (!state.trailerButtonEnabled || !state.hasTrailerCandidate || !detailsResumed.value ||
+                !AppFeaturePolicy.inAppTrailerPlaybackEnabled || !profileManager.activeProfileReady.value ||
+                trailerCandidateProfile != currentSourceProfile() ||
+                state.meta?.let(::trailerLookupKey) != trailerLookupKey || trailerFetchJob?.isActive == true) return
+            val now = System.currentTimeMillis()
+            if (shouldRetryTrailerPreviewAfterFailure(trailerPlaybackRetriedAtMs, now) &&
+                !trailerService.isYouTubeResting() && !trailerService.isRateLimited()) {
+                trailerPlaybackRetriedAtMs = now
+                fetchTrailerUrl(playOnSuccess = true)
+            } else showMessage(localizedContext.getString(R.string.detail_trailer_error), isError = true)
+            return
+        }
         if (!AppFeaturePolicy.inAppTrailerPlaybackEnabled) {
             openExternalTrailer(state.trailerUrl)
             return
@@ -3502,6 +3842,8 @@ class MetaDetailsViewModel @Inject constructor(
     }
 
     private fun handleSharedTrailerSelected(trailer: MetaTrailer) {
+        if (officialTrailerOwner != null) return
+        sharedTrailerJob?.cancel()
         val ytId = trailer.ytId?.trim().orEmpty()
         if (ytId.isBlank()) {
             _uiState.update { state ->
@@ -3543,7 +3885,7 @@ class MetaDetailsViewModel @Inject constructor(
             )
         }
 
-        viewModelScope.launch {
+        sharedTrailerJob = viewModelScope.launch {
             val meta = _uiState.value.meta
             val year = meta?.releaseInfo?.let { info ->
                 if (info.isBlank()) null else Regex("""\b(19|20)\d{2}\b""").find(info)?.value
@@ -3554,6 +3896,7 @@ class MetaDetailsViewModel @Inject constructor(
                 year = year
             )
             val source = lookup.source
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
 
             _uiState.update { state ->
                 if (state.selectedSharedTrailer?.ytId != trailer.ytId) {
@@ -3595,6 +3938,8 @@ class MetaDetailsViewModel @Inject constructor(
     }
 
     private fun dismissSharedTrailerOverlay() {
+        sharedTrailerJob?.cancel()
+        sharedTrailerJob = null
         _uiState.update { state ->
             state.copy(
                 isSharedTrailerOverlayVisible = false,
@@ -3629,6 +3974,7 @@ class MetaDetailsViewModel @Inject constructor(
         super.onCleared()
         idleTimerJob?.cancel()
         trailerFetchJob?.cancel()
+        sharedTrailerJob?.cancel()
         nextToWatchJob?.cancel()
     }
 }

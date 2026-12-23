@@ -251,7 +251,11 @@ fun ProfileSelectionScreen(
     val ratingLimits by viewModel.profileRatingLimits.collectAsState()
     var pendingRatingLimit by remember { mutableStateOf<Triple<UserProfile, UserProfile, com.nuvio.tv.core.ratinglimit.RatingLimit?>?>(null) }
     var pendingAddProfile by remember { mutableStateOf(false) }
+    var settingsTransferProfileId by remember { mutableStateOf<Int?>(null) }
     var settingsCopyTarget by remember { mutableStateOf<UserProfile?>(null) }
+    var shareKeysSource by remember { mutableStateOf<Pair<UserProfile, String>?>(null) }
+    val keyShareAccount by viewModel.keyShareAccount.collectAsState()
+    val isSharingKeys by viewModel.isSharingKeys.collectAsState()
     var settingsCopyError by remember { mutableStateOf<String?>(null) }
     var pinOverlayState by remember { mutableStateOf<ProfilePinOverlayState?>(null) }
     var pinOverlayError by remember { mutableStateOf<String?>(null) }
@@ -336,7 +340,7 @@ fun ProfileSelectionScreen(
         )
 
         val mainContentInteractive = !showCreateProfile && profileToEdit == null && longPressedProfile == null &&
-            profileToDelete == null && settingsCopyTarget == null
+            profileToDelete == null && settingsTransferProfileId == null && settingsCopyTarget == null && shareKeysSource == null
         AnimatedContent(
             targetState = pinOverlayState,
             transitionSpec = {
@@ -732,11 +736,11 @@ fun ProfileSelectionScreen(
 
                 if (profiles.size > 1) {
                     ProfileDialogButton(
-                        label = stringResource(R.string.profile_copy_settings_label),
+                        label = stringResource(R.string.profile_transfer_title),
                         onClick = {
                             longPressedProfile = null
                             settingsCopyError = null
-                            settingsCopyTarget = profile
+                            settingsTransferProfileId = profile.id
                         },
                         modifier = Modifier.fillMaxWidth(),
                         colors = ButtonDefaults.colors(
@@ -802,15 +806,61 @@ fun ProfileSelectionScreen(
             }
         }
 
+        settingsTransferProfileId?.let { profileId ->
+            val profile = profiles.firstOrNull { it.id == profileId }
+            if (profile == null || profiles.none { it.id != profileId }) {
+                LaunchedEffect(profileId) { settingsTransferProfileId = null }
+            } else {
+                val keyOwner = (keyShareAccount as? com.nuvio.tv.domain.model.AuthState.FullAccount)?.userId
+                val canSend = profileTransferCanSend(profile, profiles, keyOwner != null)
+                ProfileTransferHubDialog(
+                    profile = profile,
+                    avatarUrls = avatarImageUrlsById,
+                    canSend = canSend,
+                    onDismiss = { settingsTransferProfileId = null },
+                    onReceive = {
+                        settingsTransferProfileId = null
+                        settingsCopyError = null
+                        settingsCopyTarget = profile
+                    },
+                    onSend = {
+                        if (keyOwner != null && canSend) {
+                            settingsTransferProfileId = null
+                            shareKeysSource = profile to keyOwner
+                        }
+                    }
+                )
+            }
+        }
+
+        shareKeysSource?.let { (source, owner) ->
+            ShareProfileKeysDialog(source, profiles, isSharingKeys, avatarImageUrlsById, onDismiss = {
+                shareKeysSource = null
+                settingsTransferProfileId = source.id
+            }) { targets, keys, visualGroups, replace ->
+                viewModel.shareProfileKeys(owner, source, targets, keys, visualGroups, replace) { result ->
+                    shareKeysSource = null
+                    profileActionMessage = when {
+                        result?.quarantined == true -> context.getString(R.string.profile_keys_quarantine, result.changed)
+                        result == null -> context.getString(R.string.profile_keys_failed)
+                        result.accountChanged -> context.getString(R.string.profile_keys_account_changed, result.changed)
+                        else -> context.getString(R.string.profile_keys_result, result.changed, result.skipped, result.failedTargets)
+                    }
+                }
+            }
+        }
+
         settingsCopyTarget?.let { targetProfile ->
             CopyProfileSettingsDialog(
                 profiles = profiles,
                 targetProfile = targetProfile,
+                avatarUrls = avatarImageUrlsById,
                 isCopying = isCopyingSettings,
                 errorMessage = settingsCopyError,
                 onDismiss = {
                     settingsCopyError = null
                     settingsCopyTarget = null
+                    settingsTransferProfileId = targetProfile.id
                 },
                 onCopy = { sourceProfileId, copyProviderCredentials ->
                     settingsCopyError = null
@@ -1496,8 +1546,10 @@ private fun CreateProfileOverlay(
     val nameFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
-        repeat(2) { withFrameNanos { } }
-        runCatching { nameFocusRequester.requestFocus() }
+        repeat(6) {
+            withFrameNanos { }
+            if (runCatching { nameFocusRequester.requestFocus() }.getOrDefault(false)) return@LaunchedEffect
+        }
     }
 
     Box(

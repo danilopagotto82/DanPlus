@@ -12,6 +12,7 @@ import com.nuvio.tv.data.remote.api.TmdbEpisode
 import com.nuvio.tv.data.remote.api.TmdbImage
 import com.nuvio.tv.data.remote.api.TmdbPersonCreditCast
 import com.nuvio.tv.data.remote.api.TmdbPersonCreditCrew
+import com.nuvio.tv.data.remote.api.TmdbPersonSearchResponse
 import com.nuvio.tv.data.remote.api.TmdbPersonCreditsResponse
 import com.nuvio.tv.data.remote.api.TmdbRecommendationResult
 import com.nuvio.tv.data.remote.api.TmdbVideoResult
@@ -35,6 +36,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
@@ -44,6 +47,7 @@ private const val TAG = "TmdbMetadataService"
 private val TMDB_API_KEY get() = TmdbApiKey.value
 private const val TMDB_TRAILER_FALLBACK_LANGUAGE = "en-US"
 private const val TMDB_SEASON_REQUEST_CONCURRENCY = 4
+private const val FOCUS_DOCK_LOGO_TTL_MS = 15 * 60 * 1000L
 private val YOUTUBE_VIDEO_ID_REGEX = Regex("^[a-zA-Z0-9_-]{11}$")
 
 @Singleton
@@ -63,12 +67,18 @@ class TmdbMetadataService(
     private val enrichmentInFlight = ConcurrentHashMap<String, CompletableDeferred<TmdbEnrichment?>>()
     private val posterArtCache = ConcurrentHashMap<String, TmdbPosterArt>()
     private val posterArtInFlight = ConcurrentHashMap<String, CompletableDeferred<TmdbPosterArt?>>()
+    private data class FocusDockLogo(val url: String, val checkedAt: Long)
+    private val focusDockLogos = ConcurrentHashMap<String, FocusDockLogo>()
+    private val focusDockLogoInFlight = ConcurrentHashMap<String, CompletableDeferred<String?>>()
     private val episodeInFlight = ConcurrentHashMap<String, CompletableDeferred<Map<Pair<Int, Int>, TmdbEpisodeEnrichment>>>()
     private val personCache = ConcurrentHashMap<String, PersonDetail>()
     private val moreLikeThisCache = ConcurrentHashMap<String, List<MetaPreview>>()
     private val entityHeaderCache = ConcurrentHashMap<String, TmdbEntityHeader>()
     private val entityRailCache = ConcurrentHashMap<String, List<MetaPreview>>()
     private val entityBrowseCache = ConcurrentHashMap<String, TmdbEntityBrowseData>()
+
+    internal fun cachedBrowseAgeRating(tmdbId: String, type: ContentType, language: String): String? =
+        enrichmentCache["$tmdbId:${type.name}:${normalizeTmdbLanguage(language)}"]?.ageRating
 
     /** The original title from an enrichment that is already in memory; TMDB is not asked. */
     fun cachedOriginalTitle(tmdbId: String, contentType: ContentType): String? {
@@ -110,7 +120,7 @@ class TmdbMetadataService(
                         description = details.overview?.takeIf(String::isNotBlank),
                         genres = details.genres.orEmpty().map { it.name }.filter(String::isNotBlank),
                         backdrop = buildImageUrl(details.backdropPath, "original"),
-                        logo = buildImageUrl(images.await()?.logos?.let { selectBestLocalizedImagePath(it, normalized) }, "original"),
+                        logo = buildImageUrl(images.await()?.logos?.let { focusDockLogoPath(it, details.originalLanguage, normalized) }, "original"),
                         poster = buildImageUrl(details.posterPath, "w500"),
                         directorMembers = emptyList(), writerMembers = emptyList(), castMembers = emptyList(),
                         releaseInfo = (if (tv) details.firstAirDate else details.releaseDate).yearPart(),
@@ -173,18 +183,24 @@ class TmdbMetadataService(
         withContext(ioDispatcher) {
             val normalizedLanguage = normalizeTmdbLanguage(language)
             val cacheKey = "$tmdbId:${contentType.name}:$normalizedLanguage"
-            enrichmentCache[cacheKey]?.let {
-                onHeroReady?.invoke(it.heroContent())
-                return@withContext it
-            }
-            enrichmentInFlight[cacheKey]?.let {
-                return@withContext it.await()?.also { ready -> onHeroReady?.invoke(ready.heroContent()) }
-            }
-
             val numericId = tmdbId.toIntOrNull() ?: return@withContext null
             val requestDeferred = CompletableDeferred<TmdbEnrichment?>()
-            enrichmentInFlight.putIfAbsent(cacheKey, requestDeferred)?.let { existing ->
-                return@withContext existing.await()?.also { ready -> onHeroReady?.invoke(ready.heroContent()) }
+            while (true) {
+                enrichmentCache[cacheKey]?.let {
+                    onHeroReady?.invoke(it.heroContent())
+                    return@withContext it
+                }
+                val existing = enrichmentInFlight.putIfAbsent(cacheKey, requestDeferred) ?: break
+                val cached = try {
+                    existing.await()
+                } catch (cancelled: CancellationException) {
+                    // A different screen can still need the title after the grid loses focus.
+                    currentCoroutineContext().ensureActive()
+                    enrichmentInFlight.remove(cacheKey, existing)
+                    continue
+                }
+                cached?.let { onHeroReady?.invoke(it.heroContent()) }
+                return@withContext cached
             }
             val tmdbType = when (contentType) {
                 ContentType.SERIES, ContentType.TV -> "tv"
@@ -258,7 +274,7 @@ class TmdbMetadataService(
                     onHeroReady?.invoke(TmdbHeroContent(
                         backdrop = buildImageUrl(heroDetails?.backdropPath, TmdbImageSizes.backdrop),
                         logo = buildImageUrl(heroImages?.logos?.let {
-                            selectBestLocalizedImagePath(it, normalizedLanguage)
+                            focusDockLogoPath(it, heroDetails?.originalLanguage, normalizedLanguage)
                         }, "original"),
                         description = heroDetails?.overview?.takeIf { it.isNotBlank() },
                         genres = heroDetails?.genres?.mapNotNull { it.name.trim().takeIf(String::isNotBlank) }.orEmpty(),
@@ -421,7 +437,7 @@ class TmdbMetadataService(
                 val collectionName = details?.belongsToCollection?.name
 
                 val logoPath = images?.logos?.let {
-                    selectBestLocalizedImagePath(it, normalizedLanguage)
+                    focusDockLogoPath(it, language, normalizedLanguage)
                 }
 
                 val logo = buildImageUrl(logoPath, size = "original")
@@ -609,7 +625,14 @@ class TmdbMetadataService(
                     collectionName = collectionName,
                     originalTitle = originalTitle,
                     alternativeTitles = altTitles,
-                    trailers = trailers
+                    trailers = trailers,
+                    episodeCount = details?.episodeCount?.takeIf { tmdbType == "tv" && it > 0 },
+                    creators = creator,
+                    directors = director,
+                    seasonPosters = details?.seasons.orEmpty().mapNotNull { season ->
+                        val number = season.seasonNumber?.takeIf { it >= 0 } ?: return@mapNotNull null
+                        buildImageUrl(season.posterPath, "w185")?.let { number to it }
+                    }.toMap()
                 )
                 enrichmentCache[cacheKey] = enrichment
                 requestDeferred.complete(enrichment)
@@ -670,12 +693,16 @@ class TmdbMetadataService(
             val normalizedLanguage = normalizeTmdbLanguage(language)
             val cacheKey = "$tmdbId:${contentType.name}:$normalizedLanguage"
             posterArtCache[cacheKey]?.let { return@withContext it }
-            posterArtInFlight[cacheKey]?.let { return@withContext it.await() }
-
             val numericId = tmdbId.toIntOrNull() ?: return@withContext null
             val requestDeferred = CompletableDeferred<TmdbPosterArt?>()
-            posterArtInFlight.putIfAbsent(cacheKey, requestDeferred)?.let { existing ->
-                return@withContext existing.await()
+            while (true) {
+                val existing = posterArtInFlight.putIfAbsent(cacheKey, requestDeferred) ?: break
+                try {
+                    return@withContext existing.await()
+                } catch (cancelled: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    posterArtInFlight.remove(cacheKey, existing)
+                }
             }
             val tmdbType = when (contentType) {
                 ContentType.SERIES, ContentType.TV -> "tv"
@@ -696,8 +723,19 @@ class TmdbMetadataService(
                     description = details.overview?.takeIf { it.isNotBlank() },
                     genres = details.genres?.mapNotNull { genre ->
                         genre.name.trim().takeIf { name -> name.isNotBlank() }
-                    } ?: emptyList()
+                    } ?: emptyList(),
+                    originalLanguage = details.originalLanguage,
+                    releaseYear = (if (tmdbType == "tv") details.firstAirDate else details.releaseDate).yearPart(),
+                    lastAirYear = details.lastAirDate.yearPart(),
+                    runtimeMinutes = details.runtime ?: details.episodeRunTime?.firstOrNull()
+                        ?: details.lastEpisodeToAir?.runtime,
+                    rating = details.voteAverage?.toFloat(),
+                    status = details.status,
+                    episodeCount = details.episodeCount,
+                    seasonCount = details.seasonCount ?: details.seasons?.count { (it.seasonNumber ?: 0) > 0 },
+                    title = (if (tmdbType == "tv") details.name else details.title)?.takeIf(String::isNotBlank)
                 )
+                currentCoroutineContext().ensureActive()
                 posterArtCache[cacheKey] = art
                 requestDeferred.complete(art)
                 art
@@ -715,6 +753,85 @@ class TmdbMetadataService(
                 posterArtInFlight.remove(cacheKey, requestDeferred)
             }
         }
+
+    /** Separate selection from generic art, which may contain an English or untagged logo. */
+    internal suspend fun fetchFocusDockLogo(
+        tmdbId: String, type: ContentType, original: String?, language: String = "pt-BR"
+    ): String? =
+        withContext(ioDispatcher) {
+            val id = tmdbId.toIntOrNull() ?: return@withContext null
+            val tv = type == ContentType.SERIES || type == ContentType.TV
+            val preferred = normalizeTmdbLanguage(language)
+            val originalTag = focusLogoTag(original)
+            val key = "$tmdbId:$tv:$preferred:$originalTag"
+            val pending = CompletableDeferred<String?>()
+            while (true) {
+                val now = System.nanoTime() / 1_000_000L
+                focusDockLogos[key]?.takeIf { now - it.checkedAt < FOCUS_DOCK_LOGO_TTL_MS }
+                    ?.let { return@withContext it.url }
+                val existing = focusDockLogoInFlight.putIfAbsent(key, pending) ?: break
+                try {
+                    return@withContext existing.await()
+                } catch (cancelled: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    focusDockLogoInFlight.remove(key, existing)
+                }
+            }
+            val variants = listOfNotNull(preferred, preferred.substringBefore('-'), originalTag, originalTag?.substringBefore('-'))
+                .distinct().joinToString(",")
+            try {
+                val response = if (tv) tmdbApi.getTvImages(id, TMDB_API_KEY, variants)
+                else tmdbApi.getMovieImages(id, TMDB_API_KEY, variants)
+                val logos = response.body()?.takeIf { response.isSuccessful }?.logos.orEmpty()
+                val url = buildImageUrl(focusDockLogoPath(logos, originalTag, preferred), "original")
+                currentCoroutineContext().ensureActive()
+                if (url != null) {
+                    if (focusDockLogos.size >= 96) focusDockLogos.keys.firstOrNull()?.let(focusDockLogos::remove)
+                    focusDockLogos[key] = FocusDockLogo(url, System.nanoTime() / 1_000_000L)
+                }
+                pending.complete(url)
+                url
+            } catch (error: CancellationException) {
+                pending.cancel(error)
+                throw error
+            } catch (_: Exception) {
+                pending.complete(null)
+                null
+            } finally {
+                if (!pending.isCompleted) pending.complete(null)
+                focusDockLogoInFlight.remove(key, pending)
+            }
+        }
+
+    /** Called only when the user opens the art picker; never part of Home enrichment. */
+    internal suspend fun fetchArtworkCandidates(
+        tmdbId: String,
+        type: ContentType,
+        preferredLanguage: String,
+        originalLanguage: String?
+    ): ArtworkCandidateSet? = withContext(ioDispatcher) {
+        val identity = ArtworkTitleIdentity.create(tmdbId, type) ?: return@withContext null
+        val languages = ArtworkCandidatePolicy.requestLanguages(preferredLanguage, originalLanguage)
+        try {
+            val response = if (identity.tv) tmdbApi.getTvImages(identity.id, TMDB_API_KEY, languages)
+                else tmdbApi.getMovieImages(identity.id, TMDB_API_KEY, languages)
+            val images = response.body()?.takeIf { response.isSuccessful } ?: return@withContext null
+            fun List<TmdbImage>?.candidates(kind: ArtworkKind): List<ArtworkCandidate> =
+                ArtworkCandidatePolicy.select(kind, orEmpty().map {
+                    ArtworkRawImage(it.filePath, it.iso6391, it.iso31661)
+                }, preferredLanguage, originalLanguage)
+            ArtworkCandidateSet(
+                identity = identity,
+                posters = images.posters.candidates(ArtworkKind.POSTER),
+                backdrops = images.backdrops.candidates(ArtworkKind.BACKDROP),
+                logos = images.logos.candidates(ArtworkKind.LOGO)
+            )
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     private suspend fun fetchTmdbTrailers(
         tmdbId: Int,
@@ -1326,7 +1443,8 @@ class TmdbMetadataService(
         result: TmdbDiscoverResult,
         mediaType: TmdbEntityMediaType,
         preferredLanguage: String,
-        englishTitlesById: Map<Int, String>
+        englishTitlesById: Map<Int, String>,
+        allowMissingPoster: Boolean = false
     ): MetaPreview? {
         val title = resolveDisplayLabel(
             localized = result.title ?: result.name,
@@ -1337,7 +1455,7 @@ class TmdbMetadataService(
 
         val poster = buildImageUrl(result.posterPath, size = "w500")
             ?: buildImageUrl(result.backdropPath, size = "w780")
-            ?: return null
+        if (poster == null && !allowMissingPoster) return null
         val background = buildImageUrl(result.backdropPath, size = TmdbImageSizes.backdrop)
         val releaseInfo = when (mediaType) {
             TmdbEntityMediaType.MOVIE -> result.releaseDate?.take(4)
@@ -1488,6 +1606,62 @@ class TmdbMetadataService(
                     )
                 } ?: emptyList()
             }
+        )
+    }
+
+    /** Native title results are untrusted until filtered by the active profile policy. */
+    suspend fun searchTitlePage(
+        query: String,
+        mediaType: TmdbEntityMediaType,
+        page: Int = 1,
+        language: String = "pt-BR"
+    ): TmdbEntityRailPageResult = withContext(ioDispatcher) {
+        require(page > 0) { "Page must be positive" }
+        val term = query.trim()
+        if (term.length < 2) return@withContext TmdbEntityRailPageResult(emptyList(), false)
+        val lang = normalizeTmdbLanguage(language)
+        val response = when (mediaType) {
+            TmdbEntityMediaType.MOVIE -> tmdbApi.searchMovies(TMDB_API_KEY, term, lang, false, page)
+            TmdbEntityMediaType.TV -> tmdbApi.searchTv(TMDB_API_KEY, term, lang, false, page)
+        }
+        if (!response.isSuccessful) throw retrofit2.HttpException(response)
+        val body = checkNotNull(response.body()) { "Missing title search response" }
+        check(body.page == null || body.page == page) { "Unexpected title search page" }
+        TmdbEntityRailPageResult(
+            items = body.results.orEmpty().filter { it.id > 0 }.mapNotNull { result ->
+                mapEntityDiscoverResult(result, mediaType, lang, emptyMap(), allowMissingPoster = true)
+            }.distinctBy { it.id },
+            hasMore = page < (body.totalPages ?: page)
+        )
+    }
+
+    /** Search through the existing TMDB client; no adult or unknown-adult entries are exposed.
+     * The caller must separately enforce the active profile policy before publishing results.
+     * HTTP failures and cancellation are not disguised as an empty successful page.
+     */
+    suspend fun searchPeoplePage(
+        query: String,
+        page: Int = 1,
+        language: String = "pt-BR"
+    ): TmdbPersonSearchResponse = withContext(ioDispatcher) {
+        require(page > 0) { "Page must be positive" }
+        val term = query.trim()
+        if (term.length < 2) return@withContext TmdbPersonSearchResponse(page = page, results = emptyList())
+        val response = tmdbApi.searchPeople(TMDB_API_KEY, term, normalizeTmdbLanguage(language), false, page)
+        if (!response.isSuccessful) throw retrofit2.HttpException(response)
+        val body = checkNotNull(response.body()) { "Missing person search response" }
+        check(body.page == null || body.page == page) { "Unexpected person search page" }
+        body.copy(
+            page = page,
+            results = body.results.orEmpty()
+                .filter { it.id > 0 && it.adult == false }
+                .mapNotNull { person ->
+                    val label = person.name?.trim()?.takeIf(String::isNotBlank)
+                        ?: person.originalName?.trim()?.takeIf(String::isNotBlank)
+                        ?: return@mapNotNull null
+                    person.copy(name = label)
+                }
+                .distinctBy { it.id }
         )
     }
 
@@ -1702,6 +1876,7 @@ class TmdbMetadataService(
         val seenTvIds = mutableSetOf<Int>()
         return cast
             .filter { it.mediaType == "tv" && it.posterPath != null }
+            .filterNot { isTalkShowGuestCredit(it.genreIds.orEmpty(), it.character) }
             .sortedByDescending { it.voteAverage ?: 0.0 }
             .mapNotNull { credit ->
                 if (!seenTvIds.add(credit.id)) return@mapNotNull null
@@ -1852,8 +2027,46 @@ data class TmdbPosterArt(
     val poster: String?,
     val backdrop: String?,
     val description: String?,
-    val genres: List<String>
+    val genres: List<String>,
+    val originalLanguage: String? = null,
+    val releaseYear: String? = null,
+    val lastAirYear: String? = null,
+    val runtimeMinutes: Int? = null,
+    val rating: Float? = null,
+    val status: String? = null,
+    val episodeCount: Int? = null,
+    val seasonCount: Int? = null,
+    val title: String? = null
 )
+
+internal fun focusLogoTag(value: String?): String? =
+    value?.trim()?.replace('_', '-')?.lowercase(Locale.ROOT)
+        ?.takeIf { it.matches(Regex("[a-z]{2,3}(-[a-z]{2})?")) }
+
+internal fun isTalkShowGuestCredit(genres: List<Int>, character: String?): Boolean {
+    if (10767 !in genres) return false
+    return character?.trim()?.lowercase(Locale.ROOT) in setOf("self", "himself", "herself", "self - guest", "guest")
+}
+
+internal fun focusDockLogoPath(logos: List<TmdbImage>, original: String?, language: String = "pt-BR"): String? {
+    val tagged = logos.mapNotNull { image ->
+        val path = ArtworkCandidatePolicy.validPath(image.filePath) ?: return@mapNotNull null
+        val language = focusLogoTag(image.iso6391) ?: return@mapNotNull null
+        val region = image.iso31661?.trim()?.lowercase(Locale.ROOT)
+        val tag = if ('-' in language || region.isNullOrEmpty()) language else "$language-$region"
+        tag to path
+    }
+    val preferred = focusLogoTag(language)
+    if (preferred != null) {
+        val localized = tagged.firstOrNull { it.first == preferred }
+            ?: tagged.firstOrNull { preferred != "pt-br" && it.first == preferred.substringBefore('-') }
+            ?: tagged.firstOrNull { '-' !in preferred && it.first.substringBefore('-') == preferred }
+        if (localized != null) return localized.second
+    }
+    val official = focusLogoTag(original) ?: return null
+    return tagged.firstOrNull { it.first == official }?.second
+        ?: tagged.firstOrNull { '-' !in official && it.first.substringBefore('-') == official }?.second
+}
 
 data class TmdbMovieCollection(
     val name: String?,
@@ -1885,7 +2098,11 @@ data class TmdbEnrichment(
     val collectionName: String?,
     val originalTitle: String? = null,
     val alternativeTitles: List<String> = emptyList(),
-    val trailers: List<MetaTrailer> = emptyList()
+    val trailers: List<MetaTrailer> = emptyList(),
+    val episodeCount: Int? = null,
+    val seasonPosters: Map<Int, String> = emptyMap(),
+    val creators: List<String> = emptyList(),
+    val directors: List<String> = emptyList()
 )
 
 data class TmdbEpisodeEnrichment(

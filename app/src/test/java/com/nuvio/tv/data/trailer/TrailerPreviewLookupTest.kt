@@ -69,6 +69,19 @@ class TrailerPreviewLookupTest {
     }
 
     @Test
+    fun optedOutLookupNeverTriesAnAddonId() = runTest {
+        coEvery { trailerService.lookupTrailer(any(), any(), any(), any(), any()) } returns
+            TrailerLookupResult.DEFINITE_MISS.copy(allowItemIds = false)
+
+        val result = lookup(imdbId = "tt0181689", ytIds = listOf("aaaaaaaaaaa"))
+
+        assertNull(result.source)
+        assertTrue(result.rememberMiss)
+        assertFalse(result.hasCandidate)
+        coVerify(exactly = 0) { trailerService.lookupYouTubeTrailer(any(), any(), any()) }
+    }
+
+    @Test
     fun `only a definite miss with nothing left to try is remembered`() = runTest {
         coEvery { tmdbService.ensureTmdbId(any(), any(), any()) } returns "550"
         coEvery { trailerService.lookupYouTubeTrailer(any(), any(), any()) } returns YouTubeTrailerLookup(null)
@@ -83,6 +96,13 @@ class TrailerPreviewLookupTest {
         val timedOut = lookup()
         assertNull(timedOut.source)
         assertFalse(timedOut.rememberMiss)
+        assertFalse(timedOut.hasCandidate)
+        assertTrue(lookup(ytIds = listOf("aaaaaaaaaaa")).hasCandidate)
+        coEvery { trailerService.lookupTrailer(any(), any(), any(), any(), any()) } returns
+            TrailerLookupResult(null, hasCandidate = true, youTubeBlocked = true)
+        val blocked = lookup()
+        assertTrue(blocked.hasCandidate)
+        assertNull(blocked.source)
     }
 
     @Test
