@@ -76,7 +76,9 @@ fun TrailerPlayer(
     modifier: Modifier = Modifier,
     enter: EnterTransition = fadeIn(animationSpec = tween(800)),
     exit: ExitTransition = fadeOut(animationSpec = tween(500)),
-    trailerPlayerPool: TrailerPlayerPool? = null
+    trailerPlayerPool: TrailerPlayerPool? = null,
+    ambientPreview: Boolean = false,
+    volumeOverride: Float? = null
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
@@ -122,7 +124,7 @@ fun TrailerPlayer(
     )
 
     LaunchedEffect(resolvedPool, source, isPlaying, lifecycleState, sameProfile) {
-        if (sameProfile && !isPlaying && lifecycleState.isAtLeast(Lifecycle.State.RESUMED) && source != null) {
+        if (!ambientPreview && sameProfile && !isPlaying && lifecycleState.isAtLeast(Lifecycle.State.RESUMED) && source != null) {
             resolvedPool?.preload(source)
         }
     }
@@ -133,16 +135,24 @@ fun TrailerPlayer(
     var playbackGeneration by remember { mutableIntStateOf(0) }
     var prepareStartedAtMs by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
     val hasTrailer = source != null
-    DisposableEffect(resolvedPool, lifecycleOwner, isPlaying, hasTrailer, sameProfile) {
+    DisposableEffect(resolvedPool, lifecycleOwner, isPlaying, hasTrailer, sameProfile, ambientPreview) {
         val binding = com.nuvio.tv.core.player.TrailerLifecycleBinding(
             lifecycleOwner.lifecycle,
             resume = {
                 if (sameProfile && isPlaying && hasTrailer) {
-                    trailerPlayer = resolvedPool?.acquire(playerOwner, ownerRevision)
+                    trailerPlayer = if (ambientPreview) {
+                        resolvedPool?.takeIf { it.reserveAmbient(playerOwner, ownerRevision) }
+                            ?.acquireAmbient(playerOwner, ownerRevision)
+                    } else resolvedPool?.acquire(playerOwner, ownerRevision)
+                    if (ambientPreview) trailerPlayer?.volume = 0f
+                    if (ambientPreview && trailerPlayer == null) {
+                        resolvedPool?.endAmbient(playerOwner)
+                        currentOnError()
+                    }
                     playbackGeneration++
                 }
             },
-            pause = { resolvedPool?.pause(playerOwner) },
+            pause = { if (ambientPreview) resolvedPool?.endAmbient(playerOwner) else resolvedPool?.pause(playerOwner) },
             stopped = { resolvedPool?.stop(playerOwner) }
         )
         onDispose {
@@ -152,10 +162,10 @@ fun TrailerPlayer(
     }
 
     // Configure player settings when acquired
-    LaunchedEffect(trailerPlayer, playbackGeneration, muted, cropToFill) {
+    LaunchedEffect(trailerPlayer, playbackGeneration, muted, cropToFill, volumeOverride) {
         val player = trailerPlayer ?: return@LaunchedEffect
         if (resolvedPool?.isOwner(playerOwner) != true) return@LaunchedEffect
-        player.volume = if (muted) 0f else 1f
+        player.volume = if (muted) 0f else volumeOverride?.coerceIn(0f, 1f) ?: 1f
         player.videoScalingMode = if (cropToFill) {
             C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
         } else {

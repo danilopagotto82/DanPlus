@@ -71,8 +71,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
@@ -959,12 +957,11 @@ private fun EpisodeCard(
                         maxLines = 1
                     )
                 }
-                Text(
+                FocusMarqueeText(
                     text = episode.title.localizeEpisodeTitle(context),
+                    focused = isFocused && !suppressMarquee,
                     style = typography.bodyMedium,
                     color = textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -977,12 +974,11 @@ private fun EpisodeCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (timeAndDate.isNotBlank()) {
-                        Text(
+                        FocusMarqueeText(
                             text = timeAndDate,
+                            focused = isFocused && !suppressMarquee,
                             style = typography.labelSmall,
                             color = textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                                 .background(Color(0x221C5B6E), RoundedCornerShape(6.dp))
                                 .border(1.dp, Color(0x335AB2CC), RoundedCornerShape(6.dp))
@@ -991,8 +987,8 @@ private fun EpisodeCard(
                     }
                     ratingLabel?.let { rating ->
                         val sourceLabel = ratingSource?.let { episodeRatingSourceLabel(it) }.orEmpty()
-                        Text("$sourceLabel $rating", style = typography.labelSmall, color = textSecondary,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        FocusMarqueeText(text = "$sourceLabel $rating", focused = isFocused && !suppressMarquee,
+                            style = typography.labelSmall, color = textSecondary)
                     }
                 }
             }
@@ -1156,11 +1152,10 @@ private fun EpisodeCard(
                         }
 
                         if (formattedDate.isNotBlank()) {
-                            Text(
+                            FocusMarqueeText(
                                 text = formattedDate,
+                                focused = isFocused && !suppressMarquee,
                                 style = metaLabelStyle,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                                 textAlign = TextAlign.End,
                                 modifier = Modifier.weight(1f)
                             )

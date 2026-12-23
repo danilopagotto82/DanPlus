@@ -352,6 +352,13 @@ class TmdbService @Inject constructor(
     fun cachedTmdbId(imdbId: String): Int? =
         imdbToTmdbCache["$imdbId:movie"] ?: imdbToTmdbCache["$imdbId:tv"]
 
+    /** Local typed mapping only. No network lookups from scrolling cards. */
+    internal suspend fun cachedArtworkTmdbId(imdbId: String, type: String): Int? =
+        withContext(Dispatchers.IO) {
+            loadStoredIds()
+            imdbToTmdbCache["$imdbId:${normalizeMediaType(type)}"]
+        }
+
     fun apiKey(): String = TMDB_API_KEY
 
     /**

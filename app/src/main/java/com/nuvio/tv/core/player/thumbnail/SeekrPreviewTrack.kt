@@ -23,6 +23,7 @@ internal class SeekrPreviewTrack(private val track: SeekrTrack, first: SeekrThum
     fun fitsChapters(durationMs: Long): Boolean = chapterDurationMatches(track.sourceDurationMs, durationMs)
 
     suspend fun thumbnailFor(positionMs: Long): SeekrThumbnail? = lock.withLock {
+        currentCoroutineContext().ensureActive()
         val cachedKey = tiles.values.firstOrNull { it.covers(positionMs) }?.cueStartMs
         val cached = cachedKey?.let(tiles::get)
         if (cached != null && cached.usable()) {
@@ -35,6 +36,7 @@ internal class SeekrPreviewTrack(private val track: SeekrTrack, first: SeekrThum
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
             diagnostic = ThumbnailDiagnostic(ThumbnailState.FAILED, ThumbnailOrigin.SEEKR)
             return null
         }

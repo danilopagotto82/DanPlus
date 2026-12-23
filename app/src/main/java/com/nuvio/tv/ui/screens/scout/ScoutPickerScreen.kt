@@ -15,9 +15,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -67,9 +70,12 @@ fun ScoutPickerScreen(
     val profile by ratings.profile.collectAsStateWithLifecycle()
     val first = remember { FocusRequester() }
     val opened = remember { FocusRequester() }
+    val gridState = rememberLazyGridState()
     BackHandler(onBack = onBack)
     LaunchedEffect(Unit) {
-        val landed = viewModel.openedTile != null && opened.requestFocusAfterFrames()
+        val index = state.tiles.indexOfFirst { it.id == viewModel.openedTile }
+        if (index >= 0) gridState.scrollToItem(index)
+        val landed = index >= 0 && opened.requestFocusAfterFrames()
         if (!landed) runCatching { first.requestFocus() }
     }
 
@@ -80,13 +86,13 @@ fun ScoutPickerScreen(
             .padding(horizontal = NuvioTheme.spacing.screen.overscanHorizontal, vertical = NuvioTheme.spacing.screen.overscanVertical),
         verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.lg)
     ) {
-        ScoutPageTitle("", inset = 0.dp)
+        ScoutPageTitle(stringResource(R.string.danplus_cinema_themes), inset = 0.dp)
         Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xl)) {
-            Column(
+            LazyColumn(
                 modifier = Modifier.width(190.dp).fillMaxHeight(),
                 verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xs)
             ) {
-                ScoutSliceGroup.entries.filter { it.inPicker }.forEachIndexed { index, group ->
+                itemsIndexed(ScoutSliceGroup.entries.filter { it.inPicker }, key = { _, group -> group.name }) { index, group ->
                     ScoutGroupItem(
                         label = stringResource(group.titleRes),
                         selected = group == state.group,
@@ -97,6 +103,7 @@ fun ScoutPickerScreen(
             }
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(190.dp),
+                state = gridState,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
                 contentPadding = PaddingValues(NuvioTheme.spacing.lg),
                 horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.md),
@@ -179,8 +186,8 @@ private fun ScoutTile(tile: ScoutPickerTile, onClick: () -> Unit, modifier: Modi
         )
     ) {
         Box(Modifier.fillMaxSize()) {
+            var failed by remember(tile.cover) { mutableStateOf(false) }
             if (tile.cover != null) {
-                var failed by remember(tile.cover) { mutableStateOf(false) }
                 val picture = tile.fallback.takeIf { failed } ?: tile.cover
                 AsyncImage(
                     model = sizedHomeArtworkUrl(picture, TILE_IMAGE_WIDTH),
@@ -190,17 +197,15 @@ private fun ScoutTile(tile: ScoutPickerTile, onClick: () -> Unit, modifier: Modi
                     modifier = Modifier.fillMaxSize()
                 )
             }
-            Box(
-                Modifier.fillMaxSize().background(MODERN_LANDSCAPE_LOGO_GRADIENT)
-            )
-            if (tile.showTitle) {
-                Text(
+            if (tile.showTitle || failed) {
+                Box(Modifier.fillMaxSize().background(MODERN_LANDSCAPE_LOGO_GRADIENT))
+                com.nuvio.tv.ui.components.AutoScrollingText(
                     text = tile.title,
                     style = MaterialTheme.typography.titleSmall,
                     color = NuvioTheme.colors.TextPrimary,
                     maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.align(Alignment.BottomStart).padding(12.dp)
+                    autoScrollEnabled = focused,
+                    modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(12.dp)
                 )
             }
         }

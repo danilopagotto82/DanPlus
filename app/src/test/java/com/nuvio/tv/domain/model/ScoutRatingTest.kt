@@ -79,4 +79,18 @@ class ScoutRatingTest {
         assertEquals(false, scoutShouldAsk(ScoutProfile(settings = ScoutSettings(ratingsEnabled = false)), target))
         assertEquals(false, scoutShouldAsk(ScoutProfile(settings = ScoutSettings(askAfterFilm = false)), target))
     }
+    @Test fun unknownSeasonBoundaryAndRevokedRatingDoNotPrompt() {
+        assertNull(scoutAskTargetFor(true,"tt2","series","Show",null,2,null,seasonBoundaryKnown=false))
+        val target = ScoutAskTarget(title,"tt1",ownerProfileId=1,ownerRevision=7L)
+        assertEquals(false,scoutShouldAsk(ScoutProfile(profileId=2),target))
+        assertEquals(false,scoutShouldAsk(ScoutProfile(profileId=1,dismissed=setOf("tt1")),target))
+    }
+    @Test fun optionalFeedbackRequiresPresentedKnownActualPlaybackWithoutError() {
+        org.junit.Assert.assertTrue(scoutFeedbackCompletionEligible(95_000,100_000,true,false))
+        org.junit.Assert.assertFalse(scoutFeedbackCompletionEligible(10_000,100_000,true,false))
+        org.junit.Assert.assertFalse(scoutFeedbackCompletionEligible(95_000,100_000,false,false))
+        org.junit.Assert.assertFalse(scoutFeedbackCompletionEligible(95_000,100_000,true,true))
+        org.junit.Assert.assertFalse(scoutFeedbackCompletionEligible(95_000,0,true,false))
+        org.junit.Assert.assertFalse(scoutFeedbackCompletionEligible(-1,100_000,true,false))
+    }
 }

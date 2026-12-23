@@ -1,5 +1,7 @@
 package com.nuvio.tv.ui.screens.player
 
+import com.nuvio.tv.core.player.filmCutTracksMatch
+import com.nuvio.tv.core.player.FilmCutPlaybackGrant
 import kotlinx.coroutines.flow.first
 import com.nuvio.tv.core.player.PlaybackLanguageChoice
 import com.nuvio.tv.core.player.StreamAutoPlaySelector
@@ -75,7 +77,7 @@ import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
-class PlayerRuntimeController(
+class PlayerRuntimeController internal constructor(
     context: Context,
     internal val watchProgressRepository: WatchProgressRepository,
     internal val metaRepository: MetaRepository,
@@ -120,7 +122,16 @@ class PlayerRuntimeController(
     internal val activeProfileId: kotlinx.coroutines.flow.StateFlow<Int>,
     savedStateHandle: SavedStateHandle,
     internal val scope: CoroutineScope,
-    private val languageProfileRevisionCurrent: () -> Boolean = { true }
+    private val languageProfileRevisionCurrent: () -> Boolean = { true },
+    private val filmCutGrant: FilmCutPlaybackGrant? = null,
+    internal val cinemaGrant: com.nuvio.tv.core.player.CinemaPlayerGrant? = null,
+    internal val cinemaSettingsStore: com.nuvio.tv.data.local.CinemaSettingsStore? = null,
+    private val cinemaOwnerReady: () -> Boolean = { false },
+    internal val replayOwner: com.nuvio.tv.core.scout.ReplayHistoryOwner? = null,
+    internal val replayOwnerCurrent: () -> Boolean = { false },
+    internal val saveReplayEvent: (com.nuvio.tv.core.scout.ReplayHistoryEvent) -> Unit = {},
+    internal val retainReplayContinuation: (com.nuvio.tv.core.scout.ReplayPlaybackEvidence.Continuation) -> Unit = {},
+    internal val takeReplayContinuation: suspend () -> com.nuvio.tv.core.scout.ReplayPlaybackEvidence.Continuation? = { null }
 ) {
 
     /** Resolved once so every `context.getString(...)` here follows the app language. */
@@ -211,14 +222,62 @@ class PlayerRuntimeController(
 
     internal val navigationArgs = PlayerNavigationArgs.from(savedStateHandle)
     internal val languageChoice: PlaybackLanguageChoice = navigationArgs.languageChoice
+    internal val hasCinemaRoute: Boolean = navigationArgs.hasCinemaRoute
+    internal val hasRestrictedFilmCut: Boolean = navigationArgs.hasRestrictedFilmCut
+    internal val allowsSharedTimeline: Boolean = navigationArgs.allowsSharedTimeline
+
+    internal suspend fun persistPlaybackDiagnostics(diagnostics: LastPlaybackDiagnostics) {
+        playerSettingsDataStore.setLastPlaybackDiagnostics(diagnostics, profileId) {
+            activeProfileId.value == profileId && languageProfileRevisionCurrent()
+        }
+    }
+
+    internal fun feedbackOwnerCurrent(): Boolean = activeProfileId.value == profileId && languageProfileRevisionCurrent() && playbackProfileCurrent()
+
     internal fun playbackProfileCurrent(): Boolean = activeProfileId.value == profileId &&
-        (!languageChoice.usesSessionTracks || languageProfileRevisionCurrent())
+        (!(languageChoice.usesSessionTracks || hasRestrictedFilmCut) || languageProfileRevisionCurrent()) &&
+        (!hasRestrictedFilmCut || filmCutGrant != null) &&
+        (!hasCinemaRoute || (cinemaGrant != null && cinemaOwnerReady()))
+
+    internal fun permitsRestrictedPlayback(url: String, headers: Map<String, String>): Boolean {
+        if (!hasRestrictedFilmCut) return true
+        val grant = filmCutGrant ?: return false
+        if (!playbackProfileCurrent()) return false
+        val original = PlayerMediaSourceFactory.normalizePlaybackRequest(
+            grant.streamUrl, grant.headers
+        )
+        return url == original.url && headers == original.headers
+    }
+
+    internal fun restrictedTracksMatch(tracks: androidx.media3.common.Tracks): Boolean {
+        if (!hasRestrictedFilmCut) return true
+        if (!playbackProfileCurrent()) return false
+        if (languageChoice == PlaybackLanguageChoice.DEFAULT) return true
+        val audio = mutableSetOf<String>()
+        val subtitles = mutableSetOf<String>()
+        for (group in tracks.groups) {
+            for (index in 0 until group.length) {
+                if (!group.isTrackSelected(index)) continue
+                val format = group.getTrackFormat(index)
+                val language = format.language ?: continue
+                when (group.type) {
+                    androidx.media3.common.C.TRACK_TYPE_AUDIO -> audio.add(language)
+                    androidx.media3.common.C.TRACK_TYPE_TEXT -> {
+                        if ((format.selectionFlags and androidx.media3.common.C.SELECTION_FLAG_FORCED) == 0) {
+                            subtitles.add(language)
+                        }
+                    }
+                }
+            }
+        }
+        return filmCutTracksMatch(languageChoice, contentLanguage, audio, subtitles)
+    }
 
     internal fun matchesSessionLanguage(stream: com.nuvio.tv.domain.model.Stream): Boolean =
         StreamAutoPlaySelector.matchesLanguage(stream, languageChoice, contentName = contentName ?: title)
 
     internal suspend fun effectivePlayerSettings(): PlayerSettings {
-        val settings = if (languageChoice.usesSessionTracks) playerSettingsDataStore.playerSettingsForProfile(profileId)
+        val settings = if (languageChoice.usesSessionTracks || hasRestrictedFilmCut) playerSettingsDataStore.playerSettingsForProfile(profileId)
         else playerSettingsDataStore.playerSettings
         return languageChoice.playerSettings(settings.first())
     }
@@ -335,8 +394,10 @@ class PlayerRuntimeController(
             responseHeaders = currentStreamResponseHeaders
         )
         currentHeaders = initialPlaybackRequest.headers
-        streamSubtitles = StreamSidecarSubtitles.forUrl(initialStreamUrl)
-            .ifEmpty { StreamSidecarSubtitles.forUrl(currentStreamUrl) }
+        if (allowsSharedTimeline) {
+            streamSubtitles = StreamSidecarSubtitles.forUrl(initialStreamUrl)
+                .ifEmpty { StreamSidecarSubtitles.forUrl(currentStreamUrl) }
+        }
     }
 
     fun getCurrentStreamUrl(): String = currentStreamUrl
@@ -379,7 +440,7 @@ class PlayerRuntimeController(
             ).withRebuffersAtExit(hasRenderedFirstFrame, rebufferCount, rebufferTotalMs, openRebufferMs)
             lastPlaybackDiagnosticsForReport = updated
             scope.launch {
-                runCatching { playerSettingsDataStore.setLastPlaybackDiagnostics(updated) }
+                runCatching { persistPlaybackDiagnostics(updated) }
             }
         }
         mediaSourceFactory.logVodCacheStats()
@@ -510,7 +571,12 @@ class PlayerRuntimeController(
         )
     }
 
+    internal var replayObservation: ReplayExoObservation? = null
+    internal var replayMpvObservation: ReplayMpvObservation? = null
+
     internal fun resetPlaybackTimeline() {
+        replayObservation = null
+        replayMpvObservation = null
         livePlaybackLatched = false
         mpvDurationGrowth = LivePlaybackUiPolicy.DurationGrowth()
         liveWatchClock.reset()
@@ -524,8 +590,6 @@ class PlayerRuntimeController(
 
     internal val nativeVideoSelection = PlayerNativeVideoSelection()
     internal var _exoPlayer: ExoPlayer? = null
-    @Volatile internal var nextEpisodeThumbsLookAtMs = 0L
-    @Volatile internal var nextEpisodeThumbsFailedFor: String? = null
     val exoPlayer: ExoPlayer?
         get() = _exoPlayer
     @Volatile var videoAspectRatio: Float = 0f
@@ -585,6 +649,8 @@ class PlayerRuntimeController(
     /** Cancels previous TEXT-track bounce jobs when subtitle delay is adjusted repeatedly. */
     internal var subtitleTimingRefreshJob: Job? = null
     internal var nextEpisodeAutoPlayJob: Job? = null
+    internal var legacyNextRequest: String? = null
+    internal var legacyNextAdvance: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     internal var mixCardPositionMs: Long = 0L
     internal var debridResolveJob: Job? = null
     internal var stillWatchingPromptJob: Job? = null
@@ -804,6 +870,18 @@ class PlayerRuntimeController(
     internal var mpvHardwareDecodeModeSetting: MpvHardwareDecodeMode = MpvHardwareDecodeMode.AUTO_SAFE
     internal var mpvPreferredAudioLanguages: List<String> = emptyList()
     internal var sourceSelectedAutomatically = navigationArgs.sourceSelectedAutomatically
+    internal val cinemaRuntimeOrigin = com.nuvio.tv.core.player.CinemaRuntimeOrigin(cinemaGrant)
+    internal var cinemaCancelledNextVideoId: String? = null
+    internal var cinemaRuntimeAnswer: com.nuvio.tv.core.player.AutoPlaySelection.CinemaFallbackAnswer? = null
+    internal val cinemaRuntimeOffer = MutableStateFlow<com.nuvio.tv.core.player.AutoPlaySelection.CinemaFallbackOffer?>(null)
+    internal fun respondCinemaRuntime(offer: com.nuvio.tv.core.player.AutoPlaySelection.CinemaFallbackOffer, accepted: Boolean) {
+        if (cinemaRuntimeAnswer?.respond(offer, accepted) == true) cinemaRuntimeOffer.value = null
+    }
+    internal fun cancelCinemaRuntimeOffer() {
+        cinemaRuntimeAnswer?.cancel()
+        cinemaRuntimeAnswer = null
+        cinemaRuntimeOffer.value = null
+    }
     internal var currentStreamBingeGroup: String? = navigationArgs.bingeGroup
     internal var recordedPluginPlayIdentity: String? = null
     // Per-device delay + current stream's behaviorHints.audioDelayMs + the user's tweak on that stream.
@@ -1096,12 +1174,15 @@ class PlayerRuntimeController(
     internal var lastLoggedVideoTrackSignature: String? = null
 
     internal var episodeStreamsJob: Job? = null
+    internal var episodeStreamsActiveRequestKey: String? = null
+    internal var episodeStreamsActiveManualSelection: Boolean = true
+    internal var episodeStreamsAdvanceSignal: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     internal var episodeStreamsCacheRequestKey: String? = null
     internal val streamCacheKey: String?
         get() {
             val type = contentType?.lowercase()
             val vid = currentVideoId
-            return if (type.isNullOrBlank() || vid.isNullOrBlank()) null else "$type|$vid"
+            return if (!allowsSharedTimeline || type.isNullOrBlank() || vid.isNullOrBlank()) null else "$type|$vid"
         }
 
     init {
@@ -1110,11 +1191,13 @@ class PlayerRuntimeController(
         // was a fire-and-forget coroutine that raced against initializePlayer(),
         // causing the resume seek to be silently lost when ExoPlayer's STATE_READY
         // fired before the DB read completed.
-        observeSubtitleSettings()
-        if (contentType.equals("cloud", ignoreCase = true)) {
-            initializeCloudPlaybackSequence()
-        } else {
-            fetchMetaDetails(contentId, contentType)
+        if (!hasRestrictedFilmCut || playbackProfileCurrent()) {
+            observeSubtitleSettings()
+            if (contentType.equals("cloud", ignoreCase = true)) {
+                initializeCloudPlaybackSequence()
+            } else {
+                fetchMetaDetails(contentId, contentType)
+            }
         }
         observeBlurUnwatchedEpisodes()
         observeEpisodeOptionsOverlayStyle()

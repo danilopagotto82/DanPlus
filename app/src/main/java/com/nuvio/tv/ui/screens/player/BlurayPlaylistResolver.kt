@@ -38,7 +38,7 @@ internal object BlurayPlaylistResolver {
     data class Clock(val startTicks: Long, val endTicks: Long)
 
     class DiscException(val reason: Reason) : IOException()
-    enum class Reason { DIRECTORY, PLAYLIST, CLIP_INFO, RANGE, TIMEOUT }
+    enum class Reason { DIRECTORY, PLAYLIST, CLIP_INFO, RANGE, TIMEOUT, HEADERS }
 
     private val metadataClient by lazy {
         PlayerPlaybackNetworking.playbackHttpClient.newBuilder()
@@ -206,10 +206,27 @@ internal object BlurayPlaylistResolver {
         throw DiscException(Reason.RANGE)
     }
 
-    private fun request(url: HttpUrl, headers: Map<String, String>): Request.Builder =
-        Request.Builder().url(url).apply {
-            PlayerMediaSourceFactory.sanitizeHeaders(headers).forEach { (name, value) -> header(name, value) }
-            header("Accept-Encoding", "identity")
+    // Preserve valid credentials verbatim (after the existing shared sanitizer).
+    // An invalid credential or header must fail the probe, never silently downgrade
+    // the request. A Unicode Referer URL can be encoded without changing its target.
+    internal fun request(url: HttpUrl, headers: Map<String, String>): Request.Builder =
+        try {
+            Request.Builder().url(url).apply {
+                PlayerMediaSourceFactory.sanitizeHeaders(headers).forEach { (name, value) ->
+                    val normalized = if (name.equals("Referer", ignoreCase = true) &&
+                        value.any { it.code > 126 } && value.none { it.code < 32 || it.code == 127 }
+                    ) {
+                        value.toHttpUrlOrNull()
+                            ?.takeIf { it.username.isEmpty() && it.password.isEmpty() }
+                            ?.toString() ?: throw DiscException(Reason.HEADERS)
+                    } else value
+                    header(name, normalized)
+                }
+                header("Accept-Encoding", "identity")
+            }
+        } catch (_: IllegalArgumentException) {
+            // OkHttp's exception can include the raw header value. Do not propagate it.
+            throw DiscException(Reason.HEADERS)
         }
 
     private suspend fun fetchBytes(url: HttpUrl, headers: Map<String, String>): ByteArray? =

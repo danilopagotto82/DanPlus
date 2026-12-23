@@ -4,6 +4,11 @@ package com.nuvio.tv.ui.screens.detail
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.ui.Alignment
+import androidx.tv.material3.Icon
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyRow
@@ -37,6 +42,7 @@ import com.nuvio.tv.data.repository.TraktRatingOwner
 import com.nuvio.tv.domain.model.Meta
 import com.nuvio.tv.domain.model.Video
 import com.nuvio.tv.ui.components.NuvioDialog
+import com.nuvio.tv.ui.components.SignatureSuccessPulse
 import com.nuvio.tv.ui.screens.scout.ScoutChip
 import com.nuvio.tv.ui.theme.NuvioTheme
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -90,7 +96,7 @@ internal fun TraktPersonalRatingRow(meta: Meta, episodes: List<Video>, viewModel
     val authorization by viewModel.authorization.collectAsStateWithLifecycle(initialValue = null)
     val session = authorization?.takeIf { it.isAuthenticated } ?: return
     val owner = TraktRatingOwner(profile, revision, session.authorizationGeneration)
-    val choices = episodes.filter { (it.season ?: -1) >= 0 && (it.episode ?: 0) > 0 }.distinctBy { it.season to it.episode }
+    val choices = remember(episodes) { episodes.filter { (it.season ?: -1) >= 0 && (it.episode ?: 0) > 0 }.distinctBy { it.season to it.episode } }
     if (meta.apiType != "movie" && choices.isEmpty()) return
 
     val scope = rememberCoroutineScope()
@@ -144,7 +150,10 @@ internal fun TraktPersonalRatingRow(meta: Meta, episodes: List<Video>, viewModel
             }
         } else if (available) {
             if (failed) Text(stringResource(R.string.e05_rating_error), color = NuvioTheme.colors.Error)
-            if (saved) Text(stringResource(R.string.e05_rating_saved))
+            if (saved) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (current != null) Icon(Icons.Default.Star, null, SignatureSuccessPulse(true).size(18.dp), tint = androidx.compose.ui.graphics.Color(0xFFD4AF37))
+                Text(stringResource(R.string.e05_rating_saved))
+            }
             if (target == null) {
                 if (failed) Button(onClick = { attempt++ }) { Text(stringResource(R.string.action_retry)) }
                 else com.nuvio.tv.ui.components.LoadingIndicator()

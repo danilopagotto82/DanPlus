@@ -24,6 +24,11 @@ interface SimklSyncRemote {
     suspend fun fetchActivities(): SimklActivities
     suspend fun fetchAllItems(request: SimklAllItemsRequest): SimklAllItemsResponse
     suspend fun fetchPlayback(): List<SimklPlaybackSession>
+
+    suspend fun fetchActivities(owner: SimklAuthScope?): SimklActivities = fetchActivities()
+    suspend fun fetchAllItems(request: SimklAllItemsRequest, owner: SimklAuthScope?): SimklAllItemsResponse =
+        fetchAllItems(request)
+    suspend fun fetchPlayback(owner: SimklAuthScope?): List<SimklPlaybackSession> = fetchPlayback()
 }
 
 class SimklApiSyncRemote @Inject constructor(
@@ -31,11 +36,20 @@ class SimklApiSyncRemote @Inject constructor(
 ) : SimklSyncRemote {
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false }
 
-    override suspend fun fetchActivities(): SimklActivities = client.execute(
-        SimklApiRequest(SimklHttpMethod.GET, "/sync/activities")
+    override suspend fun fetchActivities(): SimklActivities = fetchActivities(null)
+
+    override suspend fun fetchActivities(owner: SimklAuthScope?): SimklActivities = client.execute(
+        SimklApiRequest(SimklHttpMethod.GET, "/sync/activities"),
+        expectedAuthScope = owner
     ).body.decode()
 
-    override suspend fun fetchAllItems(request: SimklAllItemsRequest): SimklAllItemsResponse {
+    override suspend fun fetchAllItems(request: SimklAllItemsRequest): SimklAllItemsResponse =
+        fetchAllItems(request, null)
+
+    override suspend fun fetchAllItems(
+        request: SimklAllItemsRequest,
+        owner: SimklAuthScope?
+    ): SimklAllItemsResponse {
         val path = request.type?.let { type -> "/sync/all-items/${type.apiValue}" } ?: "/sync/all-items"
         val query = when (request) {
             is SimklAllItemsRequest.Bootstrap -> mapOf(
@@ -56,12 +70,16 @@ class SimklApiSyncRemote @Inject constructor(
             SimklAllItemsRequest.CurrentIds -> mapOf("extended" to "simkl_ids_only")
         }
         return client.execute(
-            SimklApiRequest(SimklHttpMethod.GET, path, query)
+            SimklApiRequest(SimklHttpMethod.GET, path, query),
+            expectedAuthScope = owner
         ).body.decodeAllItems()
     }
 
-    override suspend fun fetchPlayback(): List<SimklPlaybackSession> = client.execute(
-        SimklApiRequest(SimklHttpMethod.GET, "/sync/playback")
+    override suspend fun fetchPlayback(): List<SimklPlaybackSession> = fetchPlayback(null)
+
+    override suspend fun fetchPlayback(owner: SimklAuthScope?): List<SimklPlaybackSession> = client.execute(
+        SimklApiRequest(SimklHttpMethod.GET, "/sync/playback"),
+        expectedAuthScope = owner
     ).body.decode()
 
     private inline fun <reified T> String.decode(): T = json.decodeFromString(this)

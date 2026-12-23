@@ -1008,6 +1008,95 @@ class StreamAutoPlaySelectorTest {
             serverTarget = ServerPlaybackTarget(ServerItemRef("c1", item), mediaSourceId = source)
         )
 
+    @Test fun confirmedCacheWinsWithinQualityModeWithoutChangingFirstStream() {
+        val high = stream("AddonA", url = "https://example.com/high.mkv", name = "2160p REMUX")
+        val cached = stream("AddonB", url = "https://example.com/low.mkv", name = "1080p WEB-DL",
+            cacheState = StreamDebridCacheState.CACHED)
+        assertEquals(cached, AutoPlaySelection.select(listOf(high, cached),
+            baseInputs.copy(mode = StreamAutoPlayMode.QUALITY_RANK), null))
+        assertEquals(high, AutoPlaySelection.select(listOf(high, cached), baseInputs, null))
+        val quality = baseInputs.copy(mode = StreamAutoPlayMode.QUALITY_RANK)
+        assertEquals(high, AutoPlaySelection.select(listOf(high), quality, DebridStreamPreferences()))
+        assertEquals(high, AutoPlaySelection.select(listOf(high, cached), quality,
+            DebridStreamPreferences(preferConfirmedCache = false)))
+    }
+
+    @Test fun explicitCutRejectsWrongUnknownAndUnauthorizedSourcesBeforeCacheRank() {
+        val wrong = stream("AddonA", url = "https://example.com/wrong.mkv", filename = "Example.Film.Theatrical.2160p.mkv",
+            cacheState = StreamDebridCacheState.CACHED)
+        val unknown = stream("AddonA", url = "https://example.com/unknown.mkv", filename = "Example.Film.2160p.mkv")
+        val denied = stream("AddonB", url = "https://example.com/denied.mkv", filename = "Example.Film.Extended.2160p.mkv",
+            cacheState = StreamDebridCacheState.CACHED, bingeGroup = "preferred")
+        val chosen = stream("AddonA", url = "https://example.com/chosen.mkv", filename = "Example.Film.Extended.1080p.mkv")
+        val inputs = baseInputs.copy(mode = StreamAutoPlayMode.QUALITY_RANK, contentName = "Example Film",
+            selectedFilmCut = "EXTENDED", selectedAddons = setOf("AddonA"), preferredBingeGroup = "preferred")
+        assertEquals(chosen, AutoPlaySelection.select(listOf(wrong, unknown, denied, chosen), inputs, null))
+        assertNull(AutoPlaySelection.select(listOf(wrong, unknown, denied), inputs, null))
+        assertNull(AutoPlaySelection.select(listOf(chosen), inputs.copy(mode = StreamAutoPlayMode.MANUAL), null))
+        assertNull(AutoPlaySelection.select(listOf(chosen), inputs.copy(selectedFilmCut = "invalid"), null))
+    }
+
+    @Test fun explicitCutDoesNotBypassRegexOrHardResolutionRequirement() {
+        val chosen = stream("AddonA", url = "https://example.com/chosen.mkv", name = "1080p",
+            filename = "Example.Film.Extended.1080p.mkv", bingeGroup = "preferred")
+        val inputs = baseInputs.copy(mode = StreamAutoPlayMode.REGEX_MATCH, regexPattern = "2160p",
+            contentName = "Example Film", selectedFilmCut = "EXTENDED", preferredBingeGroup = "preferred")
+        assertNull(AutoPlaySelection.select(listOf(chosen), inputs, null))
+        val preferences = DebridStreamPreferences(requiredResolutions =
+            listOf(com.nuvio.tv.domain.model.DebridStreamResolution.P2160))
+        assertNull(AutoPlaySelection.select(listOf(chosen), inputs.copy(mode = StreamAutoPlayMode.QUALITY_RANK), preferences))
+    }
+
+    @Test fun filenameShortcutDoesNotBypassDubbedLanguage() {
+        val unknown = stream("AddonA", url = "https://example.com/unknown.mkv", name = "1080p",
+            filename = "Example.Film.1080p.mkv")
+        assertEquals(unknown, StreamAutoPlaySelector.selectByFilename(listOf(unknown), "Example.Film.1080p.mkv"))
+        assertNull(StreamAutoPlaySelector.selectByFilename(listOf(unknown), "Example.Film.1080p.mkv",
+            languageChoice = PlaybackLanguageChoice.DUBBED, contentName = "Example Film"))
+    }
+
+    @Test fun cutOptionsAndFallbackUseSameAuthorizedPool() {
+        val extended = stream("AddonA", url = "https://example.com/extended.mkv",
+            filename = "Example.Film.Extended.1080p.mkv")
+        val director = stream("AddonA", url = "https://example.com/director.mkv",
+            filename = "Example.Film.Directors.Cut.720p.mkv")
+        val denied = stream("AddonB", url = "https://example.com/denied.mkv",
+            filename = "Example.Film.Theatrical.1080p.mkv")
+        val unknown = stream("AddonA", url = "https://example.com/unknown.mkv",
+            filename = "Example.Film.Remastered.1080p.mkv")
+        val pending = stream("AddonA", infoHash = "pending", filename = "Example.Film.Uncut.2160p.mkv")
+        val rows = listOf(extended, director, denied, unknown, pending)
+        val inputs = baseInputs.copy(mode = StreamAutoPlayMode.QUALITY_RANK, contentName = "Example Film",
+            selectedAddons = setOf("AddonA"))
+        assertEquals(listOf(FilmCut.EXTENDED, FilmCut.DIRECTORS), AutoPlaySelection.availableFilmCuts(rows, inputs, null))
+        val scoped = inputs.copy(selectedFilmCut = "EXTENDED")
+        assertEquals(true, AutoPlaySelection.admitsExplicitFilmCut(extended, scoped, null))
+        assertEquals(false, AutoPlaySelection.admitsExplicitFilmCut(director, scoped, null))
+        assertEquals(false, AutoPlaySelection.admitsExplicitFilmCut(denied, scoped, null))
+        assertEquals(false, AutoPlaySelection.admitsExplicitFilmCut(unknown, scoped, null))
+        assertEquals(emptyList<FilmCut>(), AutoPlaySelection.availableFilmCuts(rows,
+            inputs.copy(mode = StreamAutoPlayMode.MANUAL), null))
+    }
+
+    @Test fun explicitCutPrefersCacheAcrossGroupsButBingeOnlyRemainsScoped() {
+        val group = stream("AddonA", url = "https://example.com/group.mkv", name = "2160p REMUX",
+            filename = "Example.Film.Extended.2160p.mkv", bingeGroup = "old-group")
+        val cached = stream("AddonB", url = "https://example.com/cached.mkv", name = "1080p WEB-DL",
+            filename = "Example.Film.Extended.1080p.mkv", cacheState = StreamDebridCacheState.CACHED)
+        val inputs = baseInputs.copy(mode = StreamAutoPlayMode.QUALITY_RANK, contentName = "Example Film",
+            selectedFilmCut = "EXTENDED", preferredBingeGroup = "old-group")
+        assertEquals(cached, AutoPlaySelection.select(listOf(group, cached), inputs, null))
+        assertEquals(group, AutoPlaySelection.select(listOf(group, cached), inputs, null, bingeGroupOnly = true))
+    }
+
+    @Test fun explicitCutDoesNotStartUnconfirmedTorrent() {
+        val pending = stream("AddonA", name = "1080p", infoHash = "abc123",
+            filename = "Example.Film.Extended.1080p.mkv")
+        val inputs = baseInputs.copy(mode = StreamAutoPlayMode.QUALITY_RANK,
+            contentName = "Example Film", selectedFilmCut = "EXTENDED")
+        assertNull(AutoPlaySelection.select(listOf(pending), inputs, null))
+    }
+
     private fun stream(
         addonName: String,
         url: String? = null,

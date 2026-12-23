@@ -51,8 +51,30 @@ class BackupStores @Inject internal constructor(
             }
         }
 
-    internal suspend fun collectOnline(profiles: Set<Int>, credentials: Boolean): Map<BackupPart, List<BackupEntry>> =
-        collect(profiles, credentials)
+    internal suspend fun collectIndividualOnline(slot: Int, credentials: Boolean): Map<BackupPart, List<BackupEntry>> =
+        collect(listOf(slot), credentials, individual = true)
+
+    internal fun deviceProfileNames(): Map<String,String> = profileManager.profiles.value.mapNotNull { profile ->
+        profile.serverProfileId?.takeIf { it.isNotBlank() }?.let { it to profile.name }
+    }.toMap()
+
+    internal suspend fun collectDevice(profiles: Set<Int>): List<BackupEntry> {
+        return BackupCatalog.stores.filter(DeviceBackupDocument::includes).flatMap { spec ->
+            when (spec.kind) {
+                BackupStoreKind.PROFILE_STORE -> profiles.mapNotNull { profile ->
+                    val values = factory.get(profile, spec.name).data.first().toBackupValues()
+                    require(BackupCatalog.profileStoreFileName(spec.name,profile) !in factory.corruptedFileNames)
+                    DeviceBackupDocument.select(BackupEntry(spec.kind,spec.name,profile,values), profiles)
+                }
+                BackupStoreKind.BOX_STORE -> {
+                    val store = checkNotNull(restoreLocal.boxStore(spec.name))
+                    listOfNotNull(DeviceBackupDocument.select(
+                        BackupEntry(spec.kind,spec.name,values=store.data.first().toBackupValues()), profiles))
+                }
+                else -> emptyList()
+            }
+        }
+    }
 
     internal fun validateOnlineCredentials(entries: List<BackupEntry>) {
         entries.filter { it.kind == BackupStoreKind.PROTECTED }.forEach { entry ->
@@ -67,15 +89,17 @@ class BackupStores @Inject internal constructor(
         }
     }
 
-    private suspend fun collect(profileIds: Collection<Int>, onlineCredentials: Boolean?): Map<BackupPart, List<BackupEntry>> {
+    private suspend fun collect(profileIds: Collection<Int>, onlineCredentials: Boolean?,
+        individual: Boolean = false): Map<BackupPart, List<BackupEntry>> {
         val result = linkedMapOf<BackupPart, MutableList<BackupEntry>>()
         fun add(part: BackupPart, entry: BackupEntry) {
             val kept = if (onlineCredentials == null) BackupCatalog.localExport(part, entry) else entry
             if (kept != null) result.getOrPut(part) { mutableListOf() } += kept
         }
 
-        val specs = if (onlineCredentials == null) BackupCatalog.stores else
-            BackupCatalog.stores.filter { OnlineBackupDocument.includes(it, onlineCredentials) }
+        val specs = BackupCatalog.stores.filter { !BackupCatalog.localOnlyStore(it.name) &&
+            (!individual || IndividualBackupDocument.includes(it)) &&
+            (onlineCredentials == null || OnlineBackupDocument.includes(it, onlineCredentials)) }
         specs.forEach { spec ->
             when (spec.kind) {
                 BackupStoreKind.PROFILE_STORE -> profileIds.forEach { profileId ->
@@ -163,7 +187,8 @@ class BackupStores @Inject internal constructor(
             val partEntries = if (part == BackupPart.SETTINGS) otherSettings else entries[part].orEmpty()
             partEntries.forEach { entry ->
                 try {
-                    if (write(part, entry, signedIn, restoredProfiles)) written++
+                    if (!BackupCatalog.newRestoreAllowed(entry)) failed++
+                    else if (write(part, entry, signedIn, restoredProfiles)) written++
                 } catch (error: Exception) {
                     failed++
                 }
@@ -183,8 +208,12 @@ class BackupStores @Inject internal constructor(
                     failed++
                     continue
                 }
+                val portable = portableCinemaValues(entry.values)
+                // A legacy technical-only entry is not a successful portable restore.
+                if (portable != entry.values) failed++
+                if (portable.isEmpty()) continue
                 try {
-                    if (write(BackupPart.SETTINGS, entry.copy(profileId = target), signedIn, restoredProfiles)) written++
+                    if (write(BackupPart.SETTINGS, entry.copy(profileId = target, values = portable), signedIn, restoredProfiles)) written++
                     else failed++
                 } catch (_: Exception) {
                     failed++
@@ -218,6 +247,8 @@ class BackupStores @Inject internal constructor(
         keys: Set<PortableKey>,
         current: () -> Unit
     ) {
+        require(entries.values.flatten().all(BackupCatalog::newRestoreAllowed))
+        require(keys.none { BackupCatalog.localOnlyStore(it.store) })
         val planned = entries.values.flatten().groupBy { Triple(it.kind, it.store, it.profileId) }.values.mapNotNull { group ->
             val entry = group.first().copy(values = group.flatMap { it.values.entries }.associate { it.toPair() })
             if (entry.store == "debrid_settings" && "real_debrid_api_key" in entry.values) {
@@ -233,7 +264,7 @@ class BackupStores @Inject internal constructor(
                 entry.copy(text = merged)
             } else entry
         }
-        if (entries.isEmpty()) throw OnlineBackupEmptySelection()
+        if (planned.isEmpty()) throw OnlineBackupEmptySelection()
         restoreLocal.apply(binding, planned, current)
     }
 
@@ -242,6 +273,7 @@ class BackupStores @Inject internal constructor(
         source: com.nuvio.tv.domain.model.UserProfile,
         destinations: List<com.nuvio.tv.domain.model.UserProfile>,
         selected: Set<PortableKey>,
+        visualGroups: Set<VisualShareGroup>,
         replace: Boolean,
         trackCommit: suspend (Int, suspend () -> Unit) -> Unit,
         current: () -> Unit
@@ -249,10 +281,16 @@ class BackupStores @Inject internal constructor(
         current()
         val targets = keyShareTargets(slots, source.id to source.serverProfileId,
             destinations.map { it.id to it.serverProfileId })
-        require(selected.isNotEmpty() && selected.none(PortableKey::global))
+        require((selected.isNotEmpty() || visualGroups.isNotEmpty()) && selected.none(PortableKey::global))
+        require(selected.none { BackupCatalog.localOnlyStore(it.store) })
         val binding = RestoreBinding(owner, slots)
         val fieldGroups = selected.filter { it.field != null }.groupBy(PortableKey::store)
         val sourceFields = fieldGroups.keys.associateWith { factory.get(source.id, it).data.first().toBackupValues() }
+        val visualSource = visualGroups.associateWith { group ->
+            factory.get(source.id, group.store).data.first().toBackupValues().also {
+                require(BackupCatalog.profileStoreFileName(group.store, source.id) !in factory.corruptedFileNames)
+            }
+        }
         val askKeys = selected.filterTo(mutableSetOf()) { it.ask != null }
         val askSource = if (askKeys.isEmpty()) null else readOnlineCredential(protected("scout_ask_keys"), source.id)
         var changed = 0
@@ -282,10 +320,26 @@ class BackupStores @Inject internal constructor(
                         entries += BackupEntry(BackupStoreKind.PROTECTED, "scout_ask_keys", target, text = merged)
                     }
                 }
-                if (entries.isNotEmpty()) trackCommit(target) { restoreLocal.apply(binding, entries, current) }
+                val expectedVisual = mutableListOf<BackupEntry>()
+                for (group in visualGroups) {
+                    current()
+                    val local = factory.get(target, group.store).data.first().toBackupValues()
+                    require(BackupCatalog.profileStoreFileName(group.store, target) !in factory.corruptedFileNames)
+                    val sourceValues = visualSource.getValue(group)
+                    // Source must still match the snapshot; do not copy a changed draft.
+                    check(factory.get(source.id, group.store).data.first().toBackupValues() == sourceValues)
+                    val chosen = ProfileVisualSharePolicy.changes(group, sourceValues, local, replace)
+                    if (chosen.isEmpty()) continue
+                    require(ProfileVisualPayloadValidation.valid(chosen)) { "Invalid visual configuration" }
+                    val entry = BackupEntry(BackupStoreKind.PROFILE_STORE, group.store, target, chosen)
+                    expectedVisual += entry.copy(values = local.filterKeys { it in chosen })
+                    entries += entry
+                    copied++
+                }
+                if (entries.isNotEmpty()) trackCommit(target) { restoreLocal.apply(binding, entries, current, expectedVisual) }
                 if (entries.any { it.store == "scout_ask_keys" }) askKeyVault.refreshAfterLocalCopy()
                 changed += copied
-                skipped += selected.size - copied
+                skipped += selected.size + visualGroups.size - copied
             } catch (error: kotlinx.coroutines.CancellationException) {
                 throw error
             } catch (_: OnlineBackupRollbackFailed) {
@@ -305,6 +359,7 @@ class BackupStores @Inject internal constructor(
         signedIn: Boolean,
         restoredProfiles: MutableSet<Int>
     ): Boolean {
+        require(BackupCatalog.newRestoreAllowed(entry))
         val spec = BackupCatalog.spec(entry.kind, entry.store) ?: return false
         when (entry.kind) {
             BackupStoreKind.PROFILE_STORE -> {

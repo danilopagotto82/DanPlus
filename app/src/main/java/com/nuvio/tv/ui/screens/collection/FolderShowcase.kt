@@ -143,19 +143,31 @@ internal fun FolderShowcase(
     onWatch: (MetaPreview, String) -> Unit,
     onOpen: (MetaPreview, String) -> Unit,
     actionFocus: FocusRequester,
-    returnFocus: FocusRequester?
+    returnFocus: FocusRequester?,
+    signatureTitle: String? = null,
+    signatureBackdrop: String? = null,
+    signatureLogo: String? = null,
+    signatureDescription: String? = null
 ) {
     val colors = NuvioTheme.colors
     val tones = cinematicTones()
     val context = LocalContext.current
     val shape = RoundedCornerShape(NuvioTheme.radii.xl)
-    val image = item.backdropUrl?.takeIf(String::isNotBlank)
-    val request = remember(context, image) {
-        image?.let { ImageRequest.Builder(context).data(sizedHomeArtworkUrl(it, 780)).size(780, 440).build() }
+    val personal = com.nuvio.tv.ui.components.rememberPersonalArtwork(item.id,item.type,item.imdbId)
+    val originalBackdrop = item.backdropUrl?.takeIf(String::isNotBlank)
+    val image = personal.collectionBackdrop(signatureBackdrop,originalBackdrop)
+    val request = remember(context, image, originalBackdrop) {
+        image?.let { url ->
+            ImageRequest.Builder(context).data(sizedHomeArtworkUrl(url, 780)).size(780, 440).apply {
+                originalBackdrop?.takeIf { it != url }?.let {
+                    memoryCacheKeyExtras(mapOf(com.nuvio.tv.core.image.CustomPosterFallbackInterceptor.FALLBACK_URL_KEY to sizedHomeArtworkUrl(it, 780)))
+                }
+            }.build()
+        }
     }
     Box(
         Modifier.fillMaxWidth().padding(horizontal = NuvioTheme.spacing.xxxl)
-            .height(270.dp).clip(shape).background(tones.base)
+            .height(if (signatureTitle != null) 300.dp else 270.dp).clip(shape).background(tones.base)
             .border(1.dp, colors.Secondary.copy(alpha = .35f), shape)
     ) {
         CollectionFeatureArtwork(request, tones.base,
@@ -173,10 +185,26 @@ internal fun FolderShowcase(
             verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
         ) {
             Column(Modifier.fillMaxWidth(.68f), verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)) {
-                FolderTitleArtwork(item, logoHeight = 64.dp)
+                if (signatureTitle != null) {
+                    val thematicLogo = signatureLogo?.takeIf(String::isNotBlank)
+                    var themeLogoLoaded by remember(thematicLogo) { mutableStateOf(false) }
+                    Box(Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.CenterStart) {
+                        if (!themeLogoLoaded) Text(signatureTitle, color = colors.Secondary,
+                            style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (thematicLogo != null) AsyncImage(model = thematicLogo, contentDescription = signatureTitle,
+                            modifier = Modifier.matchParentSize(), contentScale = ContentScale.Fit,
+                            alignment = Alignment.CenterStart, onSuccess = { themeLogoLoaded = true }, onError = { themeLogoLoaded = false })
+                    }
+                    signatureDescription?.takeIf { it.isNotBlank() }?.let {
+                        Text(it, color = Color.White, style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    Text(item.name, color = Color.White, style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                } else FolderTitleArtwork(item, logoHeight = 64.dp)
                 MediaMetadataChips(item, onArtwork = true)
                 MediaGenres(item.genres, onArtwork = true)
-                item.description?.takeIf { it.isNotBlank() }?.let {
+                item.description?.takeIf { signatureTitle == null && it.isNotBlank() }?.let {
                     MediaSynopsis(item.name, it, color = Color.White)
                 }
             }
@@ -201,7 +229,17 @@ private fun FolderTitleArtwork(
     centered: Boolean = false,
     preferredLogo: String? = null
 ) {
-    val logo = preferredLogo ?: item.logo?.takeIf(String::isNotBlank)
+    val context = LocalContext.current
+    val originalLogo = preferredLogo ?: item.logo?.takeIf(String::isNotBlank)
+    val personal = com.nuvio.tv.ui.components.rememberPersonalArtwork(item.id,item.type,item.imdbId)
+    val logo = personal.preview(com.nuvio.tv.core.tmdb.ArtworkKind.LOGO,originalLogo)
+    val request = remember(context,logo,originalLogo) {
+        logo?.let { url -> ImageRequest.Builder(context).data(sizedHomeArtworkUrl(url,500)).apply {
+            originalLogo?.takeIf { it.isNotBlank() && it != url }?.let {
+                memoryCacheKeyExtras(mapOf(com.nuvio.tv.core.image.CustomPosterFallbackInterceptor.FALLBACK_URL_KEY to sizedHomeArtworkUrl(it,500)))
+            }
+        }.build() }
+    }
     var loaded by remember(logo, item.id, item.apiType) { mutableStateOf(false) }
     val alignment = if (centered) Alignment.Center else Alignment.CenterStart
     Box(Modifier.fillMaxWidth().heightIn(min = logoHeight), contentAlignment = alignment) {
@@ -212,7 +250,7 @@ private fun FolderTitleArtwork(
         }
         if (logo != null) {
             AsyncImage(
-                model = sizedHomeArtworkUrl(logo, 500),
+                model = request,
                 contentDescription = item.name,
                 modifier = Modifier.matchParentSize(),
                 contentScale = ContentScale.Fit,

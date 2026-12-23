@@ -114,7 +114,7 @@ data class ClipResult(
 object FormatCheckVerdicts {
     fun skippedAfterAppClosed(clipId: String) = ClipResult(
         clipId = clipId,
-        verdict = FormatVerdict.FAILED,
+        verdict = FormatVerdict.NOT_TESTED,
         settingNotes = listOf(FormatSettingNote.CLOSED_APP_LAST_RUN)
     )
 
@@ -179,7 +179,10 @@ sealed interface FormatSuggestion {
 object FormatCheckSuggestions {
     fun from(results: List<ClipResult>, clips: List<FormatClip> = FormatCheckCatalog.clips): List<FormatSuggestion> {
         val byId = results.associateBy { it.clipId }
-        fun allFailed(of: List<FormatClip>) = of.isNotEmpty() && of.all { byId[it.id]?.verdict == FormatVerdict.FAILED }
+        fun allFailed(of: List<FormatClip>) = of.isNotEmpty() && of.all { clip ->
+            byId[clip.id]?.let { it.verdict == FormatVerdict.FAILED &&
+                FormatSettingNote.CLOSED_APP_LAST_RUN !in it.settingNotes } == true
+        }
 
         fun sentOnHdmi(clip: FormatClip) = clip.questionWhenDecoded == null || byId[clip.id]?.passthrough != false
 

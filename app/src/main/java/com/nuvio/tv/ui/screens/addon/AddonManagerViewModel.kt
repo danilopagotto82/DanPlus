@@ -47,6 +47,7 @@ import com.nuvio.tv.domain.model.ExperienceMode
 import com.nuvio.tv.domain.model.TmdbCollectionSource
 import com.nuvio.tv.domain.model.TmdbCollectionSourceType
 import com.nuvio.tv.domain.model.TraktCollectionSource
+import com.nuvio.tv.domain.model.ScoutThemeCollectionSource
 import com.nuvio.tv.domain.model.enabledAddons
 import com.nuvio.tv.domain.repository.AddonRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -97,6 +98,8 @@ class AddonManagerViewModel @Inject constructor(
     }
 
     private var server: AddonConfigServer? = null
+    private var qrOwner: com.nuvio.tv.data.local.CollectionOwner? = null
+    @Volatile private var qrSessionId: String? = null
     private val logoBytes: ByteArray? by lazy { context.readAppLogoBytes() }
     private var homeCatalogOrderKeys: List<String> = emptyList()
     private var disabledHomeCatalogKeys: Set<String> = emptySet()
@@ -108,6 +111,13 @@ class AddonManagerViewModel @Inject constructor(
         observeHealth()
         observeCatalogPreferences()
         observeCollections()
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(profileManager.activeProfileId, profileManager.profileSelectionRevision,
+                profileManager.activeProfileReady, profileManager.profiles) { _, _, _, _ -> Unit }.collect {
+                val owner = qrOwner
+                if (owner != null && !collectionsDataStore.collectionOwnerCurrent(owner)) stopQrMode()
+            }
+        }
     }
 
     private fun observeHealth() {
@@ -297,11 +307,19 @@ class AddonManagerViewModel @Inject constructor(
         }
 
         stopServerInternal()
+        val owner = collectionsDataStore.captureCollectionOwner() ?: return
+        val sessionId = java.util.UUID.randomUUID().toString()
+        qrOwner = owner
+        qrSessionId = sessionId
+        _uiState.update { it.copy(pendingChange = null) }
 
         server = AddonConfigServer.startOnAvailablePort(
             context = context,
             webConfigMode = webConfigMode,
             currentPageStateProvider = {
+                check(qrSessionId == sessionId && collectionsDataStore.collectionOwnerCurrent(owner))
+                val scopedCollections = runBlocking { withTimeoutOrNull(5000) { collectionsDataStore.openEditor(owner).collections } }
+                    ?: error("Collection session unavailable")
                 val addons = _uiState.value.installedAddons
                 val orderedCatalogs = buildOrderedCatalogEntries(
                     addons = addons.enabledAddons(),
@@ -319,7 +337,7 @@ class AddonManagerViewModel @Inject constructor(
                         isDisabled = catalog.isDisabled
                     )
                 }
-                val collectionInfos = currentCollections.map { col ->
+                val collectionInfos = scopedCollections.map { col ->
                     val colKey = "collection_${col.id}"
                     CatalogInfo(
                         key = colKey,
@@ -377,6 +395,7 @@ class AddonManagerViewModel @Inject constructor(
                     unifiedCatalogs = (orderedKeys + unseenKeys).mapNotNull { catalogByKey[it] }
                 }
 
+                check(qrSessionId == sessionId && collectionsDataStore.collectionOwnerCurrent(owner))
                 PageState(
                     addons = addons.map { addon ->
                         AddonInfo(
@@ -386,13 +405,19 @@ class AddonManagerViewModel @Inject constructor(
                         )
                     },
                     catalogs = unifiedCatalogs,
-                    collections = collectionsToServerFormat(currentCollections),
+                    collections = collectionsToServerFormat(scopedCollections),
                     disabledCollectionKeys = disabledHomeCatalogKeys
                         .filter { it.startsWith("collection_") },
                     followAddonsOrder = followAddonsOrderEnabled
                 )
             },
-            onChangeProposed = { change -> handleChangeProposed(change) },
+            onChangeProposed = { change ->
+                viewModelScope.launch {
+                    if (qrSessionId == sessionId && collectionsDataStore.collectionOwnerCurrent(owner) &&
+                        _uiState.value.pendingChange == null) handleChangeProposed(change)
+                    else if (qrSessionId == sessionId) server?.rejectChange(change.id)
+                }
+            },
             tmdbMetadataProvider = { request -> fetchTmdbSourceMetadata(request) },
             tmdbSearchProvider = { request -> searchTmdbSources(request) },
             traktMetadataProvider = { request -> fetchTraktSourceMetadata(request) },
@@ -453,6 +478,8 @@ class AddonManagerViewModel @Inject constructor(
     }
 
     private fun stopServerInternal() {
+        qrOwner = null
+        qrSessionId = null
         server?.stop()
         server = null
     }
@@ -641,36 +668,54 @@ class AddonManagerViewModel @Inject constructor(
 
     fun confirmPendingChange() {
         val pending = _uiState.value.pendingChange ?: return
-
+        if (pending.isApplying) return
+        val owner = qrOwner
+        val activeServer = server
+        val sessionId = qrSessionId
+        // Cross-store collection mutations are held before ANY write; no false confirmation.
+        if (owner == null || activeServer == null || sessionId == null ||
+            !collectionsDataStore.collectionOwnerCurrent(owner) || pending.collectionsChanged ||
+            pending.proposedCollectionsJson != null) {
+            activeServer?.rejectChange(pending.changeId)
+            val message = context.getString(if (pending.collectionsChanged || pending.proposedCollectionsJson != null)
+                R.string.collection_web_change_held else R.string.collection_management_conflict)
+            _uiState.update { it.copy(pendingChange = null, error = message, transientMessage = message, transientMessageIsError = true) }
+            return
+        }
+        fun current() = qrSessionId == sessionId && server === activeServer &&
+            collectionsDataStore.collectionOwnerCurrent(owner)
         _uiState.update { it.copy(pendingChange = pending.copy(isApplying = true)) }
 
         viewModelScope.launch {
+            var confirmed = false
+            try {
+            check(current())
             addonRepository.setAddonOrder(pending.proposedUrls)
+            check(current())
             applyCatalogPreferencesFromPending(pending, pending.proposedUrls)
-            if (pending.collectionsChanged && pending.proposedCollectionsJson != null) {
-                try {
-                    val newCollections = parseCollectionsFromJson(pending.proposedCollectionsJson)
-                    collectionsDataStore.setCollections(newCollections)
-                    collectionSyncService.triggerPush()
-                } catch (_: Exception) { }
-            }
+            check(current())
             // Apply disabled collection key changes
             if (pending.proposedDisabledCollectionKeys.isNotEmpty() || disabledHomeCatalogKeys.any { it.startsWith("collection_") }) {
                 val nonCollectionDisabledKeys = disabledHomeCatalogKeys.filter { !it.startsWith("collection_") }
                 val mergedDisabledKeys = nonCollectionDisabledKeys + pending.proposedDisabledCollectionKeys
+                check(current())
                 layoutPreferenceDataStore.setDisabledHomeCatalogKeys(mergedDisabledKeys)
+                check(current())
                 homeCatalogSettingsSyncService.triggerPush()
             }
             // Apply follow addons order change
             if (pending.proposedFollowAddonsOrder != null) {
+                check(current())
                 layoutPreferenceDataStore.setFollowAddonsOrder(pending.proposedFollowAddonsOrder)
             }
-            server?.confirmChange(pending.changeId)
+            check(current())
+            activeServer.confirmChange(pending.changeId)
+            confirmed = true
 
             _uiState.update { it.copy(pendingChange = null) }
 
             delay(2500)
-
+            if (!current()) return@launch
             stopServerInternal()
             _uiState.update {
                 it.copy(
@@ -678,6 +723,16 @@ class AddonManagerViewModel @Inject constructor(
                     qrCodeBitmap = null,
                     serverUrl = null
                 )
+            }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                if (!confirmed) activeServer.rejectChange(pending.changeId)
+                throw cancelled
+            } catch (_: Exception) {
+                if (!confirmed) activeServer.rejectChange(pending.changeId)
+                if (!confirmed && qrSessionId == sessionId) {
+                    val message = context.getString(R.string.collection_management_conflict)
+                    _uiState.update { it.copy(pendingChange = null, error = message, transientMessage = message, transientMessageIsError = true) }
+                }
             }
         }
     }
@@ -782,6 +837,9 @@ class AddonManagerViewModel @Inject constructor(
                         },
                         sources = folder.sources.map { source ->
                             when (source) {
+                                is ScoutThemeCollectionSource -> CollectionSourceInfo(
+                                    provider = "scout_theme", scoutThemeId = source.themeId
+                                )
                                 is AddonCatalogCollectionSource -> CollectionSourceInfo(
                                     provider = "addon",
                                     addonId = source.addonId,

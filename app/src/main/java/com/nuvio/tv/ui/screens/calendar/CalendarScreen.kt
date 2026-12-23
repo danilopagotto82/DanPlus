@@ -165,6 +165,7 @@ private fun CalendarScreenContent(
     val modeFocusRequester = remember { FocusRequester() }
     val filterRequester = remember { FocusRequester() }
     var showFilters by remember(profileId) { mutableStateOf(false) }
+    var radarDismissed by remember(profileId) { mutableStateOf(emptySet<String>()) }
     val scope = rememberCoroutineScope()
     var finding by remember(profileId) { mutableStateOf<CalendarRow?>(null) }
     DisposableEffect(viewModel) {
@@ -225,6 +226,31 @@ private fun CalendarScreenContent(
                 onViewMode = { viewModel.setViewMode(it, formats.firstDayOfWeek) },
                 onWindowDays = viewModel::setWindowDays
             )
+            val radar = uiState.signatureRadar.filterNot { it.key in radarDismissed }
+            if (viewMode == CalendarViewMode.WEEK && uiState.phase == CalendarPhase.READY &&
+                profileId != null && radar.isNotEmpty()) {
+                Text(stringResource(R.string.signature_radar_title),
+                    style = MaterialTheme.typography.labelMedium, color = NuvioTheme.colors.TextSecondary)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    radar.forEach { row ->
+                        val upcoming = row.status.hasBell
+                        val label = if (row.label == CalendarEpisodeLabel.SEASON_PREMIERE)
+                            R.string.signature_radar_season else R.string.signature_radar_episode
+                        Button(onClick = {
+                            radarDismissed = radarDismissed + row.key
+                            open(row)
+                        }, modifier = Modifier.weight(1f)) {
+                            Column {
+                                Text(row.name.orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(stringResource(label) + " / " +
+                                    stringResource(if (upcoming) R.string.signature_radar_upcoming else R.string.signature_radar_available),
+                                    style = MaterialTheme.typography.labelSmall, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
             if (uiState.refreshFailed && uiState.phase == CalendarPhase.READY) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(stringResource(R.string.calendar_sources_partial), style = MaterialTheme.typography.bodySmall)
@@ -639,29 +665,41 @@ private fun CalendarSectionHeading(entry: CalendarHeaderEntry, formats: Calendar
         CalendarSectionKind.NO_DATE ->
             stringResource(R.string.calendar_section_no_date) to stringResource(R.string.calendar_section_no_date_hint)
     }
-    Row(
+    val highlightedDate = entry.kind == CalendarSectionKind.TODAY ||
+        entry.kind == CalendarSectionKind.TOMORROW || entry.kind == CalendarSectionKind.DAY
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = NuvioTheme.spacing.xs, top = NuvioTheme.spacing.md, bottom = NuvioTheme.spacing.xxs),
-        horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
+        verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xs)
     ) {
-        Text(
-            text = main,
-            modifier = Modifier.alignByBaseline(),
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = NuvioTheme.colors.TextPrimary,
-            maxLines = 1
-        )
-        hint?.let {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
+        ) {
             Text(
-                text = it,
+                text = main,
                 modifier = Modifier.alignByBaseline(),
-                style = MaterialTheme.typography.bodySmall,
-                color = NuvioTheme.colors.TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = if (highlightedDate) NuvioTheme.colors.Secondary else NuvioTheme.colors.TextPrimary,
+                maxLines = 1
             )
+            hint?.let {
+                Text(
+                    text = it,
+                    modifier = Modifier.alignByBaseline(),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = if (highlightedDate) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (highlightedDate) NuvioTheme.colors.TextPrimary else NuvioTheme.colors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(40.dp).height(2.dp).background(NuvioTheme.colors.Secondary))
+            Box(Modifier.weight(1f).height(1.dp).background(NuvioTheme.colors.Secondary.copy(alpha = 0.24f)))
         }
     }
 }

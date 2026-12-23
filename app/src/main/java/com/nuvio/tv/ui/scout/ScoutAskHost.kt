@@ -35,12 +35,13 @@ fun ScoutAskHost(isPlayerShowing: Boolean, viewModel: ScoutRatingViewModel = hil
             showing = null
             return@LaunchedEffect
         }
+        showing = null
         if (isPlayerShowing) return@LaunchedEffect
         delay(SETTLE_AFTER_PLAYER_MS)
-        if (viewModel.shouldAsk(target)) showing = target else viewModel.dropAsk()
+        if (viewModel.shouldAsk(target)) showing = target else viewModel.dropAsk(target)
     }
 
-    val target = showing
+    val target = showing?.takeIf { it == pending && !isPlayerShowing }
     if (target == null) {
         if (!isPlayerShowing && pending == null) attendance?.let { ticket ->
             ScoutAttendanceDialog(ticket) { profiles, guest ->

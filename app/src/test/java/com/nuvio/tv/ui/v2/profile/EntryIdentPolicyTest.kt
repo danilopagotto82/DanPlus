@@ -15,6 +15,16 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class EntryIdentPolicyTest {
+    @Test fun danPlusIntroRetriesTransientSurfaceLossWithoutUnboundedWait() {
+        val timeline = com.nuvio.tv.ui.brand.DanPlusIntroTimeline
+        assertTrue(timeline.shouldRetrySurface(0))
+        assertTrue(timeline.shouldRetrySurface(timeline.SurfaceRetryMs - 1))
+        assertFalse(timeline.shouldRetrySurface(timeline.SurfaceRetryMs))
+        assertFalse(timeline.shouldRetrySurface(-1))
+        assertTrue(EntryIdentPolicy.FirstFrameLimitMs + timeline.SeasonalSoundHoldMs +
+            timeline.ExitMs < EntryIdentPolicy.RecoveryTimeoutMs)
+    }
+
     @Test fun stillMarkExitOpacityRunsTheFullExitTime() {
         assertEquals(1f, EntryIdentPolicy.exitOpacity(0L), 0f)
         val halfWay = EntryIdentPolicy.exitOpacity(EntryIdentPolicy.ExitMs / 2)

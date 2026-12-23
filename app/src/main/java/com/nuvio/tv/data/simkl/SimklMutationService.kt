@@ -18,15 +18,27 @@ import kotlinx.serialization.json.Json
 @Singleton
 class SimklMutationService internal constructor(
     private val client: SimklApiClient,
-    private val onMutationCommitted: suspend (SimklMutationReceipt) -> Unit = {}
+    private val authRepository: SimklAuthRepository?,
+    private val onMutationCommitted: suspend (SimklMutationReceipt) -> Unit
 ) {
+    internal constructor(
+        client: SimklApiClient,
+        onMutationCommitted: suspend (SimklMutationReceipt) -> Unit = {}
+    ) : this(client, null, onMutationCommitted)
+
     @Inject
-    constructor(client: SimklApiClient, syncRepository: SimklSyncRepository) : this(
+    constructor(
+        client: SimklApiClient,
+        authRepository: SimklAuthRepository,
+        syncRepository: SimklSyncRepository
+    ) : this(
         client,
+        authRepository,
         { receipt ->
-            syncRepository.commitMutation(receipt)
+            val owner = requireNotNull(receipt.owner)
+            if (!syncRepository.commitMutation(receipt, owner)) throw simklScopeChanged()
             if (receipt.requiresReconciliation) {
-                syncRepository.refreshAsync(TrackingRefreshIntent.INVALIDATED)
+                syncRepository.refreshAsync(TrackingRefreshIntent.INVALIDATED, owner)
             }
         }
     )
@@ -35,7 +47,8 @@ class SimklMutationService internal constructor(
 
     suspend fun moveToList(
         items: Collection<TrackingMediaReference>,
-        destination: TrackingListStatus
+        destination: TrackingListStatus,
+        owner: SimklAuthScope? = authRepository?.currentScope()
     ): TrackingMutationResult {
         val candidates = items.validated()
         if (candidates.isEmpty()) return TrackingMutationResult(attemptedCount = 0)
@@ -45,17 +58,22 @@ class SimklMutationService internal constructor(
                 path = "/sync/add-to-list",
                 body = buildSimklListMutationBody(candidates, destination, json),
                 retryPolicy = SimklRetryPolicy.SYNC_WRITE
-            )
+            ),
+            expectedAuthScope = owner
         )
-        val receipt = response.toListMutationReceipt(candidates, json)
-        onMutationCommitted(receipt)
-        return receipt.result
+        val receipt = response.toListMutationReceipt(candidates, json).copy(owner = owner)
+        return commitReceipt(receipt)
     }
 
-    suspend fun removeFromList(items: Collection<TrackingMediaReference>): TrackingMutationResult =
-        removeFromHistory(items)
+    suspend fun removeFromList(
+        items: Collection<TrackingMediaReference>,
+        owner: SimklAuthScope? = authRepository?.currentScope()
+    ): TrackingMutationResult = removeFromHistory(items, owner)
 
-    suspend fun addToHistory(items: Collection<TrackingHistoryItem>): TrackingMutationResult {
+    suspend fun addToHistory(
+        items: Collection<TrackingHistoryItem>,
+        owner: SimklAuthScope? = authRepository?.currentScope()
+    ): TrackingMutationResult {
         val candidates = items.toList().also { historyItems ->
             require(historyItems.all { item -> item.media.hasResolvableIdentity }) {
                 "Simkl mutation requires a media ID or title for every item"
@@ -68,14 +86,17 @@ class SimklMutationService internal constructor(
                 path = "/sync/history",
                 body = buildSimklHistoryMutationBody(candidates, json),
                 retryPolicy = SimklRetryPolicy.SYNC_WRITE
-            )
+            ),
+            expectedAuthScope = owner
         )
-        val receipt = response.toHistoryMutationReceipt(candidates, json)
-        onMutationCommitted(receipt)
-        return receipt.result
+        val receipt = response.toHistoryMutationReceipt(candidates, json).copy(owner = owner)
+        return commitReceipt(receipt)
     }
 
-    suspend fun removeFromHistory(items: Collection<TrackingMediaReference>): TrackingMutationResult {
+    suspend fun removeFromHistory(
+        items: Collection<TrackingMediaReference>,
+        owner: SimklAuthScope? = authRepository?.currentScope()
+    ): TrackingMutationResult {
         val candidates = items.validated()
         if (candidates.isEmpty()) return TrackingMutationResult(attemptedCount = 0)
         val response = client.execute(
@@ -84,17 +105,17 @@ class SimklMutationService internal constructor(
                 path = "/sync/history/remove",
                 body = buildSimklHistoryRemovalBody(candidates, json),
                 retryPolicy = SimklRetryPolicy.SYNC_WRITE
-            )
+            ),
+            expectedAuthScope = owner
         )
-        val receipt = response.toHistoryRemovalReceipt(candidates, json)
-        onMutationCommitted(receipt)
-        return receipt.result
+        val receipt = response.toHistoryRemovalReceipt(candidates, json).copy(owner = owner)
+        return commitReceipt(receipt)
     }
 
     internal suspend fun scrobble(
         action: TrackingScrobbleAction,
         event: TrackingScrobbleEvent,
-        owner: SimklAuthScope? = null
+        owner: SimklAuthScope? = authRepository?.currentScope()
     ): SimklScrobbleResult {
         require(event.media.hasResolvableIdentity) { "Simkl scrobble requires a media ID or title" }
         require(event.media.kind == TrackingMediaKind.MOVIE || event.media.episode != null) {
@@ -130,6 +151,14 @@ class SimklMutationService internal constructor(
                 "softSuccess=${response.isSoftSuccess} ${event.scrobbleDiagnosticSummary()}"
         )
         return response.toSimklScrobbleResult(action, event, json)
+    }
+
+    private suspend fun commitReceipt(receipt: SimklMutationReceipt): TrackingMutationResult {
+        val owner = receipt.owner
+        if (owner != null && authRepository?.isCurrent(owner) == false) throw simklScopeChanged()
+        onMutationCommitted(receipt)
+        if (owner != null && authRepository?.isCurrent(owner) == false) throw simklScopeChanged()
+        return receipt.result
     }
 
     private fun Collection<TrackingMediaReference>.validated(): List<TrackingMediaReference> =

@@ -2,6 +2,7 @@
 
 package com.nuvio.tv.ui.screens.stream
 
+import com.nuvio.tv.core.player.FilmCut
 import com.nuvio.tv.core.player.PlaybackLanguageChoice
 import com.nuvio.tv.core.util.TtffTrace
 import android.content.Intent
@@ -36,6 +37,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Audiotrack
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -147,6 +151,8 @@ fun StreamScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val showLanguagePicker by viewModel.languagePicker.collectAsStateWithLifecycle()
+    val filmCutOptions by viewModel.filmCutOptions.collectAsStateWithLifecycle()
+    val cinemaFallbackOffer by viewModel.cinemaFallbackOffer.collectAsStateWithLifecycle()
     val playbackScopeExpired by viewModel.playbackScopeExpired.collectAsStateWithLifecycle()
     LaunchedEffect(playbackScopeExpired) { if (playbackScopeExpired) onLanguagePickerDismiss() }
     val mixHasNoSources by viewModel.mixHasNoSources.collectAsStateWithLifecycle()
@@ -208,7 +214,7 @@ fun StreamScreen(
     }
 
     fun openExternalInBrowser(playbackInfo: StreamPlaybackInfo): Boolean {
-        if (!playbackInfo.isExternal) return false
+        if (playbackInfo.filmCutRequestId != null || !playbackInfo.isExternal) return false
         val url = playbackInfo.url?.takeIf { it.isNotBlank() } ?: return false
         val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
             .addCategory(Intent.CATEGORY_BROWSABLE)
@@ -230,7 +236,7 @@ fun StreamScreen(
     }
 
     suspend fun routePlayback(playbackInfo: StreamPlaybackInfo) {
-        if (!viewModel.canHandOffPlayback()) return
+        if (playbackInfo.filmCutRequestId != null || !viewModel.canHandOffPlayback()) return
         if (openExternalInBrowser(playbackInfo)) {
             return
         }
@@ -261,7 +267,17 @@ fun StreamScreen(
     }
 
     suspend fun routeAutoPlay(playbackInfo: StreamPlaybackInfo) {
-        if (!viewModel.canHandOffPlayback()) return
+        if (playbackInfo.filmCutRequestId != null) {
+            if (viewModel.canHandOffFilmCut(playbackInfo)) {
+                viewModel.onInternalPlayerLaunching(restricted = true)
+                onAutoPlayResolved(playbackInfo)
+                viewModel.onEvent(StreamScreenEvent.OnAutoPlayConsumed)
+            } else {
+                viewModel.showFilmCutSourceUnavailable()
+            }
+            return
+        }
+        if (!viewModel.canHandOffPlayback(automatic = true)) return
         if (openExternalInBrowser(playbackInfo)) {
             viewModel.onEvent(StreamScreenEvent.OnAutoPlayConsumed)
             return
@@ -317,6 +333,7 @@ fun StreamScreen(
     }
 
     BackHandler {
+        viewModel.cancelFilmCutRequest()
         onBackPress()
     }
 
@@ -363,6 +380,7 @@ fun StreamScreen(
 
     LaunchedEffect(uiState.autoPlayPlaybackInfo) {
         val playbackInfo = uiState.autoPlayPlaybackInfo ?: return@LaunchedEffect
+        if (!viewModel.canHandOffPlayback(automatic = true)) return@LaunchedEffect
         // User aborted the auto-next chain that navigated here — don't auto-launch; show the list.
         if (viewModel.isAutoNextContinuationAborted()) {
             viewModel.consumeAbortedAutoNextContinuation()
@@ -434,8 +452,35 @@ fun StreamScreen(
     }
 
     if (showLanguagePicker) {
-        PlaybackLanguageDialog(onChoice = viewModel::choosePlaybackLanguage, onDismiss = onLanguagePickerDismiss)
+        BackHandler {
+            viewModel.cancelFilmCutRequest()
+            onLanguagePickerDismiss()
+        }
+        LoadingOverlay(
+            visible = true,
+            backdropUrl = uiState.backdrop ?: uiState.poster,
+            logoUrl = uiState.logo,
+            title = uiState.title,
+            modifier = Modifier.fillMaxSize(),
+            selectionContent = { PlaybackLanguagePanel(onChoice = viewModel::choosePlaybackLanguage) }
+        )
         return
+    }
+
+    if (filmCutOptions.isNotEmpty()) {
+        LoadingOverlay(
+            visible = true,
+            backdropUrl = uiState.backdrop ?: uiState.poster,
+            logoUrl = uiState.logo,
+            title = uiState.title,
+            modifier = Modifier.fillMaxSize(),
+            selectionContent = { FilmCutPanel(cuts = filmCutOptions, onChoice = viewModel::chooseFilmCut) }
+        )
+        return
+    }
+
+    cinemaFallbackOffer?.let { offer ->
+        CinemaFallbackConsentDialog(offer, onAnswer = { viewModel.respondCinemaFallback(offer, it) })
     }
 
     val partyBlocked by viewModel.partyBlocked.collectAsState()
@@ -523,6 +568,7 @@ fun StreamScreen(
                 } else {
                     null
                 },
+                sourceLine = uiState.selectedSourceLine.takeIf { viewModel.languageChoice == PlaybackLanguageChoice.DUBBED },
                 progress = uiState.directAutoPlayProgress,
                 modifier = Modifier.fillMaxSize()
             )
@@ -556,6 +602,7 @@ fun StreamScreen(
                     isLoading = uiState.isLoading,
                     resumeText = resumeText,
                     dubbedManual = !uiState.isLoading && viewModel.languageChoice == PlaybackLanguageChoice.DUBBED,
+                    subtitleManual = !uiState.isLoading && viewModel.languageChoice == PlaybackLanguageChoice.SUBTITLED,
                     error = uiState.error,
                     streams = uiState.filteredStreams,
                     partyFingerprint = viewModel.partyFingerprint,
@@ -867,6 +914,7 @@ private fun RightStreamSection(
     isLoading: Boolean,
     resumeText: String?,
     dubbedManual: Boolean,
+    subtitleManual: Boolean,
     error: String?,
     streams: List<Stream>,
     partyFingerprint: com.nuvio.tv.core.party.PartyFingerprint? = null,
@@ -987,9 +1035,9 @@ private fun RightStreamSection(
         resumeText?.let { text ->
             StreamResumePill(text = text, modifier = Modifier.padding(bottom = NuvioTheme.spacing.sm))
         }
-        if (dubbedManual) {
+        if (dubbedManual || subtitleManual) {
             Text(
-                text = stringResource(R.string.playback_language_dubbed_fallback),
+                text = stringResource(if (subtitleManual) R.string.dp401_sub else R.string.playback_language_dubbed_fallback),
                 style = MaterialTheme.typography.bodySmall,
                 color = NuvioTheme.colors.TextSecondary,
                 modifier = Modifier.padding(bottom = NuvioTheme.spacing.sm)
@@ -1574,7 +1622,10 @@ private fun StreamCard(
                     style = MaterialTheme.typography.titleMedium.copy(
                         textDirection = streamName.contentTextDirection()
                     ),
-                    color = NuvioTheme.colors.TextPrimary
+                    fontWeight = FontWeight.SemiBold,
+                    color = NuvioTheme.colors.TextPrimary,
+                    maxLines = if (isFocused) Int.MAX_VALUE else 2,
+                    overflow = TextOverflow.Ellipsis
                 )
 
                 stream.pluginSourceName?.takeIf { it.isNotBlank() && it != stream.addonName }?.let { sourceName ->
@@ -1628,7 +1679,9 @@ private fun StreamCard(
                             style = MaterialTheme.typography.bodySmall.copy(
                                 textDirection = description.contentTextDirection()
                             ),
-                            color = NuvioTheme.extendedColors.textSecondary
+                            color = NuvioTheme.extendedColors.textSecondary,
+                            maxLines = if (isFocused) Int.MAX_VALUE else 3,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -1651,6 +1704,7 @@ private fun StreamCard(
 
             if (showAddonLogo) {
                 Column(
+                    modifier = Modifier.widthIn(max = 112.dp),
                     horizontalAlignment = Alignment.End
                 ) {
                     if (addonLogoModel != null) {
@@ -1673,8 +1727,9 @@ private fun StreamCard(
                         style = MaterialTheme.typography.labelSmall.copy(
                             textDirection = stream.addonName.contentTextDirection()
                         ),
-                        color = NuvioTheme.extendedColors.textTertiary,
-                        maxLines = 1
+                        color = NuvioTheme.extendedColors.textSecondary,
+                        maxLines = if (isFocused) Int.MAX_VALUE else 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -1713,34 +1768,134 @@ internal fun StreamResultSurface(
 }
 
 @Composable
-private fun PlaybackLanguageDialog(
-    onChoice: (PlaybackLanguageChoice) -> Unit,
-    onDismiss: () -> Unit
-) {
+private fun FilmCutPanel(cuts: List<FilmCut>, onChoice: (FilmCut?) -> Unit) {
     val firstChoice = remember { FocusRequester() }
-    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier.width(400.dp)
-                .clip(RoundedCornerShape(NuvioTheme.radii.xl))
-                .background(NuvioTheme.colors.BackgroundCard)
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(stringResource(R.string.playback_language_title), style = MaterialTheme.typography.headlineSmall)
-            com.nuvio.tv.ui.components.PanelActionRow(
-                label = stringResource(R.string.playback_language_dubbed),
-                onClick = { onChoice(PlaybackLanguageChoice.DUBBED) },
-                focusRequester = firstChoice
-            )
-            com.nuvio.tv.ui.components.PanelActionRow(
-                label = stringResource(R.string.playback_language_subtitled),
-                onClick = { onChoice(PlaybackLanguageChoice.SUBTITLED) }
-            )
-            com.nuvio.tv.ui.components.PanelActionRow(
-                label = stringResource(R.string.playback_language_default),
-                onClick = { onChoice(PlaybackLanguageChoice.DEFAULT) }
-            )
-            LaunchedEffect(Unit) { firstChoice.requestFocus() }
+    Column(
+        modifier = Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xE9212327))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            stringResource(R.string.film_cut_title),
+            style = MaterialTheme.typography.titleMedium,
+            color = Color(0xFFF3E5AB)
+        )
+        (listOf(null) + cuts).forEachIndexed { index, cut ->
+            val label = when (cut) {
+                null -> R.string.film_cut_automatic
+                FilmCut.THEATRICAL -> R.string.film_cut_theatrical
+                FilmCut.EXTENDED -> R.string.film_cut_extended
+                FilmCut.DIRECTORS -> R.string.film_cut_directors
+                FilmCut.FINAL_CUT -> R.string.film_cut_final
+                FilmCut.UNRATED -> R.string.film_cut_unrated
+                FilmCut.UNCUT -> R.string.film_cut_uncut
+            }
+            Card(
+                onClick = { onChoice(cut) },
+                modifier = Modifier.fillMaxWidth()
+                    .then(if (index == 0) Modifier.focusRequester(firstChoice) else Modifier),
+                colors = CardDefaults.colors(
+                    containerColor = Color(0xFF292B30),
+                    focusedContainerColor = Color(0xFF343138)
+                )
+            ) {
+                Text(stringResource(label), Modifier.padding(horizontal = 12.dp, vertical = 7.dp), color = Color.White)
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        firstChoice.requestFocus()
+    }
+}
+
+@Composable
+private fun PlaybackLanguagePanel(onChoice: (PlaybackLanguageChoice) -> Unit) {
+    val firstChoice = remember { FocusRequester() }
+    val gold = Color(0xFFD4AF37)
+    val champagne = Color(0xFFF3E5AB)
+    val shape = RoundedCornerShape(10.dp)
+    Column(
+        modifier = Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xE9212327))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            stringResource(R.string.playback_language_title),
+            style = MaterialTheme.typography.titleMedium,
+            color = champagne
+        )
+        val choices = listOf(
+            Triple(PlaybackLanguageChoice.DUBBED, R.string.playback_language_dubbed, R.string.playback_language_dubbed_desc),
+            Triple(PlaybackLanguageChoice.SUBTITLED, R.string.playback_language_subtitled, R.string.playback_language_subtitled_desc),
+            Triple(PlaybackLanguageChoice.DEFAULT, R.string.playback_language_default, R.string.playback_language_default_desc)
+        )
+        choices.forEachIndexed { index, (choice, label, description) ->
+            val image = when (choice) {
+                PlaybackLanguageChoice.DUBBED -> Icons.Default.Audiotrack
+                PlaybackLanguageChoice.SUBTITLED -> Icons.Default.Subtitles
+                PlaybackLanguageChoice.DEFAULT -> Icons.Default.Tune
+            }
+            Card(
+                onClick = { onChoice(choice) },
+                modifier = Modifier.fillMaxWidth()
+                    .then(if (index == 0) Modifier.focusRequester(firstChoice) else Modifier),
+                colors = CardDefaults.colors(
+                    containerColor = Color(0xFF292B30),
+                    focusedContainerColor = Color(0xFF343138)
+                ),
+                shape = CardDefaults.shape(shape),
+                border = CardDefaults.border(
+                    border = Border(BorderStroke(1.dp, gold.copy(alpha = 0.35f)), shape = shape),
+                    focusedBorder = Border(BorderStroke(2.dp, gold), shape = shape)
+                ),
+                scale = CardDefaults.scale(focusedScale = 1f, pressedScale = 1f)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(image, contentDescription = null, tint = gold, modifier = Modifier.size(24.dp))
+                    Column {
+                        Text(stringResource(label), color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                        Text(stringResource(description), color = Color(0xFFC8C9CF), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+        LaunchedEffect(Unit) {
+            withFrameNanos { }
+            firstChoice.requestFocus()
+        }
+    }
+}
+
+@Composable
+internal fun CinemaFallbackConsentDialog(
+    offer: com.nuvio.tv.core.player.AutoPlaySelection.CinemaFallbackOffer,
+    onAnswer: (Boolean) -> Unit
+) {
+    val safeFocus = remember(offer) { FocusRequester() }
+    androidx.compose.ui.window.Dialog(onDismissRequest = { onAnswer(false) }) {
+        Column(Modifier.width(440.dp).clip(RoundedCornerShape(NuvioTheme.radii.xl))
+            .background(NuvioTheme.colors.BackgroundCard).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(stringResource(R.string.cinema_ask_title), style = MaterialTheme.typography.headlineSmall,
+                color = NuvioTheme.colors.TextPrimary)
+            Text(stringResource(R.string.cinema_ask_sub), color = NuvioTheme.colors.TextSecondary)
+            val facts = com.nuvio.tv.core.debrid.DirectDebridStreamFilter.factsFor(offer.candidate, offer.preferences)
+            Text(stringResource(R.string.cinema_ask_source, offer.candidate.addonName, facts.resolution.value),
+                color = NuvioTheme.colors.TextPrimary)
+            com.nuvio.tv.ui.components.PanelActionRow(label = stringResource(R.string.cinema_ask_manual),
+                onClick = { onAnswer(false) }, focusRequester = safeFocus)
+            com.nuvio.tv.ui.components.PanelActionRow(label = stringResource(R.string.cinema_ask_accept),
+                onClick = { onAnswer(true) })
+            LaunchedEffect(offer) { safeFocus.requestFocus() }
         }
     }
 }

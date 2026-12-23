@@ -14,7 +14,7 @@ import org.junit.Test
 class LayoutProfileDefaultsTest {
     @Test fun `missing values use new defaults while saved and hydrated choices remain profile scoped`() = runTest {
         val active = MutableStateFlow(1)
-        val manager = mockk<ProfileManager> { every { activeProfileId } returns active }
+        val manager = mockk<ProfileManager> { every { activeProfileId } returns active; every { profileSelectionRevision } returns MutableStateFlow(0L); every { profiles } returns MutableStateFlow(emptyList()) }
         val factory = mockk<ProfileDataStoreFactory>()
         val fresh = MutableStateFlow<Preferences>(emptyPreferences())
         val saved = MutableStateFlow<Preferences>(mutablePreferencesOf(
@@ -46,7 +46,7 @@ class LayoutProfileDefaultsTest {
     }
 
     @Test fun `landscape switch stored by an earlier version is read as home only`() = runTest {
-        val manager = mockk<ProfileManager> { every { activeProfileId } returns MutableStateFlow(1) }
+        val manager = mockk<ProfileManager> { every { activeProfileId } returns MutableStateFlow(1); every { profileSelectionRevision } returns MutableStateFlow(0L); every { profiles } returns MutableStateFlow(emptyList()) }
         val factory = mockk<ProfileDataStoreFactory>()
         val legacy = booleanPreferencesKey("modern_landscape_posters_enabled")
         val scope = stringPreferencesKey("landscape_poster_scope")

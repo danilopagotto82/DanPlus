@@ -5,6 +5,7 @@
 
 package com.nuvio.tv.ui.components
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.semantics.Role
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -51,11 +53,12 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.MaterialTheme
@@ -70,6 +73,14 @@ import kotlin.math.abs
 import kotlin.math.exp
 import com.nuvio.tv.ui.screens.ambient.AmbientDialogEffect
 
+/** Manual reading step, bounded by the measured viewport. */
+internal fun inlineSynopsisScrollDelta(position: Int, maximum: Int, direction: Int, step: Int): Int {
+    if (maximum <= 0 || maximum == Int.MAX_VALUE || position !in 0..maximum ||
+        (direction != -1 && direction != 1) || step <= 0) return 0
+    return (position.toLong() + direction.toLong() * step)
+        .coerceIn(0L, maximum.toLong()).toInt() - position
+}
+
 @Composable
 fun SynopsisDescription(
     description: String,
@@ -80,12 +91,24 @@ fun SynopsisDescription(
     upFocusRequester: FocusRequester? = null,
     downFocusRequester: FocusRequester? = null,
     onFocused: () -> Unit = {},
-    onTruncationChanged: (Boolean) -> Unit = {}
+    onTruncationChanged: (Boolean) -> Unit = {},
+    inlineExpanded: Boolean = false,
+    inlineExpandedMaxLines: Int = maxLines,
+    inlineScrollState: ScrollState? = null,
+    onInlineExpandedChange: ((Boolean) -> Unit)? = null
 ) {
     var isFocused by remember { mutableStateOf(false) }
     var isTruncated by rememberSaveable(description, maxLines) { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
     val highlightInset = 12.dp
+    val expanded = inlineExpanded && inlineScrollState != null && onInlineExpandedChange != null
+    val descriptionStyle = MaterialTheme.typography.bodyMedium.copy(
+        textDirection = description.contentTextDirection()
+    )
+    val density = LocalDensity.current
+    val lineHeight = if (descriptionStyle.lineHeight.isSpecified) descriptionStyle.lineHeight
+        else descriptionStyle.fontSize * 1.35f
+    val expandedHeight = with(density) { lineHeight.toDp() * inlineExpandedMaxLines.coerceAtLeast(maxLines) }
 
     LaunchedEffect(isTruncated) {
         onTruncationChanged(isTruncated)
@@ -104,8 +127,9 @@ fun SynopsisDescription(
                         }
                     )
                     .onFocusChanged {
-                        isFocused = it.isFocused
-                        if (it.isFocused) onFocused()
+                        isFocused = it.hasFocus
+                        if (it.hasFocus) onFocused()
+                        else if (expanded) onInlineExpandedChange?.invoke(false)
                     }
                     .background(
                         color = if (isFocused) {
@@ -128,7 +152,13 @@ fun SynopsisDescription(
                     .clickable(
                         interactionSource = interactionSource,
                         indication = null,
-                        onClick = onShowFullDescription
+                        onClick = {
+                            if (inlineScrollState != null && onInlineExpandedChange != null) {
+                                onInlineExpandedChange(!expanded)
+                            } else {
+                                onShowFullDescription()
+                            }
+                        }
                     )
                     .semantics { role = Role.Button }
                     .padding(horizontal = highlightInset, vertical = 8.dp)
@@ -137,16 +167,25 @@ fun SynopsisDescription(
             }
         )
     ) {
-        AutoScrollingText(
-            text = description,
-            style = MaterialTheme.typography.bodyMedium.copy(
-                textDirection = description.contentTextDirection()
-            ),
-            color = NuvioTheme.colors.TextPrimary,
-            maxLines = maxLines,
-            autoScrollEnabled = true,
-            onOverflowChanged = { isTruncated = it }
-        )
+        if (expanded && inlineScrollState != null) {
+            Text(
+                text = description,
+                style = descriptionStyle,
+                color = NuvioTheme.colors.TextPrimary,
+                modifier = Modifier.fillMaxWidth()
+                    .heightIn(max = expandedHeight)
+                    .verticalScroll(inlineScrollState, enabled = false)
+            )
+        } else {
+            AutoScrollingText(
+                text = description,
+                style = descriptionStyle,
+                color = NuvioTheme.colors.TextPrimary,
+                maxLines = maxLines,
+                autoScrollEnabled = true,
+                onOverflowChanged = { isTruncated = it }
+            )
+        }
     }
 }
 

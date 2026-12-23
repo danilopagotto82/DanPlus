@@ -94,7 +94,7 @@ class E07AResourceTest(unittest.TestCase):
         for file in (ROOT / "app/src").glob("*/res/values*/strings.xml"):
             if file != RES / "values/strings.xml":
                 self.assertIsNone(ET.parse(file).find("string[@name='app_name']"), file)
-        self.assertEqual("Descubra-me", text_of(self.brazil["string", "scout_title"]))
+        self.assertEqual("Para Você", text_of(self.brazil["string", "scout_title"]))
         self.assertEqual("DanPlus", text_of(self.brazil["string", "cd_nuvio_logo"]))
         for qualifier in (self.default, self.brazil):
             for (_, name), resource in qualifier.items():

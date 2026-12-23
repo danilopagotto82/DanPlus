@@ -172,13 +172,13 @@ object DirectDebridStreamFilter {
         matchedStreams: List<Pair<Stream, StreamFacts>>,
         preferences: DebridStreamPreferences
     ): List<Pair<Stream, StreamFacts>> {
-        // Cached streams always sort above CHECKING/UNKNOWN entries; the sort
-        // is stable, so relative order within each cache bucket is preserved.
+        // Cache priority is stable and optional. Eligibility and limits remain unchanged.
+        fun priority(stream: Stream) = if (preferences.preferConfirmedCache) cachedRank(stream) else 0
         val orderedStreams = if (preferences.sortCriteria.isEmpty()) {
-            matchedStreams.sortedBy { (stream, _) -> cachedRank(stream) }
+            matchedStreams.sortedBy { (stream, _) -> priority(stream) }
         } else {
             matchedStreams.sortedWith { left, right ->
-                val byCache = cachedRank(left.first).compareTo(cachedRank(right.first))
+                val byCache = priority(left.first).compareTo(priority(right.first))
                 if (byCache != 0) byCache
                 else compareFacts(left.second, right.second, preferences.sortCriteria)
             }
@@ -253,6 +253,12 @@ object DirectDebridStreamFilter {
         return true
     }
 
+    /** Explicit Cinema cut admission never relaxes the configured hard filters. */
+    internal fun passesCinemaConstraints(stream: Stream, preferences: DebridStreamPreferences): Boolean {
+        val facts = factsFor(stream, preferences)
+        return facts.matchesFilters(preferences) && passesRequiredSubtitleFilters(facts, preferences)
+    }
+
     /** Exposed for StreamQualityRank so auto-pick shares list exclusion semantics. */
     fun passesExclusionFilters(facts: StreamFacts, preferences: DebridStreamPreferences): Boolean =
         facts.passesExclusions(preferences)
@@ -266,12 +272,28 @@ object DirectDebridStreamFilter {
     }
 
     private val portugueseAudio = Regex(
-        """(?<![\p{L}\d])(?:pt[-_. ]?br|pt|por|portugu[eê]s|portuguese)(?![\p{L}\d])""",
+        """(?<![\p{L}\d])(?:pt[-_. ]?(?:br|pt)|pt|por|portugu[eê]s|portuguese)(?![\p{L}\d])""",
         RegexOption.IGNORE_CASE
     )
     private val brazilianAudio = Regex(
-        """(?<![\p{L}\d])pt[-_. ]?br(?![\p{L}\d])""", RegexOption.IGNORE_CASE
+        """(?<![\p{L}\d])(?:pt[-_. ]?br|brazilian portuguese|portuguese brazilian)(?![\p{L}\d])""", RegexOption.IGNORE_CASE
     )
+    private val europeanAudio = Regex(
+        """(?<![\p{L}\d])(?:pt[-_. ]?pt|european portuguese|portuguese iberian)(?![\p{L}\d])""", RegexOption.IGNORE_CASE
+    )
+    private const val brazilFlag = "\uD83C\uDDE7\uD83C\uDDF7"
+    private const val portugalFlag = "\uD83C\uDDF5\uD83C\uDDF9"
+    // Explicit audio/language and subtitle icons as advertised in addon cards.
+    private val audioMarker = Regex("\uD83C\uDF0D|\uD83C\uDF0E|\uD83C\uDF0F|\uD83C\uDF10|(?i:audio|áudio)\\s*:")
+    private val subtitleMarker = Regex("\uD83D\uDCAC|\uD83D\uDDE8|(?i:subtitles?|legendas?)\\s*:")
+
+    private fun advertisedPortugueseRank(text: String): Int = when {
+        brazilFlag in text || brazilianAudio.containsMatchIn(text) -> 0
+        portugalFlag in text || europeanAudio.containsMatchIn(text) -> 2
+        portugueseAudio.containsMatchIn(text) -> 1
+        else -> Int.MAX_VALUE
+    }
+
     private val languageUrl = Regex("""[a-z][a-z0-9+.-]*://\S+|(?:www\.|magnet:)\S+""", RegexOption.IGNORE_CASE)
     private val subtitleLabel = Regex("""(?i)(?:^|[^\p{L}])(?:subs?(?:titles?)?|legendas?|legendad[oa]s?|vostfr)\b""")
 
@@ -280,8 +302,13 @@ object DirectDebridStreamFilter {
         val resolve = stream.clientResolve
         val raw = resolve?.stream?.raw
         val parsedLanguages = raw?.parsed?.languages.orEmpty()
-        val structured = parsedLanguages.filter { portugueseAudio.matches(it.trim()) }
-        if (structured.any { brazilianAudio.matches(it.trim()) }) return 0
+        val structuredRank = parsedLanguages.map { value ->
+            val token = value.trim()
+            if (portugueseAudio.matches(token) || brazilianAudio.matches(token) ||
+                europeanAudio.matches(token) || token == brazilFlag || token == portugalFlag
+            ) advertisedPortugueseRank(token) else Int.MAX_VALUE
+        }.minOrNull() ?: Int.MAX_VALUE
+        if (structuredRank == 0) return 0
         val titles = listOfNotNull(contentName, raw?.parsed?.parsedTitle, resolve?.title)
             .mapNotNull(::titlePattern)
             .distinctBy { it.pattern }
@@ -300,15 +327,25 @@ object DirectDebridStreamFilter {
             resolve?.filename, resolve?.torrentName, raw?.filename, raw?.torrentName,
             stream.debridCacheStatus?.cachedName
         )
-        var rank = if (structured.isEmpty()) Int.MAX_VALUE else 1
+        var rank = structuredRank
         for (line in displayTexts + releaseTexts.asSequence().flatMap { it.lineSequence() }) {
             val withoutTitle = titles.fold(languageUrl.replace(line.lowercase(), "")) { text, title ->
                 title.replaceFirst(text, " ")
             }
-            // Text that labels subtitles is too ambiguous to establish audio.
-            if (subtitleLabel.containsMatchIn(withoutTitle)) continue
-            if (brazilianAudio.containsMatchIn(withoutTitle)) return 0
-            if (portugueseAudio.containsMatchIn(withoutTitle)) rank = 1
+            // Only split mixed metadata when an explicit audio marker precedes a subtitle marker.
+            // Ambiguous release names containing SUBS remain rejected.
+            val audio = audioMarker.find(withoutTitle)
+            val subtitle = subtitleMarker.find(withoutTitle)
+            val audioText = if (subtitle != null) {
+                if (audio == null || audio.range.last >= subtitle.range.first) continue
+                withoutTitle.substring(audio.range.last + 1, subtitle.range.first)
+            } else {
+                if (subtitleLabel.containsMatchIn(withoutTitle)) continue
+                withoutTitle
+            }
+            if (subtitleLabel.containsMatchIn(audioText)) continue
+            rank = minOf(rank, advertisedPortugueseRank(audioText))
+            if (rank == 0) return 0
         }
         return rank
     }
@@ -320,6 +357,33 @@ object DirectDebridStreamFilter {
             if (it == DebridStreamLanguage.PT) portugueseAudioRank(stream, contentName) != Int.MAX_VALUE
             else it in baseFacts(stream).languages
         }
+    }
+
+    /** Display only: declared quality of this source, never a claim about decoded tracks.
+     * Do not use the addon name as quality evidence (e.g. Fire 4K Max). The Regex policy is unchanged.
+     */
+    internal fun advertisedQualityLabel(stream: Stream): String? {
+        val resolve = stream.clientResolve
+        val raw = resolve?.stream?.raw
+        val parsed = raw?.parsed
+        val releaseText = listOfNotNull(
+            stream.behaviorHints?.filename, resolve?.filename, resolve?.torrentName,
+            raw?.filename, raw?.torrentName, stream.debridCacheStatus?.cachedName
+        ).joinToString(" ")
+        val displayText = listOfNotNull(stream.name, stream.title, stream.description)
+            .joinToString(" ") { text ->
+                if (stream.addonName.isNotBlank() && text.startsWith(stream.addonName, ignoreCase = true)) {
+                    text.drop(stream.addonName.length)
+                } else text
+            }
+        val resolution = streamResolution(parsed?.resolution, stream.quality, parsed?.quality, releaseText, displayText)
+        val quality = listOf(parsed?.quality.orEmpty(), releaseText, displayText)
+            .map { streamQuality(null, it) }
+            .firstOrNull { it != DebridStreamQuality.UNKNOWN }
+        return listOfNotNull(
+            resolution.takeIf { it != DebridStreamResolution.UNKNOWN }?.label,
+            quality?.label
+        ).joinToString(" ").takeIf { it.isNotBlank() }
     }
 
     /** Exposed for StreamQualityRank so auto-pick shares list fact extraction. */

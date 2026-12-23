@@ -26,6 +26,7 @@ import com.nuvio.tv.domain.model.CollectionHighlight
 import com.nuvio.tv.domain.model.CollectionHighlightColors
 import com.nuvio.tv.domain.model.CollectionSource
 import com.nuvio.tv.domain.model.FolderViewMode
+import com.nuvio.tv.domain.model.CollectionCardFormat
 import com.nuvio.tv.domain.model.PosterShape
 import com.nuvio.tv.domain.model.TmdbCollectionFilters
 import com.nuvio.tv.domain.model.TmdbCollectionMediaType
@@ -55,10 +56,17 @@ data class CollectionEditorUiState(
     val focusGlowEnabled: Boolean = true,
     val viewMode: FolderViewMode = FolderViewMode.TABBED_GRID,
     val showAllTab: Boolean = true,
+    val contentCardFormat: CollectionCardFormat = CollectionCardFormat.INHERIT,
+    val signatureDynamicHero: Boolean = false,
+    val signatureDescription: String = "",
+    val signatureLogoUrl: String = "",
     val folders: List<CollectionFolder> = emptyList(),
     val highlight: CollectionHighlight? = null,
     val highlightColors: CollectionHighlightColors = CollectionHighlightColors(),
     val isLoading: Boolean = true,
+    val isSaving: Boolean = false,
+    val saveBlocked: Boolean = false,
+    val saveNotice: Int? = null,
     val availableCatalogs: List<AvailableCatalog> = emptyList(),
     val installedAddonIds: Set<String> = emptySet(),
     /** Friendly catalog/addon names for every installed addon catalog, keyed by
@@ -142,6 +150,14 @@ class CollectionEditorViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val collectionIdArg: String = savedStateHandle["collectionId"] ?: ""
+    private val editorOwner = collectionsDataStore.captureCollectionOwner()
+    private var editorSession: com.nuvio.tv.data.local.CollectionEditorSession? = null
+
+    private fun showEditorConflict(saved: Boolean = false) {
+        val message = if (saved) R.string.collection_editor_saved_notice else R.string.collection_editor_conflict
+        _uiState.update { it.copy(isLoading = false, isSaving = false, saveBlocked = true, saveNotice = message) }
+        android.widget.Toast.makeText(appContext, message, android.widget.Toast.LENGTH_LONG).show()
+    }
 
     private val _uiState = MutableStateFlow(CollectionEditorUiState())
     val uiState: StateFlow<CollectionEditorUiState> = _uiState.asStateFlow()
@@ -155,6 +171,11 @@ class CollectionEditorViewModel @Inject constructor(
 
     private fun loadData() {
         viewModelScope.launch {
+            val owner = editorOwner ?: run { showEditorConflict(); return@launch }
+            val session = try { collectionsDataStore.openEditor(owner) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { showEditorConflict(); return@launch }
+            editorSession = session
             val addons = addonRepository.getInstalledAddons().first().enabledAddons() + serverCatalog.searchAddons.first()
             val availableCatalogs = addons.flatMap { addon ->
                 addon.catalogs
@@ -181,9 +202,12 @@ class CollectionEditorViewModel @Inject constructor(
                 }
             }.toMap()
 
+            if (!collectionsDataStore.collectionOwnerCurrent(owner)) {
+                showEditorConflict()
+                return@launch
+            }
             if (collectionIdArg.isNotBlank()) {
-                val collections = collectionsDataStore.collections.first()
-                val existing = collections.find { it.id == collectionIdArg }
+                val existing = session.collections.find { it.id == collectionIdArg }
                 if (existing != null) {
                     _uiState.update {
                         it.copy(
@@ -195,6 +219,10 @@ class CollectionEditorViewModel @Inject constructor(
                             focusGlowEnabled = existing.focusGlowEnabled,
                             viewMode = existing.viewMode,
                             showAllTab = existing.showAllTab,
+                            contentCardFormat = existing.contentCardFormat,
+                            signatureDynamicHero = existing.signatureDynamicHero,
+                            signatureDescription = existing.signatureDescription.orEmpty(),
+                            signatureLogoUrl = existing.signatureLogoUrl.orEmpty(),
                             folders = existing.folders,
                             highlight = existing.highlight,
                             highlightColors = existing.highlightColors,
@@ -206,6 +234,8 @@ class CollectionEditorViewModel @Inject constructor(
                     }
                     return@launch
                 }
+                showEditorConflict()
+                return@launch
             }
 
             _uiState.update {
@@ -458,8 +488,24 @@ class CollectionEditorViewModel @Inject constructor(
         }
     }
 
+    fun setSignatureDynamicHero(dynamic: Boolean) {
+        _uiState.update { it.copy(signatureDynamicHero = dynamic) }
+    }
+
+    fun setSignatureDescription(value: String) {
+        _uiState.update { it.copy(signatureDescription = value.take(240)) }
+    }
+
+    fun setSignatureLogoUrl(value: String) {
+        _uiState.update { it.copy(signatureLogoUrl = value) }
+    }
+
     fun setViewMode(viewMode: FolderViewMode) {
         _uiState.update { it.copy(viewMode = viewMode) }
+    }
+
+    fun setContentCardFormat(format: CollectionCardFormat) {
+        _uiState.update { it.copy(contentCardFormat = format) }
     }
 
     fun setShowAllTab(show: Boolean) {
@@ -1239,8 +1285,13 @@ class CollectionEditorViewModel @Inject constructor(
 
     fun save(onComplete: () -> Unit) {
         val state = _uiState.value
-        if (state.folders.isEmpty()) return
+        if (state.folders.isEmpty() || state.isSaving || state.saveBlocked) return
+        val session = editorSession ?: run { showEditorConflict(); return }
+        _uiState.update { it.copy(isSaving = true) }
         viewModelScope.launch {
+            var committed = false
+            try {
+            check(collectionsDataStore.collectionOwnerCurrent(session.owner))
             val collection = Collection(
                 id = state.collectionId,
                 title = state.title.ifBlank { string(R.string.collection_editor_untitled_collection) },
@@ -1249,18 +1300,28 @@ class CollectionEditorViewModel @Inject constructor(
                 focusGlowEnabled = state.focusGlowEnabled,
                 viewMode = state.viewMode,
                 showAllTab = state.showAllTab,
+                contentCardFormat = state.contentCardFormat,
+                signatureDynamicHero = state.signatureDynamicHero,
+                signatureDescription = state.signatureDescription.trim().ifBlank { null },
+                signatureLogoUrl = state.signatureLogoUrl.trim().ifBlank { null },
                 folders = state.folders,
                 highlight = state.highlight,
                 highlightColors = state.highlightColors
             ).withResolvedCatalogTypes(addonRepository.getInstalledAddons().first())
 
-            if (state.isNew) {
-                collectionsDataStore.addCollection(collection, saveHighlight = true)
-            } else {
-                collectionsDataStore.updateCollection(collection, saveHighlight = true)
+            check(collectionsDataStore.saveEditor(session, collection, state.isNew))
+            committed = true
+            if (collectionsDataStore.collectionOwnerCurrent(session.owner)) {
+                collectionSyncService.triggerPush(expectedProfileId = session.owner.profileId)
+                onComplete()
+            } else showEditorConflict(saved = true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                showEditorConflict(saved = committed)
+            } finally {
+                _uiState.update { it.copy(isSaving = false) }
             }
-            collectionSyncService.triggerPush()
-            onComplete()
         }
     }
 

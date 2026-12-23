@@ -97,6 +97,11 @@ class CalendarWatchedIndex(
     private val episodes: Map<String, List<CalendarKnownEpisode>> = emptyMap(),
     private val nextUpNotAired: Map<String, CalendarNextUpMark> = emptyMap()
 ) {
+    internal fun hasWatchedEpisode(ids: CalendarIds): Boolean {
+        val prefixes = ids.aliases().map { "$it|" }
+        return prefixes.isNotEmpty() && keys.any { key -> prefixes.any { key.startsWith(it) } }
+    }
+
     fun isWatched(ids: CalendarIds, season: Int?, episode: Int?): Boolean {
         if (season == null || episode == null) return false
         return ids.aliases().any { "$it|$season|$episode" in keys }

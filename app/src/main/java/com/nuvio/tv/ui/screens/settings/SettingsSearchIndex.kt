@@ -4,6 +4,7 @@ import com.nuvio.tv.BuildConfig
 import com.nuvio.tv.R
 
 internal val SETTINGS_SEARCH_ENTRIES: List<SettingsSearchEntry> = listOf(
+    SettingsSearchEntry(R.string.oc_addon_settings_title, R.string.oc_addon_settings_hint, SettingsCategory.ORDEM_CERTA),
     SettingsSearchEntry(R.string.report_account_title, 0, SettingsCategory.REPORT),
     SettingsSearchEntry(R.string.report_row_playback, R.string.report_row_playback_hint, SettingsCategory.REPORT),
     SettingsSearchEntry(R.string.report_row_bug, R.string.report_row_bug_hint, SettingsCategory.REPORT),
@@ -12,11 +13,14 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry(R.string.report_recorder_title, R.string.report_recorder_hint, SettingsCategory.REPORT),
     SettingsSearchEntry(R.string.report_exit_prompt_title, R.string.report_exit_prompt_hint, SettingsCategory.REPORT),
     SettingsSearchEntry(R.string.report_sent_list_title, R.string.report_sent_list_empty, SettingsCategory.REPORT),
+    SettingsSearchEntry(R.string.danplus_installed_notes_title, R.string.danplus_installed_notes_subtitle, SettingsCategory.ABOUT),
     SettingsSearchEntry(R.string.about_privacy_policy, R.string.about_privacy_policy_subtitle, SettingsCategory.ABOUT),
     SettingsSearchEntry(R.string.support_nuvio_name, R.string.about_supporters_contributors_subtitle, SettingsCategory.ABOUT),
     SettingsSearchEntry(R.string.support_nuvio_suggestions_setting, R.string.support_nuvio_suggestions_setting_subtitle, SettingsCategory.ABOUT),
     SettingsSearchEntry(R.string.about_licenses_attributions, R.string.about_licenses_attributions_subtitle, SettingsCategory.ABOUT),
     SettingsSearchEntry(R.string.ambient_mode_title, R.string.ambient_mode_enabled_subtitle, SettingsCategory.APPEARANCE, keywords = listOf("screensaver")),
+    SettingsSearchEntry(R.string.danplus_ambient_trailers, R.string.danplus_ambient_trailers_subtitle, SettingsCategory.APPEARANCE),
+    SettingsSearchEntry(R.string.danplus_ambient_volume, R.string.danplus_ambient_volume_subtitle, SettingsCategory.APPEARANCE),
     SettingsSearchEntry(R.string.ambient_mode_timeout, R.string.ambient_mode_timeout_subtitle, SettingsCategory.APPEARANCE),
     SettingsSearchEntry(R.string.ambient_mode_catalogs, R.string.ambient_mode_catalogs_subtitle, SettingsCategory.APPEARANCE),
     SettingsSearchEntry(R.string.animeskip_enable_title, R.string.animeskip_enable_subtitle, SettingsCategory.INTEGRATION, integration = IntegrationSettingsSection.AnimeSkip),
@@ -48,6 +52,7 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry(R.string.debrid_formatter_title, R.string.debrid_formatter_subtitle, SettingsCategory.INTEGRATION, integration = IntegrationSettingsSection.Debrid),
     SettingsSearchEntry(R.string.debrid_formatter_reset_title, R.string.debrid_formatter_reset_subtitle, SettingsCategory.INTEGRATION, integration = IntegrationSettingsSection.Debrid),
     SettingsSearchEntry(R.string.debrid_stream_max_results_title, R.string.debrid_stream_max_results_subtitle, SettingsCategory.PLAYBACK, qualityRules = true, modes = SettingsSearchModes.ADVANCED),
+    SettingsSearchEntry(R.string.dp401_cache, R.string.dp401_cache_hint, SettingsCategory.PLAYBACK, qualityRules = true, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.debrid_stream_sort_title, R.string.debrid_stream_sort_subtitle, SettingsCategory.PLAYBACK, qualityRules = true, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.debrid_stream_per_resolution_limit_title, R.string.debrid_stream_per_resolution_limit_subtitle, SettingsCategory.PLAYBACK, qualityRules = true, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.debrid_stream_per_quality_limit_title, R.string.debrid_stream_per_quality_limit_subtitle, SettingsCategory.PLAYBACK, qualityRules = true, modes = SettingsSearchModes.ADVANCED),
@@ -56,7 +61,7 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry(R.string.debrid_filters_show_everything_title, R.string.debrid_filters_show_everything_subtitle, SettingsCategory.PLAYBACK, qualityRules = true, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.advanced_dns, R.string.advanced_dns_subtitle, SettingsCategory.ADVANCED, modes = SettingsSearchModes.ADVANCED, keywords = listOf("doh", "dns over https", "blocked")),
     SettingsSearchEntry(R.string.advanced_dns_test, R.string.advanced_dns_test_subtitle, SettingsCategory.ADVANCED, modes = SettingsSearchModes.ADVANCED),
-    SettingsSearchEntry(R.string.playback_language_ask, R.string.playback_language_ask_sub, SettingsCategory.PLAYBACK, modes = SettingsSearchModes.ESSENTIAL),
+    SettingsSearchEntry(R.string.playback_language_title, R.string.dp401_language, SettingsCategory.PLAYBACK, modes = SettingsSearchModes.ESSENTIAL),
     SettingsSearchEntry(R.string.essential_stream_selection, R.string.essential_stream_selection_subtitle, SettingsCategory.PLAYBACK, modes = SettingsSearchModes.ESSENTIAL),
     SettingsSearchEntry(R.string.essential_autoplay_next_episode, R.string.essential_autoplay_next_episode_subtitle, SettingsCategory.PLAYBACK, modes = SettingsSearchModes.ESSENTIAL),
     SettingsSearchEntry(R.string.autoplay_post_play_recommendations, R.string.autoplay_post_play_recommendations_sub, SettingsCategory.PLAYBACK, modes = SettingsSearchModes.ESSENTIAL),
@@ -75,6 +80,7 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry(R.string.layout_expand_poster, R.string.layout_expand_poster_sub, SettingsCategory.LAYOUT, layout = LayoutSection.FOCUSED_POSTER, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.layout_trailer_muted, 0, SettingsCategory.LAYOUT, layout = LayoutSection.FOCUSED_POSTER, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.layout_trailer_logo, R.string.layout_trailer_logo_sub, SettingsCategory.LAYOUT, layout = LayoutSection.FOCUSED_POSTER, modes = SettingsSearchModes.ADVANCED),
+    SettingsSearchEntry(R.string.layout_show_library_badge, R.string.layout_show_library_badge_sub, SettingsCategory.LAYOUT, layout = LayoutSection.POSTER_CARD, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.layout_always_show_landscape_clearlogo, R.string.layout_always_show_landscape_clearlogo_sub, SettingsCategory.LAYOUT, layout = LayoutSection.POSTER_CARD, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.layout_addon_landscape_backdrop_logo, R.string.layout_addon_landscape_backdrop_logo_sub, SettingsCategory.LAYOUT, layout = LayoutSection.POSTER_CARD, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.layout_custom_poster_qr, 0, SettingsCategory.LAYOUT, layout = LayoutSection.CUSTOM_POSTERS, modes = SettingsSearchModes.ADVANCED),
@@ -125,6 +131,7 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry(R.string.trakt_watch_progress_title, R.string.trakt_watch_progress_subtitle, SettingsCategory.INTEGRATION, integration = IntegrationSettingsSection.MdbList),
     SettingsSearchEntry(R.string.mdblist_show_on_hero_title, R.string.mdblist_show_on_hero_subtitle, SettingsCategory.INTEGRATION, integration = IntegrationSettingsSection.MdbList),
     SettingsSearchEntry(R.string.experience_mode_switch_to_essential, R.string.experience_mode_switch_to_essential_subtitle, SettingsCategory.ADVANCED, modes = SettingsSearchModes.ADVANCED),
+    SettingsSearchEntry(R.string.cinema_delivery_learning, R.string.cinema_delivery_learning_sub, SettingsCategory.ADVANCED, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.advanced_fast_horizontal_navigation, R.string.advanced_fast_horizontal_navigation_subtitle, SettingsCategory.ADVANCED, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.advanced_nuvio_focus_scroll, R.string.advanced_nuvio_focus_scroll_subtitle, SettingsCategory.ADVANCED, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.addon_health_setting, R.string.addon_health_setting_description, SettingsCategory.ADVANCED, modes = SettingsSearchModes.ADVANCED),
@@ -159,7 +166,7 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry(R.string.audio_surround_reset_iec_probe, R.string.audio_surround_reset_iec_probe_sub, SettingsCategory.PLAYBACK, playback = PlaybackSection.AUDIO, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.audio_forget_rejections_title, R.string.audio_forget_rejections_sub, SettingsCategory.PLAYBACK, playback = PlaybackSection.AUDIO, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.audio_forget_tunnel_stalls_title, 0, SettingsCategory.PLAYBACK, playback = PlaybackSection.AUDIO, modes = SettingsSearchModes.ADVANCED),
-    SettingsSearchEntry(R.string.playback_language_ask, R.string.playback_language_ask_sub, SettingsCategory.PLAYBACK, playback = PlaybackSection.STREAM_SELECTION, modes = SettingsSearchModes.ADVANCED),
+    SettingsSearchEntry(R.string.playback_language_title, R.string.dp401_language, SettingsCategory.PLAYBACK, playback = PlaybackSection.STREAM_SELECTION, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.autoplay_stream_selection, 0, SettingsCategory.PLAYBACK, playback = PlaybackSection.STREAM_SELECTION, modes = SettingsSearchModes.ADVANCED, keywords = listOf("autoplay", "source")),
     SettingsSearchEntry(R.string.autoplay_quality_rules_title, R.string.autoplay_quality_rules_subtitle, SettingsCategory.PLAYBACK, playback = PlaybackSection.STREAM_SELECTION, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.stream_sort_sources, R.string.stream_sort_sources_sub, SettingsCategory.PLAYBACK, playback = PlaybackSection.STREAM_SELECTION, modes = SettingsSearchModes.ADVANCED),
@@ -190,6 +197,7 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry(R.string.p2p_consent_enable, 0, SettingsCategory.PLAYBACK, playback = PlaybackSection.P2P, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.settings_p2p_hide_stats_title, R.string.settings_p2p_hide_stats_subtitle, SettingsCategory.PLAYBACK, playback = PlaybackSection.P2P, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.settings_p2p_profile_title, 0, SettingsCategory.PLAYBACK, playback = PlaybackSection.P2P, modes = SettingsSearchModes.ADVANCED),
+    SettingsSearchEntry(R.string.settings_p2p_ram_preference_title, R.string.settings_p2p_ram_preference_description, SettingsCategory.PLAYBACK, playback = PlaybackSection.P2P, modes = SettingsSearchModes.ADVANCED, keywords = listOf("torrent", "ram", "memory")),
     SettingsSearchEntry(R.string.settings_p2p_cache_size_title, R.string.settings_p2p_cache_size_description, SettingsCategory.PLAYBACK, playback = PlaybackSection.P2P, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.settings_p2p_clear_cache_title, 0, SettingsCategory.PLAYBACK, playback = PlaybackSection.P2P, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.playback_default_player, 0, SettingsCategory.PLAYBACK, playback = PlaybackSection.PLAYER, modes = SettingsSearchModes.ADVANCED, keywords = listOf("exoplayer", "mpv", "external", "vlc")),
@@ -211,7 +219,7 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry(R.string.playback_seeking, 0, SettingsCategory.PLAYBACK, playback = PlaybackSection.PLAYER_INTERFACE, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.player_layout_title, R.string.player_layout_settings_subtitle, SettingsCategory.PLAYBACK, playback = PlaybackSection.PLAYER_INTERFACE, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.seek_thumbnails_title, R.string.seek_thumbnails_mode_all_desc, SettingsCategory.PLAYBACK, playback = PlaybackSection.PLAYER_INTERFACE, modes = SettingsSearchModes.ADVANCED, keywords = listOf("seekbar", "seek bar", "scrubbing")),
-    SettingsSearchEntry(R.string.seekr_key_title, R.string.seekr_key_description, SettingsCategory.PLAYBACK, playback = PlaybackSection.PLAYER_INTERFACE, modes = SettingsSearchModes.ADVANCED),
+    SettingsSearchEntry(R.string.seekr_key_title, R.string.seekr_key_description, SettingsCategory.PLAYBACK, playback = PlaybackSection.PLAYER_INTERFACE, modes = SettingsSearchModes.ADVANCED, keywords = listOf("seekr", "chave de API", "api key", "qr code")),
     SettingsSearchEntry(R.string.seek_thumbnails_prepare_title, 0, SettingsCategory.PLAYBACK, playback = PlaybackSection.PLAYER_INTERFACE, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.seek_thumbnails_before_play_title, 0, SettingsCategory.PLAYBACK, playback = PlaybackSection.PLAYER_INTERFACE, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.seek_thumbnails_hardware_title, R.string.seek_thumbnails_hardware_subtitle, SettingsCategory.PLAYBACK, playback = PlaybackSection.PLAYER_INTERFACE, modes = SettingsSearchModes.ADVANCED),
@@ -243,18 +251,24 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry(R.string.playback_true_black_letterbox, R.string.playback_true_black_letterbox_sub, SettingsCategory.PLAYBACK, playback = PlaybackSection.VIDEO, modes = SettingsSearchModes.ADVANCED, keywords = listOf("letterbox")),
     SettingsSearchEntry(R.string.audio_mpv_hwdec_title, 0, SettingsCategory.PLAYBACK, playback = PlaybackSection.VIDEO, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.audio_mpv_hi10p_gnext_sw_title, R.string.audio_mpv_hi10p_gnext_sw_subtitle, SettingsCategory.PLAYBACK, playback = PlaybackSection.VIDEO, modes = SettingsSearchModes.ADVANCED),
+    SettingsSearchEntry(R.string.personal_activity_title, R.string.personal_activity_sub, SettingsCategory.PROFILES),
+    SettingsSearchEntry(R.string.personal_history_title, R.string.personal_activity_sub, SettingsCategory.PROFILES, focusTitle = R.string.personal_activity_title),
+    SettingsSearchEntry(R.string.personal_replay_title, R.string.personal_activity_sub, SettingsCategory.PROFILES, focusTitle = R.string.personal_activity_title),
+    SettingsSearchEntry(R.string.family_match_title, R.string.family_match_sub, SettingsCategory.PROFILES),
     SettingsSearchEntry(R.string.profile_manage_button, 0, SettingsCategory.PROFILES, keywords = listOf("pin", "kids")),
     SettingsSearchEntry(R.string.scout_show_in_menu, 0, SettingsCategory.SCOUT),
     SettingsSearchEntry(R.string.scout_your_taste, R.string.scout_your_taste_sub, SettingsCategory.SCOUT),
     SettingsSearchEntry(R.string.scout_settings_show_watched, R.string.scout_settings_show_watched_sub, SettingsCategory.SCOUT),
     SettingsSearchEntry(R.string.scout_settings_list_emojis, R.string.scout_settings_list_emojis_sub, SettingsCategory.SCOUT),
-    SettingsSearchEntry(R.string.scout_question_settings_add, R.string.scout_question_settings_sub, SettingsCategory.SCOUT),
+    SettingsSearchEntry(R.string.scout_ai_key_local_label, R.string.scout_question_settings_sub, SettingsCategory.SCOUT),
     SettingsSearchEntry(R.string.scout_picks_quick_title, R.string.scout_picks_quick_row_sub, SettingsCategory.SCOUT),
     SettingsSearchEntry(R.string.scout_picks_words_title, R.string.scout_picks_words_row_sub, SettingsCategory.SCOUT),
     SettingsSearchEntry(R.string.scout_row_picked, R.string.scout_row_picked_sub, SettingsCategory.SCOUT),
     SettingsSearchEntry(R.string.scout_row_genre, R.string.scout_row_genre_sub, SettingsCategory.SCOUT),
     SettingsSearchEntry(R.string.scout_row_because, R.string.scout_row_because_sub, SettingsCategory.SCOUT),
     SettingsSearchEntry(R.string.scout_row_gems, R.string.scout_row_gems_sub, SettingsCategory.SCOUT),
+    SettingsSearchEntry(R.string.danplus_org_title, R.string.danplus_org_sub, SettingsCategory.SCOUT),
+    SettingsSearchEntry(R.string.scout_mosaic_edit, R.string.scout_mosaic_edit_sub, SettingsCategory.SCOUT),
     SettingsSearchEntry(R.string.scout_row_tiles, R.string.scout_row_tiles_sub, SettingsCategory.SCOUT),
     SettingsSearchEntry(R.string.scout_leave_out, R.string.scout_leave_out_sub, SettingsCategory.SCOUT),
     SettingsSearchEntry(R.string.scout_leave_out_languages, R.string.scout_leave_out_languages_sub, SettingsCategory.SCOUT),
@@ -265,6 +279,7 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry(R.string.scout_your_thumbs, 0, SettingsCategory.SCOUT),
     SettingsSearchEntry(R.string.debrid_title, R.string.settings_debrid_subtitle, SettingsCategory.INTEGRATION, keywords = listOf("torbox", "real-debrid", "alldebrid", "premiumize", "debrid")),
     SettingsSearchEntry(0, R.string.settings_tmdb_subtitle, SettingsCategory.INTEGRATION, literalTitle = "TMDB"),
+    SettingsSearchEntry(0, R.string.signature_tvdb_location, SettingsCategory.INTEGRATION, literalTitle = "TheTVDB", keywords = listOf("tvdb", "calendario", "calendar")),
     SettingsSearchEntry(R.string.mdblist_title, R.string.settings_mdblist_subtitle, SettingsCategory.INTEGRATION),
     SettingsSearchEntry(0, R.string.settings_animeskip_subtitle, SettingsCategory.INTEGRATION, literalTitle = "Anime-Skip"),
     SettingsSearchEntry(R.string.appearance_amoled_mode, R.string.appearance_amoled_mode_subtitle, SettingsCategory.APPEARANCE, look = SettingsSearchLook.ORIGINAL),
@@ -273,7 +288,9 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry(R.string.appearance_color_theme, R.string.appearance_color_theme_subtitle, SettingsCategory.APPEARANCE, keywords = listOf("colour")),
     SettingsSearchEntry(R.string.v2_intro_animation_title, R.string.v2_intro_animation_subtitle, SettingsCategory.APPEARANCE, look = SettingsSearchLook.V2),
     SettingsSearchEntry(R.string.v2_intro_sound_title, R.string.danplus_intro_sound_subtitle, SettingsCategory.APPEARANCE, look = SettingsSearchLook.V2),
-    SettingsSearchEntry(R.string.v2_visual_style_title, 0, SettingsCategory.APPEARANCE, look = SettingsSearchLook.V2, keywords = listOf("cinematic glass", "pure liquid dark")),
+    SettingsSearchEntry(R.string.danplus_celebrations_mode, R.string.danplus_celebrations_hint, SettingsCategory.APPEARANCE, look = SettingsSearchLook.V2),
+    SettingsSearchEntry(R.string.danplus_celebrations_preview_choose, R.string.danplus_celebrations_hint, SettingsCategory.APPEARANCE, look = SettingsSearchLook.V2),
+    SettingsSearchEntry(R.string.v2_visual_style_title, 0, SettingsCategory.APPEARANCE, look = SettingsSearchLook.V2, keywords = listOf("cinematic glass", "pure liquid dark", "obsidiana", "obsidian")),
     SettingsSearchEntry(R.string.v2_navigation_title, 0, SettingsCategory.APPEARANCE, keywords = listOf("sidebar", "top", "Nuvio Original", "DanPlus")),
     SettingsSearchEntry(R.string.v2_accent_title, R.string.v2_accent_fixed_hint, SettingsCategory.APPEARANCE, look = SettingsSearchLook.V2, keywords = listOf("colour")),
     SettingsSearchEntry(R.string.v2_glass_tint, 0, SettingsCategory.APPEARANCE, look = SettingsSearchLook.V2),
@@ -304,10 +321,12 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry(R.string.tmdb_networks_title, R.string.tmdb_networks_subtitle, SettingsCategory.INTEGRATION, integration = IntegrationSettingsSection.Tmdb),
     SettingsSearchEntry(R.string.tmdb_episodes_title, R.string.tmdb_episodes_subtitle, SettingsCategory.INTEGRATION, integration = IntegrationSettingsSection.Tmdb),
     SettingsSearchEntry(R.string.tmdb_trailers_title, R.string.tmdb_trailers_subtitle, SettingsCategory.INTEGRATION, integration = IntegrationSettingsSection.Tmdb),
+    SettingsSearchEntry(R.string.official_trailer_credentials, R.string.official_trailer_credentials_pin, SettingsCategory.INTEGRATION, integration = IntegrationSettingsSection.Hub, keywords = listOf("youtube", "testar conexão", "testar conexao", "test connection", "consultas", "limite", "franquia", "diagnóstico")),
     SettingsSearchEntry(R.string.tmdb_more_like_this_title, R.string.tmdb_more_like_this_subtitle, SettingsCategory.INTEGRATION, integration = IntegrationSettingsSection.Tmdb),
     SettingsSearchEntry(R.string.tmdb_collections_title, R.string.tmdb_collections_subtitle, SettingsCategory.INTEGRATION, integration = IntegrationSettingsSection.Tmdb),
     SettingsSearchEntry(R.string.detail_tmdb_comments_title, R.string.tmdb_comments_setting_description, SettingsCategory.INTEGRATION, integration = IntegrationSettingsSection.Tmdb),
     SettingsSearchEntry(R.string.tmdb_personal_key_title, R.string.tmdb_personal_key_description, SettingsCategory.INTEGRATION, integration = IntegrationSettingsSection.Tmdb),
+    SettingsSearchEntry(R.string.settings_tracking_title, R.string.settings_tracking_description, SettingsCategory.TRACKING, focusTitle = R.string.trakt_name),
     SettingsSearchEntry(R.string.trakt_name, 0, SettingsCategory.TRACKING),
     SettingsSearchEntry(R.string.mdblist_name, 0, SettingsCategory.TRACKING),
     SettingsSearchEntry(R.string.floppy_name, 0, SettingsCategory.TRACKING),
@@ -324,6 +343,8 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry(R.string.about_update_auto_install_title, R.string.about_update_auto_install_subtitle, SettingsCategory.ABOUT),
     SettingsSearchEntry(R.string.about_update_auto_install_notice_title, R.string.about_update_auto_install_notice_subtitle, SettingsCategory.ABOUT),
     SettingsSearchEntry(R.string.about_check_updates, R.string.about_check_updates_subtitle, SettingsCategory.ABOUT),
+    SettingsSearchEntry(R.string.backup_title, R.string.backup_subtitle, SettingsCategory.BACKUP, focusTitle = R.string.backup_now),
+    SettingsSearchEntry(R.string.backup_online_unavailable_title, R.string.backup_online_unavailable_detail, SettingsCategory.BACKUP),
     SettingsSearchEntry(R.string.backup_online_save, R.string.backup_online_title, SettingsCategory.BACKUP),
     SettingsSearchEntry(R.string.backup_online_restore, R.string.backup_online_title, SettingsCategory.BACKUP),
     SettingsSearchEntry(R.string.backup_now, R.string.backup_now_sub, SettingsCategory.BACKUP),
@@ -334,6 +355,15 @@ internal val SETTINGS_SEARCH_ENTRIES: List<SettingsSearchEntry> = listOf(
     SettingsSearchEntry(R.string.layout_hero_description_auto_scroll, R.string.layout_hero_description_auto_scroll_sub, SettingsCategory.LAYOUT, layout = LayoutSection.HOME_CONTENT, modes = SettingsSearchModes.ADVANCED),
     SettingsSearchEntry(R.string.playback_release_decoder_on_background, R.string.playback_release_decoder_on_background_sub, SettingsCategory.PLAYBACK, playback = PlaybackSection.PLAYER, modes = SettingsSearchModes.ADVANCED),
 ).filterNot {
-    !BuildConfig.DANPLUS_ONLINE_BACKUP &&
-        (it.title == R.string.backup_online_save || it.title == R.string.backup_online_restore)
+    when (it.title) {
+        R.string.settings_p2p_ram_preference_title -> !BuildConfig.SIGNATURE_LAB
+        R.string.backup_online_save, R.string.backup_online_restore -> !BuildConfig.DANPLUS_ONLINE_BACKUP
+        R.string.backup_online_unavailable_title -> BuildConfig.DANPLUS_ONLINE_BACKUP
+        R.string.official_trailer_credentials -> !com.nuvio.tv.data.trailer.OFFICIAL_TRAILER_DETAILS_ENABLED
+        R.string.cinema_delivery_learning -> !com.nuvio.tv.core.player.CINEMA_AUTOMATIC_HOMOLOGATED
+        R.string.family_match_title -> !com.nuvio.tv.core.scout.FAMILY_MATCH_HOMOLOGATED
+        R.string.danplus_org_title -> !com.nuvio.tv.data.local.COLLECTION_PERSONAL_TITLES_HOMOLOGATED
+        R.string.scout_mosaic_edit -> com.nuvio.tv.data.local.COLLECTION_PERSONAL_TITLES_HOMOLOGATED
+        else -> false
+    }
 }

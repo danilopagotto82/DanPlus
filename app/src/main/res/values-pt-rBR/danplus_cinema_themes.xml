@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="danplus_cinema_themes">Cinema por Temas</string>
+    <string name="details_source_signature">DanPlus Signature</string>
+    <string name="details_source_signature_choice">Sua escolha:</string>
+    <string name="details_source_signature_selected">Fonte escolhida:</string>
+    <string name="details_source_signature_language">Aguardando escolha do idioma</string>
+    <string name="details_source_signature_ranked">Fonte escolhida:</string>
+    <string name="details_source_signature_empty">Sem seleção automática</string>
+    <string name="details_source_signature_unavailable">Prévia da fonte indisponível</string>
+    <string name="details_source_signature_timeout">Tempo de prévia da fonte esgotado</string>
+    <string name="details_source_signature_manual">Seleção manual</string>
+    <string name="details_source_signature_first">Primeira fonte</string>
+    <string name="details_source_signature_regex">Correspondência por padrão</string>
+    <string name="details_source_signature_quality">Qualidade</string>
+    <string name="details_source_signature_cache">Preferir cache</string>
+    <string name="details_source_signature_audio">Áudio %1$s</string>
+    <string name="details_source_signature_subtitles">Legendas %1$s</string>
+</resources>

@@ -1,5 +1,9 @@
 package com.nuvio.tv.core.backup
 
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -28,14 +32,18 @@ internal class OnlineRestoreJournal(
         persist(record)
         try {
             for ((before, after) in record.changes) {
+                currentCoroutineContext().ensureActive()
                 current()
+                verifyBinding(record.binding)
                 replace(after, before)
             }
-            verifyBinding(record.binding)
+            currentCoroutineContext().ensureActive()
             current()
+            verifyBinding(record.binding)
         } catch (failure: Exception) {
             try {
-                recover()
+                // Finish only the durable undo under the existing owner/slot checks.
+                withContext(NonCancellable) { recover() }
             } catch (_: Exception) {
                 throw OnlineBackupRollbackFailed()
             }
@@ -47,7 +55,11 @@ internal class OnlineRestoreJournal(
     suspend fun recover(): Boolean {
         val record = load() as? RestoreRecord.Pending ?: return false
         verifyBinding(record.binding)
-        for ((before, after) in record.changes.asReversed()) replace(before, after)
+        for ((before, after) in record.changes.asReversed()) {
+            verifyBinding(record.binding)
+            replace(before, after)
+        }
+        verifyBinding(record.binding)
         persist(RestoreRecord.Finished.ROLLED_BACK)
         return true
     }

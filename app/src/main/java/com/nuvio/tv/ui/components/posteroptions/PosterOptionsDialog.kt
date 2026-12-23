@@ -60,8 +60,16 @@ fun PosterOptionsDialog(
     onMoreLike: (() -> Unit)? = null,
     posterItem: com.nuvio.tv.domain.model.MetaPreview? = null,
     recommendationAddonUrl: String? = null,
-    cinematicPageSurface: Boolean = true
+    cinematicPageSurface: Boolean = true,
+    onOrganize: (() -> Unit)? = null,
+    onPersonalCollections: (() -> Unit)? = null
 ) {
+    val artworkItem = posterItem?.takeIf { supportsArtworkPicker(it) }
+    var editingArtwork by remember(artworkItem?.id, artworkItem?.apiType) { mutableStateOf(false) }
+    if (editingArtwork && artworkItem != null) {
+        TitleArtworkPickerDialog(artworkItem, onDismiss)
+        return
+    }
     val recommendation = posterItem?.takeIf { ProfileRecommendationRules.isSupportedType(it.apiType) }
     var recommending by remember(recommendation?.id, recommendation?.apiType) { mutableStateOf(false) }
     if (recommending && recommendation != null) {
@@ -96,6 +104,13 @@ fun PosterOptionsDialog(
             enabled = !isLibraryPending
         )
 
+        if (onOrganize != null) {
+            PanelActionRow(label = stringResource(R.string.dp401_organize), onClick = onOrganize)
+        }
+        if (onPersonalCollections != null) {
+            PanelActionRow(label = stringResource(R.string.danplus_personal_collections), onClick = onPersonalCollections)
+        }
+
         if (showManageLists) {
             PanelActionRow(
                 label = stringResource(R.string.library_manage_lists),
@@ -114,6 +129,10 @@ fun PosterOptionsDialog(
                 onClick = onToggleWatched,
                 enabled = !isWatchedPending
             )
+        }
+
+        if (artworkItem != null) {
+            PanelActionRow(label = stringResource(R.string.danplus_artwork_title), onClick = { editingArtwork = true })
         }
 
         if (recommendation != null) {
@@ -199,7 +218,7 @@ fun PosterOptionsHost(
     onMoreLike: ((com.nuvio.tv.domain.model.MetaPreview) -> Unit)? = null
 ) {
     val target = state.target
-    if (target != null) {
+    if (target != null && state.personalCollectionPicker == null) {
         val isMovie = target.apiType.equals("movie", ignoreCase = true)
         val isSeries = target.apiType.equals("series", ignoreCase = true) ||
             target.apiType.equals("tv", ignoreCase = true) ||
@@ -216,6 +235,7 @@ fun PosterOptionsHost(
             scoutTitle = com.nuvio.tv.domain.model.ScoutTitle(target.id, target.apiType, target.name, target.poster),
             posterItem = target,
             recommendationAddonUrl = state.addonBaseUrl,
+            onPersonalCollections = (controller::openPersonalCollections).takeIf { state.personalCollectionAvailable },
             onMoreLike = onMoreLike?.let { more -> { more(target); controller.dismiss() } },
             onDismiss = { controller.dismiss() },
             onDetails = {
@@ -238,6 +258,14 @@ fun PosterOptionsHost(
                 controller.dismiss()
             }
         )
+    }
+
+    state.personalCollectionPicker?.let { picker ->
+        val openLocation = com.nuvio.tv.ui.screens.collection.LocalPersonalCollectionOpen.current
+        PersonalCollectionsDialog(picker, controller::togglePersonalCollection, controller::dismissPersonalCollections,
+            onCreate=controller::createPersonalCollectionDestination,onRefresh=controller::refreshPersonalCollections,
+            onAutomatic=controller::changePersonalAutomaticExclusion,
+            onLocate = openLocation?.let { open -> { destination -> controller.locatePersonalCollection(destination)?.let(open) } })
     }
 
     if (state.listPickerActive) {
@@ -309,5 +337,94 @@ fun TrackingRemovalConfirmationDialog(
             label = stringResource(R.string.action_cancel),
             onClick = onDismiss
         )
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+internal fun PersonalCollectionsDialog(
+    picker: com.nuvio.tv.ui.screens.collection.PersonalCollectionPicker,
+    onToggle: (com.nuvio.tv.ui.screens.collection.PersonalCollectionDestination) -> Unit,
+    onDismiss: () -> Unit,
+    onCreate: (String?,String,String) -> Unit,
+    onRefresh: () -> Unit,
+    onAutomatic: (com.nuvio.tv.ui.screens.collection.PersonalCollectionDestination) -> Unit,
+    onLocate: ((com.nuvio.tv.ui.screens.collection.PersonalCollectionDestination) -> Unit)?
+) {
+    var creating by remember(picker.owner,picker.title) { mutableStateOf(false) }
+    var selectedId by remember(picker.owner,picker.title) { mutableStateOf<String?>(null) }
+    var collectionName by remember(picker.owner,picker.title) { mutableStateOf("") }
+    var folderName by remember(picker.owner,picker.title) { mutableStateOf("") }
+    val ready = picker.creationReady && !picker.pending && !picker.failed
+    NuvioDialog(onDismiss = onDismiss, title = stringResource(R.string.danplus_personal_collections),
+        subtitle = stringResource(R.string.danplus_personal_collection_hint), width = 560.dp) {
+        if (picker.pending) Text(stringResource(R.string.danplus_personal_loading))
+        if (picker.failed) {
+            Text(stringResource(R.string.danplus_personal_failed))
+            PanelActionRow(label=stringResource(R.string.danplus_collection_refresh),onClick=onRefresh)
+        }
+        if (creating && ready) {
+            Text(stringResource(R.string.danplus_collection_create_target))
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max=128.dp)) {
+                item {
+                    PlayerPanelRow(title=stringResource(R.string.danplus_collection_create_new),
+                        selected=selectedId==null,onClick={selectedId=null})
+                }
+                items(picker.creationTargets,key={it.first}) { target ->
+                    PlayerPanelRow(title=target.second,selected=selectedId==target.first,onClick={selectedId=target.first})
+                }
+            }
+            if (selectedId==null) androidx.compose.material3.OutlinedTextField(value=collectionName,
+                onValueChange={collectionName=it.take(120)},singleLine=true,modifier=Modifier.fillMaxWidth(),
+                label={Text(stringResource(R.string.danplus_collection_create_name))})
+            androidx.compose.material3.OutlinedTextField(value=folderName,onValueChange={folderName=it.take(120)},
+                singleLine=true,modifier=Modifier.fillMaxWidth(),label={Text(stringResource(R.string.danplus_collection_folder_name))})
+            val validTarget = selectedId?.let { id -> picker.creationTargets.any { it.first==id } } ?: collectionName.isNotBlank()
+            PanelActionRow(label=stringResource(R.string.danplus_collection_create_save),
+                enabled=validTarget && folderName.isNotBlank(),onClick={
+                    creating=false
+                    onCreate(selectedId,collectionName,folderName)
+                })
+            PanelActionRow(label=stringResource(R.string.danplus_collection_create_cancel),onClick={creating=false})
+        } else if (ready) {
+            PanelActionRow(label=stringResource(R.string.danplus_collection_create_target),onClick={
+                selectedId=null;collectionName="";folderName="";creating=true
+            })
+        }
+        if (!creating) {
+        picker.confirmedAutomaticEdit?.let { destination ->
+            Text(stringResource(if (destination.automaticallyExcluded) R.string.danplus_collection_auto_hidden
+                else R.string.danplus_collection_auto_restored,destination.label),color=NuvioTheme.colors.TextSecondary)
+        }
+        picker.confirmedEdit?.let { destination ->
+            Text(stringResource(if (destination.manuallyAdded) R.string.danplus_collection_saved_feedback
+                else R.string.danplus_collection_removed_feedback,destination.label),
+                color=NuvioTheme.colors.TextSecondary)
+            if (!picker.pending && !picker.failed && destination.manuallyAdded && onLocate != null) {
+                PanelActionRow(label=stringResource(R.string.danplus_collection_view),onClick={onLocate(destination)})
+            }
+        }
+        if (!picker.pending && picker.destinations.isEmpty()) Text(stringResource(R.string.danplus_personal_empty))
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            items(picker.destinations, key = { it.collectionId.length.toString() + ":" + it.collectionId + it.folderId }) { destination ->
+                val status = stringResource(when {
+                    destination.manuallyAdded && destination.automaticallyPresent -> R.string.danplus_personal_both
+                    destination.manuallyAdded -> R.string.danplus_personal_added
+                    destination.automaticallyExcluded -> R.string.danplus_collection_auto_excluded
+                    destination.automaticallyPresent -> R.string.danplus_personal_automatic_pin
+                    destination.automaticCoverageUnknown -> R.string.danplus_personal_unknown
+                    else -> R.string.danplus_personal_not_added
+                })
+                PlayerPanelRow(title = destination.label + " · " + status, selected = destination.manuallyAdded,
+                    onClick = { if (!picker.pending && !picker.failed) onToggle(destination) })
+                if (ready && (destination.automaticallyPresent || destination.automaticallyExcluded)) {
+                    PanelActionRow(label=stringResource(if (destination.automaticallyExcluded)
+                        R.string.danplus_collection_auto_restore else R.string.danplus_collection_auto_hide,destination.label),
+                        onClick={onAutomatic(destination)})
+                }
+            }
+        }
+        }
+        PanelActionRow(label = stringResource(R.string.danplus_personal_close), onClick = onDismiss)
     }
 }

@@ -121,10 +121,10 @@
     <string name="scout_who_hint">As sugestões servirão a todos que marcar</string>
     <string name="scout_who_you">Você</string>
     <string name="scout_family_suitable">Para todos</string>
-    <string name="scout_for_you">Para você</string>
+    <string name="scout_for_you">Sugestões</string>
     <string name="scout_details">Detalhes</string>
-    <string name="scout_taste_titles">Títulos</string>
-    <string name="scout_taste_shaping_short">O que molda suas sugestões</string>
+    <string name="scout_taste_titles">Filmes / Séries</string>
+    <string name="scout_taste_shaping_short">O que realmente influencia suas sugestões</string>
     <string name="scout_mixes_coming_up">A seguir</string>
     <string name="scout_time_short">Curto</string>
     <string name="scout_time_long">Longo</string>
@@ -182,7 +182,7 @@
     <string name="scout_genre_thriller">Suspense</string>
     <string name="scout_genre_war">Guerra</string>
     <string name="scout_genre_western">Faroeste</string>
-    <string name="scout_licence_icon_title">Ícone do Descubra-me</string>
+    <string name="scout_licence_icon_title">Ícone da seção Para Você</string>
     <string name="scout_licence_icon_body">De Material Design Icons, licença Apache 2.0.</string>
     <string name="scout_award_oscar_winners">Oscar: vencedores</string>
     <string name="scout_award_oscar_nominees">Oscar: indicados</string>
@@ -196,4 +196,10 @@
     <string name="scout_watched_yes">Sim</string>
     <string name="scout_watched_no">Não</string>
     <string name="scout_watched_hidden_empty">Os títulos assistidos foram ocultados.</string>
+    <string name="scout_signature_history_title">Meu Perfil</string>
+    <string name="scout_signature_history_sub">Seu perfil cinematográfico</string>
+    <string name="scout_signature_ask">Pergunte à IA</string>
+    <string name="scout_signature_genre_options">Opções do gênero</string>
+    <string name="scout_signature_no_evidence">Nenhum título identificável neste recorte.</string>
+    <string name="scout_signature_learn_empty">Avalie um título nas recomendações quando disponível.</string>
 </resources>

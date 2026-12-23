@@ -57,10 +57,14 @@ class SimklTrackingScrobbler @Inject constructor(
             )
             return TrackingScrobbleOutcome.UNAVAILABLE
         }
-        syncRepository.ensureLoaded()
-        val entryIndex = syncRepository.currentEntryIndex()
+        val (snapshot, entryIndex) = try {
+            syncRepository.snapshotForAction(owner)
+        } catch (error: SimklApiException) {
+            if (error.errorCode == "auth_scope_changed") return TrackingScrobbleOutcome.OWNER_CHANGED
+            throw error
+        }
         val enrichedEvent = event.copy(
-            media = syncRepository.state.value.snapshot
+            media = snapshot
                 .enrichMediaReferenceOfSameType(event.media, entryIndex)
                 .resolveAnimeEpisodeForSimkl()
         )
@@ -96,7 +100,7 @@ class SimklTrackingScrobbler @Inject constructor(
         if (action != TrackingScrobbleAction.START &&
             (outcome.isConfirmed || result.remoteOutcome == SimklScrobbleOutcome.PAUSE)
         ) {
-            syncRepository.commitScrobble(result, owner)
+            if (!syncRepository.commitScrobble(result, owner)) return TrackingScrobbleOutcome.OWNER_CHANGED
         }
         Log.d(
             TRACKING_SCROBBLE_DIAGNOSTIC_TAG,

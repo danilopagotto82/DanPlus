@@ -12,6 +12,10 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.Color
+import androidx.tv.material3.MaterialTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -188,10 +192,133 @@ internal fun BackupFlow(state: BackupUiState, viewModel: BackupViewModel) {
             LaunchedEffect(Unit) { runCatching { cancel.requestFocus() } }
         }
         is BackupDialog.OnlinePreview -> OnlineRestoreChoices(dialog, viewModel::dismissDialog, viewModel::applyOnlinePreview)
+        is BackupDialog.DeviceSave -> NuvioDialog(
+            onDismiss = viewModel::dismissDialog, title = stringResource(R.string.device_backup_save),
+            subtitle = stringResource(R.string.device_backup_save_sub)
+        ) {
+            var name by remember(dialog.identity) { mutableStateOf(dialog.identity.name) }
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(stringResource(R.string.device_backup_name),color=NuvioTheme.colors.TextSecondary)
+                BasicTextField(value=name,onValueChange={name=it.take(120)},singleLine=true,
+                    modifier=Modifier.fillMaxWidth().padding(12.dp),
+                    textStyle=MaterialTheme.typography.bodyMedium.copy(color=NuvioTheme.colors.TextPrimary),
+                    cursorBrush=SolidColor(Color.White))
+                Text("${dialog.identity.device.manufacturer} · ${dialog.identity.device.model}",color=NuvioTheme.colors.TextSecondary)
+                SettingsDialogActionRow {
+                    SettingsDialogActionButton(stringResource(R.string.action_cancel),viewModel::dismissDialog)
+                    SettingsDialogActionButton(stringResource(R.string.backup_online_continue),{viewModel.confirmDeviceSave(name)})
+                }
+            }
+        }
+        is BackupDialog.DeviceList -> NuvioDialog(
+            onDismiss=viewModel::dismissDialog,title=stringResource(R.string.device_backup_restore),
+            subtitle=stringResource(R.string.device_backup_list_sub),width=620.dp
+        ) {
+            Column(Modifier.heightIn(max=400.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                if (dialog.devices.isEmpty()) Text(stringResource(R.string.backup_online_empty),color=NuvioTheme.colors.TextSecondary)
+                dialog.devices.forEach { device ->
+                    val matches=device.identity.matchesHardware(dialog.identity)
+                    val exact=device.identity.installation==dialog.identity.installation
+                    val label=stringResource(if(exact) R.string.device_backup_this_device else if(matches)
+                        R.string.device_backup_compatible else R.string.device_backup_incompatible)
+                    SettingsActionRow(title=device.identity.name,
+                        subtitle="${device.identity.device.manufacturer} · ${device.identity.device.model} · $label",
+                        value=dateTime(context,device.metadata.current.savedAtMs),enabled=matches,
+                        onClick={viewModel.confirmDeviceRestore(device,false)})
+                    device.metadata.previous?.let { previous ->
+                        SettingsActionRow(title=stringResource(R.string.backup_online_previous,dateTime(context,previous.savedAtMs)),
+                            subtitle=device.identity.name,enabled=matches,onClick={viewModel.confirmDeviceRestore(device,true)})
+                    }
+                }
+                SettingsDialogActionButton(stringResource(R.string.action_cancel),viewModel::dismissDialog)
+            }
+        }
+        is BackupDialog.DevicePreview -> NuvioDialog(
+            onDismiss=viewModel::dismissDialog,title=stringResource(R.string.device_backup_restore),
+            subtitle=stringResource(if(dialog.preview.matchingHardware) R.string.device_backup_confirm else R.string.device_backup_incompatible),
+            width=580.dp
+        ) {
+            var selected by remember(dialog.preview) { mutableStateOf(dialog.preview.profiles.keys.toSet()) }
+            Column(Modifier.heightIn(max=400.dp).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                Text(dialog.preview.snapshot.identity.name,color=NuvioTheme.colors.TextPrimary)
+                if (!dialog.preview.sameInstallation) Text(stringResource(R.string.device_backup_cross_warning),color=NuvioTheme.colors.Warning)
+                dialog.preview.profiles.forEach { (id,name) ->
+                    SettingsToggleRow(title=name,subtitle=null,checked=id in selected,
+                        enabled=dialog.preview.matchingHardware,onToggle={
+                            selected=if(id in selected) selected-id else selected+id
+                        })
+                }
+                SettingsDialogActionRow {
+                    SettingsDialogActionButton(stringResource(R.string.action_cancel),viewModel::dismissDialog)
+                    if (dialog.preview.matchingHardware && selected.isNotEmpty()) {
+                        SettingsDialogActionButton(stringResource(R.string.device_backup_apply),{viewModel.applyDevicePreview(selected)})
+                    }
+                }
+            }
+        }
+        is BackupDialog.DriveChallenge -> Dialog(
+            onDismissRequest = viewModel::dismissDialog,
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+        ) {
+            QrCodeOverlay(
+                qrBitmap = dialog.qr,
+                serverUrl = "${dialog.url}  |  Código: ${dialog.userCode}",
+                instruction = "Escaneie o QR ou acesse o endereço acima e informe o código ${dialog.userCode} na sua conta Google.",
+                onClose = viewModel::dismissDialog
+            )
+        }
+        is BackupDialog.DriveConflict -> NuvioDialog(
+            onDismiss = viewModel::dismissDialog,
+            title = "Conflito no Google Drive",
+            subtitle = "Escolha qual versão das preferências manter na sincronização do Google Drive."
+        ) {
+            val keepLocalFocus = remember { FocusRequester() }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SettingsDialogActionButton(
+                    text = "Manter dados deste dispositivo",
+                    onClick = { viewModel.resolveDriveConflict(null) },
+                    modifier = Modifier.focusRequester(keepLocalFocus)
+                )
+                dialog.preview.remote.keys.sorted().forEach { deviceId ->
+                    SettingsDialogActionButton(
+                        text = "Usar versão remota ($deviceId)",
+                        onClick = { viewModel.resolveDriveConflict(deviceId) }
+                    )
+                }
+                SettingsDialogActionButton(
+                    text = stringResource(R.string.action_cancel),
+                    onClick = viewModel::dismissDialog
+                )
+            }
+            LaunchedEffect(Unit) { runCatching { keepLocalFocus.requestFocus() } }
+        }
+        is BackupDialog.DriveDisconnect -> NuvioDialog(
+            onDismiss = viewModel::dismissDialog,
+            title = "Desconectar Google Drive",
+            subtitle = "Desconectar localmente mantém seus arquivos no Drive. Revogar também remove a autorização na conta Google."
+        ) {
+            val cancelFocus = remember { FocusRequester() }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SettingsDialogActionButton(
+                    text = stringResource(R.string.action_cancel),
+                    onClick = viewModel::dismissDialog,
+                    modifier = Modifier.focusRequester(cancelFocus)
+                )
+                SettingsDialogActionButton(
+                    text = "Desconectar localmente",
+                    onClick = { viewModel.confirmDriveDisconnect(revoke = false) }
+                )
+                SettingsDialogActionButton(
+                    text = "Revogar acesso no Google e desconectar",
+                    onClick = { viewModel.confirmDriveDisconnect(revoke = true) }
+                )
+            }
+            LaunchedEffect(Unit) { runCatching { cancelFocus.requestFocus() } }
+        }
         is BackupDialog.PortableExport -> NuvioDialog(
             onDismiss = viewModel::dismissDialog,
             title = stringResource(R.string.backup_export_encrypted),
-            subtitle = stringResource(R.string.backup_portable_destination)
+            subtitle = stringResource(R.string.dp401_drive_save)
         ) {
             val filesFocus = remember { FocusRequester() }
             SettingsDialogActionRow {
@@ -327,7 +454,7 @@ internal fun BackupFlow(state: BackupUiState, viewModel: BackupViewModel) {
                 }
                 SettingsActionRow(
                     title = stringResource(R.string.ml06_import_document),
-                    subtitle = null,
+                    subtitle = stringResource(R.string.dp401_drive),
                     onClick = {
                         try {
                             import.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
@@ -357,7 +484,7 @@ private fun OnlineRestoreChoices(
     onDismiss: () -> Unit,
     onConfirm: (OnlineRestoreSelection) -> Unit
 ) {
-    var profiles by remember(dialog) { mutableStateOf(dialog.profiles.keys.intersect(dialog.availableProfiles)) }
+    val profiles = dialog.profiles.keys.intersect(dialog.availableProfiles)
     var keys by remember(dialog) { mutableStateOf(emptySet<PortableKey>()) }
     var settings by remember(dialog) { mutableStateOf(true) }
     var extras by remember(dialog) { mutableStateOf(false) }
@@ -381,8 +508,8 @@ private fun OnlineRestoreChoices(
                     title = name.ifBlank { stringResource(R.string.profile_default_name, dialog.profiles.keys.indexOf(id) + 1) },
                     subtitle = if (available) null else stringResource(R.string.backup_online_profiles),
                     checked = id in profiles,
-                    onToggle = { profiles = if (id in profiles) profiles - id else profiles + id },
-                    enabled = available
+                    onToggle = {},
+                    enabled = false
                 )
             }
             items(dialog.keys.sortedBy { it.ordinal }, key = { it.name }) { key ->
@@ -394,8 +521,7 @@ private fun OnlineRestoreChoices(
                 )
             }
         }
-        val ready = settings || keys.any(PortableKey::global) ||
-            (profiles.isNotEmpty() && (extras || keys.isNotEmpty()))
+        val ready = profiles.size == 1 && (settings || extras || keys.isNotEmpty())
         SettingsDialogActionRow {
             SettingsDialogActionButton(stringResource(R.string.action_cancel), onDismiss,
                 modifier = Modifier.focusRequester(cancel))
@@ -600,19 +726,24 @@ private fun BackupPinOverlay(
     val heading = stringResource(
         when (step) {
             is BackupPinStep.OnlineSave -> if (step.first == null) R.string.backup_pin_create_heading else R.string.backup_pin_confirm_heading
+            is BackupPinStep.DeviceSave -> if (step.first == null) R.string.backup_pin_create_heading else R.string.backup_pin_confirm_heading
+            is BackupPinStep.DriveConnect -> if (step.first == null) R.string.backup_pin_create_heading else R.string.backup_pin_confirm_heading
             BackupPinStep.Create -> R.string.backup_pin_create_heading
             is BackupPinStep.Confirm -> R.string.backup_pin_confirm_heading
             is BackupPinStep.PortableExport -> if (step.first == null) {
                 R.string.backup_pin_create_heading
             } else R.string.backup_pin_confirm_heading
-            is BackupPinStep.Restore, is BackupPinStep.PortableImport, is BackupPinStep.OnlineRestore -> R.string.backup_pin_restore_heading
+            is BackupPinStep.Restore, is BackupPinStep.PortableImport, is BackupPinStep.OnlineRestore,
+            is BackupPinStep.DeviceRestore -> R.string.backup_pin_restore_heading
         }
     )
     val support = when {
         !errorMessage.isNullOrEmpty() -> errorMessage
         busy -> stringResource(R.string.backup_pin_checking)
         step is BackupPinStep.OnlineSave -> stringResource(if (step.first == null) R.string.backup_online_pin_create else R.string.backup_pin_confirm_support)
-        step is BackupPinStep.OnlineRestore -> stringResource(R.string.backup_online_pin_open)
+        step is BackupPinStep.OnlineRestore || step is BackupPinStep.DeviceRestore -> stringResource(R.string.backup_online_pin_open)
+        step is BackupPinStep.DeviceSave -> stringResource(if(step.first==null) R.string.backup_online_pin_create else R.string.backup_pin_confirm_support)
+        step is BackupPinStep.DriveConnect -> stringResource(if (step.first == null) R.string.backup_portable_pin_create else R.string.backup_pin_confirm_support)
         step is BackupPinStep.PortableImport -> stringResource(R.string.backup_portable_pin_open)
         step is BackupPinStep.PortableExport && step.first == null -> stringResource(R.string.backup_portable_pin_create)
         step is BackupPinStep.PortableExport -> stringResource(R.string.backup_pin_confirm_support)
@@ -623,15 +754,19 @@ private fun BackupPinOverlay(
     val backHint = stringResource(
         when (step) {
             is BackupPinStep.PortableExport, is BackupPinStep.PortableImport,
-            is BackupPinStep.OnlineSave, is BackupPinStep.OnlineRestore -> R.string.action_cancel
+            is BackupPinStep.OnlineSave, is BackupPinStep.OnlineRestore,
+            is BackupPinStep.DeviceSave, is BackupPinStep.DeviceRestore,
+            is BackupPinStep.DriveConnect -> R.string.action_cancel
             is BackupPinStep.Restore -> R.string.backup_pin_restore_back
             else -> R.string.backup_pin_create_back
         }
     )
     val boxes = (pin.length + 1).coerceIn(BackupCrypto.MIN_PIN_LENGTH, BackupCrypto.MAX_PIN_LENGTH)
     val minimum = when (step) {
-        is BackupPinStep.OnlineSave, is BackupPinStep.OnlineRestore -> PortableBackupEnvelope.MIN_ONLINE_PIN_LENGTH
-        is BackupPinStep.PortableExport, is BackupPinStep.PortableImport -> PortableBackupEnvelope.MIN_PIN_LENGTH
+        is BackupPinStep.OnlineSave, is BackupPinStep.OnlineRestore,
+        is BackupPinStep.DeviceSave, is BackupPinStep.DeviceRestore -> PortableBackupEnvelope.MIN_ONLINE_PIN_LENGTH
+        is BackupPinStep.PortableExport, is BackupPinStep.PortableImport,
+        is BackupPinStep.DriveConnect -> PortableBackupEnvelope.MIN_PIN_LENGTH
         else -> BackupCrypto.MIN_PIN_LENGTH
     }
     val canFinish = BackupCrypto.isValidPin(pin) && pin.length >= minimum && !busy

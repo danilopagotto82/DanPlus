@@ -57,8 +57,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,6 +80,17 @@ import com.nuvio.tv.ui.util.localizedGenreLabel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.snapshotFlow
+
+// A catalog can shrink between frames. Clamp against the current list, not the
+// remembered size, and make empty lists explicitly non-interactive.
+internal fun currentHeroIndex(index: Int, count: Int): Int =
+    if (count <= 0) -1 else index.coerceIn(0, count - 1)
+
+internal fun adjacentHeroIndex(index: Int, count: Int, step: Int): Int? {
+    val current = currentHeroIndex(index, count)
+    if (current < 0 || step !in -1..1 || step == 0) return null
+    return (current + step).takeIf { it in 0 until count }
+}
 
 private const val AUTO_ADVANCE_INTERVAL_MS = 10000L
 private val YEAR_REGEX = Regex("""\b\d{4}\b""")
@@ -108,19 +117,25 @@ fun HeroCarousel(
     val currentOnItemClick by rememberUpdatedState(onItemClick)
     val currentOnItemFocus by rememberUpdatedState(onItemFocus)
     val currentOnActiveItemChanged by rememberUpdatedState(onActiveItemChanged)
-    var activeIndex by remember { mutableIntStateOf(initialActiveIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))) }
+    var activeIndex by remember { mutableIntStateOf(currentHeroIndex(initialActiveIndex, items.size)) }
+    val visibleIndex = currentHeroIndex(activeIndex, items.size)
     var isFocused by remember { mutableStateOf(false) }
     // Slide whose description is still on its first scroll pass, or -1.
     var descriptionScrollHoldIndex by remember { mutableIntStateOf(-1) }
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
-    LaunchedEffect(activeIndex, isFocused) {
-        if (!isFocused) return@LaunchedEffect
-        items.getOrNull(activeIndex)?.let { currentOnItemFocus(it) }
+    LaunchedEffect(items.size) {
+        activeIndex = currentHeroIndex(activeIndex, items.size)
+        if (descriptionScrollHoldIndex !in 0 until items.size) descriptionScrollHoldIndex = -1
     }
 
-    LaunchedEffect(activeIndex, items) {
-        items.getOrNull(activeIndex)?.let { currentOnActiveItemChanged(it) }
+    LaunchedEffect(visibleIndex, isFocused, items) {
+        if (!isFocused) return@LaunchedEffect
+        items.getOrNull(visibleIndex)?.let { currentOnItemFocus(it) }
+    }
+
+    LaunchedEffect(visibleIndex, items) {
+        items.getOrNull(visibleIndex)?.let { currentOnActiveItemChanged(it) }
     }
 
     // Auto-advance when not focused — delay first advance to 20s so initial GPU load settles
@@ -130,9 +145,9 @@ fun HeroCarousel(
         while (true) {
             delay(AUTO_ADVANCE_INTERVAL_MS)
             // Let a long description finish scrolling before the slide is replaced.
-            snapshotFlow { descriptionScrollHoldIndex == activeIndex }.first { !it }
-            if (!isFocused) {
-                activeIndex = (activeIndex + 1) % items.size
+            snapshotFlow { descriptionScrollHoldIndex == currentHeroIndex(activeIndex, items.size) }.first { !it }
+            if (!isFocused && items.isNotEmpty()) {
+                activeIndex = (currentHeroIndex(activeIndex, items.size) + 1) % items.size
             }
         }
     }
@@ -150,40 +165,37 @@ fun HeroCarousel(
             .onFocusChanged {
                 isFocused = it.hasFocus || it.isFocused
             }
-            .semantics { this.contentDescription = items.getOrNull(activeIndex)?.name.orEmpty() }
+            .semantics { this.contentDescription = items.getOrNull(visibleIndex)?.name.orEmpty() }
             .focusable()
             .semantics {
                 role = Role.Button
-                contentDescription = items[activeIndex].name
+                contentDescription = items.getOrNull(visibleIndex)?.name.orEmpty()
                 onClick {
-                    currentOnItemClick(items[activeIndex])
-                    true
+                    val item = items.getOrNull(currentHeroIndex(activeIndex, items.size))
+                    if (item != null) {
+                        currentOnItemClick(item)
+                        true
+                    } else false
                 }
             }
             .onPreviewKeyEvent { event ->
                 if (event.type == KeyEventType.KeyDown) {
                     when (event.key) {
                         Key.DirectionLeft -> {
-                            if (isRtl) {
-                                if (activeIndex < items.size - 1) { activeIndex++; true } else false
-                            } else {
-                                if (activeIndex > 0) { activeIndex--; true } else false
-                            }
+                            adjacentHeroIndex(activeIndex, items.size, if (isRtl) 1 else -1)
+                                ?.let { activeIndex = it; true } ?: false
                         }
                         Key.DirectionRight -> {
-                            if (isRtl) {
-                                if (activeIndex > 0) { activeIndex--; true } else false
-                            } else {
-                                if (activeIndex < items.size - 1) { activeIndex++; true } else false
-                            }
+                            adjacentHeroIndex(activeIndex, items.size, if (isRtl) -1 else 1)
+                                ?.let { activeIndex = it; true } ?: false
                         }
                         else -> false
                     }
                 } else if (event.type == KeyEventType.KeyUp &&
                     (event.key == Key.DirectionCenter || event.key == Key.Enter)
                 ) {
-                    currentOnItemClick(items[activeIndex])
-                    true
+                    items.getOrNull(currentHeroIndex(activeIndex, items.size))
+                        ?.let { currentOnItemClick(it); true } ?: false
                 } else {
                     false
                 }
@@ -191,7 +203,7 @@ fun HeroCarousel(
     ) {
         // Crossfade between slides
         Crossfade(
-            targetState = activeIndex,
+            targetState = visibleIndex,
             animationSpec = tween(300),
             label = "heroSlide"
         ) { index ->
@@ -226,7 +238,7 @@ fun HeroCarousel(
             horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
         ) {
             repeat(items.size) { index ->
-                val isActive = index == activeIndex
+                val isActive = index == visibleIndex
                 val useGradient = isActive
                 val dotColor = when {
                     isActive -> null // use gradient brush

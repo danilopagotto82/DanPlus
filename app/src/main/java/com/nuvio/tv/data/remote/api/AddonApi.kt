@@ -12,6 +12,9 @@ import retrofit2.http.Url
 interface AddonApi {
 
     @GET
+    fun editorialDocument(@Url url: String): retrofit2.Call<okhttp3.ResponseBody>
+
+    @GET
     suspend fun getManifest(@Url manifestUrl: String): Response<AddonManifestDto>
 
     @GET

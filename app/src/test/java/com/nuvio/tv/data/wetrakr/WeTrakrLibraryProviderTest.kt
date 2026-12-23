@@ -64,6 +64,17 @@ class WeTrakrLibraryProviderTest {
         assertEquals(setOf(WeTrakrList.WAITING), repository.currentSnapshot()!!.listsOf(item.itemId, item.itemType))
     }
 
+    @Test
+    fun `library marker uses saved aliases but never watched only`() = runTest {
+        val (_, _, repository) = provider(WeTrakrList.PLANNING)
+        val saved = requireNotNull(repository.currentSnapshot()).savedMarkerLookup()
+        assertTrue(saved.contains("tt11280740", "series"))
+        assertTrue(saved.contains("wetrakr:900", "series"))
+        assertEquals(false, saved.contains("tt11280740", "movie"))
+        val (_, _, watchedRepository) = provider(WeTrakrList.WATCHED)
+        assertEquals(false, requireNotNull(watchedRepository.currentSnapshot()).savedMarkerLookup().contains("tt11280740", "series"))
+    }
+
     private fun choose(key: String) = ListMembershipChanges(weTrakrTabDefinitions.associate { it.key to (it.key == key) })
 
     private suspend fun TestScope.provider(

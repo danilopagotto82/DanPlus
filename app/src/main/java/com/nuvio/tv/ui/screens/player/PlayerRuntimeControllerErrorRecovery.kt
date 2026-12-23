@@ -1,6 +1,16 @@
 package com.nuvio.tv.ui.screens.player
 import com.nuvio.tv.data.local.StreamAutoPlayMode
 import com.nuvio.tv.core.player.StreamAutoPlaySelector
+import com.nuvio.tv.core.player.AutoPlaySelection
+import com.nuvio.tv.core.player.CinemaFallback
+import com.nuvio.tv.core.player.cinemaRuntimeReady
+import com.nuvio.tv.core.player.cinemaSameFile
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import com.nuvio.tv.core.player.FilmCutPolicy
+import com.nuvio.tv.core.player.FilmCutFallbackPolicy
+import com.nuvio.tv.core.player.FilmCutTimelineEvidence
+import com.nuvio.tv.core.player.filmCutEvidence
 import com.nuvio.tv.data.local.InternalPlayerEngine
 
 import android.os.SystemClock
@@ -464,10 +474,14 @@ internal fun PlayerRuntimeController.scheduleStableProgressReset() {
         val playingPositionMs = player.currentPosition
         delay(STABLE_PROGRESS_RESET_DELAY_MS)
         if (_exoPlayer === player && player.playbackState == Player.STATE_READY && player.isPlaying) {
-            if (tunneledFirstFrameAssumed && player.currentPosition > playingPositionMs) {
+            if (tunneledFirstFrameAssumed && feedbackOwnerCurrent() &&
+                PlayerStartupPlaybackPolicy.acceptsRecoveryFrame(hasRenderedFirstFrame, true,
+                    isPlaceholderPlayback(), player.duration, player.currentPosition > playingPositionMs)) {
+                val recovering = sourceFailoverWindow != null
                 tunneledFirstFrameAssumed = false
                 sourceSwitchStartPositionMs = null
                 finishSourceFailover()
+                if (recovering) _uiState.update { it.copy(showLoadingOverlay = false, loadingMessage = null) }
             }
             resetErrorRetryState()
             delay(PlaybackRecoveryGate.AUDIO_RETRY_STABLE_RESET_MS - STABLE_PROGRESS_RESET_DELAY_MS)
@@ -1016,6 +1030,7 @@ internal fun PlayerRuntimeController.attemptDeadSourceFailover(
     error: PlaybackException,
     detailedError: String
 ): Boolean {
+    if (hasRestrictedFilmCut) return false
     // The override is baked into the MediaItem, so only a FULL re-init applies the
     // clear - a bare prepare() retry cannot (which is why the old auto-retry's first
     // attempt never fixed this case). One full retry, then the URL is treated as dead.
@@ -1085,7 +1100,8 @@ internal fun PlayerRuntimeController.advanceToNextLiveSource(
     allowAfterFirstFrame: Boolean = false,
     offerMpvOnExhaustion: Boolean = false
 ): Boolean {
-    if (!sourceSelectedAutomatically || isInBackground || !playbackProfileCurrent()) return false
+    if (hasCinemaRoute) return advanceCinemaRuntimeSource(detailedError, slowSourceAddon, stillWaitingForData, allowAfterFirstFrame, offerMpvOnExhaustion)
+    if (!sourceSelectedAutomatically || isInBackground || !feedbackOwnerCurrent()) return false
     if (debridResolveJob?.isActive == true) return false
     if (!allowAfterFirstFrame && hasPresentedPlayback) return false
     if (sourceFailoverJob?.isActive == true) return true
@@ -1106,14 +1122,14 @@ internal fun PlayerRuntimeController.advanceToNextLiveSource(
     errorRetryJob?.cancel()
     errorRetryJob = null
 
-    fun stillCurrent(): Boolean = playbackProfileCurrent() && sourceFailoverWindow === window &&
+    fun stillCurrent(): Boolean = feedbackOwnerCurrent() && sourceFailoverWindow === window &&
         window.matches(currentSourceRequestKey(), activeProfileId.value, currentAddonName) &&
         currentStreamUrl == failedUrl && sourceSelectedAutomatically && !isInBackground
 
     if (sourceFailoverTimeoutJob?.isActive != true) {
         sourceFailoverTimeoutJob = scope.launch {
             delay(remainingMs)
-            if (sourceFailoverWindow === window &&
+            if (feedbackOwnerCurrent() && sourceFailoverWindow === window &&
                 window.matches(currentSourceRequestKey(), activeProfileId.value, currentAddonName)
             ) {
                 sourceFailoverTimeoutJob = null
@@ -1121,8 +1137,10 @@ internal fun PlayerRuntimeController.advanceToNextLiveSource(
                 finishSourceFailover()
                 stopSourceStreamSearch()
                 stopServerPlayback()
-                releasePlayer(flushPlaybackState = false)
-                surfaceSourceFailoverError(context.getString(R.string.player_source_recovery_timeout), offerMpvOnExhaustion)
+                if (!offerManualAfterProviderNotice()) {
+                    releasePlayer(flushPlaybackState = false)
+                    surfaceSourceFailoverError(context.getString(R.string.player_source_recovery_timeout), offerMpvOnExhaustion)
+                }
             }
         }
     }
@@ -1183,8 +1201,120 @@ internal fun PlayerRuntimeController.advanceToNextLiveSource(
             sourceSwitchStartPositionMs = captureSourceSwitchPosition(window.positionMs)
             stopSourceStreamSearch()
             stopServerPlayback()
-            releasePlayer(flushPlaybackState = false)
-            surfaceSourceFailoverError(detailedError, offerMpvOnExhaustion)
+            if (!offerManualAfterProviderNotice()) {
+                releasePlayer(flushPlaybackState = false)
+                surfaceSourceFailoverError(detailedError, offerMpvOnExhaustion)
+            }
+        }
+    }
+    sourceFailoverJob?.start()
+    return true
+}
+
+/** Isolated recovery. Only ready links, no provider resolution, exact source and request identity. */
+private fun PlayerRuntimeController.advanceCinemaRuntimeSource(
+    error: String, slowAddon: String?, stillWaiting: () -> Boolean,
+    allowAfterFirstFrame: Boolean, offerMpv: Boolean
+): Boolean {
+    val grant = cinemaGrant ?: return false
+    val cinema = cinemaSettingsStore ?: return false
+    if (!sourceSelectedAutomatically || !playbackProfileCurrent() || isInBackground ||
+        grant.settings.fallback == CinemaFallback.MANUAL || debridResolveJob?.isActive == true ||
+        episodeStreamsJob?.isActive == true ||
+        (!allowAfterFirstFrame && hasPresentedPlayback) ||
+        (slowAddon != null && slowAddon != currentAddonName)) return false
+    if (sourceFailoverJob?.isActive == true) return true
+    val request = currentSourceStreamsRequest() ?: return false
+    val requestKey = currentSourceRequestKey() ?: return false
+    val url = currentStreamUrl
+    val video = currentVideoId
+    val origin = cinemaRuntimeOrigin.current(video, url) ?: return false
+    val generation = cinemaRuntimeOrigin.generation
+    val attempted = cinemaRuntimeOrigin.attempted()
+    if (attempted.size >= 3) return false
+    val position = captureSourceSwitchPosition()
+    val requireSameFile = hasPresentedPlayback || (position ?: 0L) > 0L
+    val movie = request.type.equals("movie", ignoreCase = true)
+    fun valid(): Boolean = playbackProfileCurrent() && sourceSelectedAutomatically && !isInBackground &&
+        episodeStreamsJob?.isActive != true &&
+        currentSourceRequestKey() == requestKey && currentStreamUrl == url && currentVideoId == video &&
+        cinemaRuntimeOrigin.generation == generation && cinemaRuntimeOrigin.current(video, url) == origin && stillWaiting()
+    fun pool(): List<Stream> = if (sourceStreamsCacheRequestKey != requestKey) emptyList() else
+        _uiState.value.sourceAllStreams.filter { candidate ->
+            cinemaRuntimeReady(candidate, request.season, request.episode) &&
+                (!requireSameFile || cinemaSameFile(origin, candidate)) &&
+                deadSourceStreamUrls.none { SourceFailoverSelection.addressKey(it) == SourceFailoverSelection.addressKey(candidate.getStreamUrl()) }
+        }
+    suspend fun rulesCurrent(): Boolean = withTimeoutOrNull(5_000L) {
+        if (!valid()) return@withTimeoutOrNull false
+        val config = cinema.automaticEntryPreferences(profileId)
+        val prefs = debridSettingsDataStore.settingsForProfile(profileId).first().streamPreferences
+        val player = playerSettingsDataStore.playerSettingsForProfile(profileId).first()
+        val addons = streamAddonsFor(request.videoId).map { it.displayName }.toSet()
+        valid() && config == grant.settings && prefs == grant.sourcePreferences &&
+            grant.inputs == grant.inputs.copy(mode = player.streamAutoPlayMode, source = player.streamAutoPlaySource,
+                regexPattern = player.streamAutoPlayRegex, selectedAddons = player.streamAutoPlaySelectedAddons,
+                selectedPlugins = player.streamAutoPlaySelectedPlugins, installedAddonNames = addons)
+    } == true
+    val scopeKey = AutoPlaySelection.CinemaFallbackScope(profileId, grant.intent.profileRevision, generation)
+    errorRetryJob?.cancel()
+    errorRetryJob = null
+    sourceFailoverJob = scope.launch(start = CoroutineStart.LAZY) {
+        try {
+            showSourceFailoverOverlay(context.getString(R.string.player_source_recovery_searching))
+            if (sourceStreamsCacheRequestKey != requestKey || !sourceStreamsFetchCompleted) {
+                loadSourceStreams(forceRefresh = false)
+                withTimeoutOrNull(15_000L) {
+                    while (valid() && !(sourceStreamsCacheRequestKey == requestKey && sourceStreamsFetchCompleted)) delay(250)
+                }
+            }
+            if (!rulesCurrent() || sourceStreamsCacheRequestKey != requestKey || !sourceStreamsFetchCompleted) return@launch
+            val candidate = if (grant.settings.fallback == CinemaFallback.ASK) {
+                val offer = AutoPlaySelection.proposeCinemaFallback(scopeKey, pool(), origin, attempted,
+                    grant.inputs, grant.sourcePreferences, grant.settings, request.season, request.episode, movie, 3)
+                    ?: return@launch
+                val answer = AutoPlaySelection.CinemaFallbackAnswer(offer)
+                cinemaRuntimeAnswer = answer
+                cinemaRuntimeOffer.value = offer
+                val accepted = try { withTimeoutOrNull(30_000L) { answer.await() } == true }
+                    finally { if (cinemaRuntimeAnswer === answer) cancelCinemaRuntimeOffer() }
+                if (!accepted || !rulesCurrent()) return@launch
+                AutoPlaySelection.confirmCinemaFallback(offer, true, scopeKey, pool(), origin, attempted,
+                    grant.inputs, grant.sourcePreferences, grant.settings, request.season, request.episode, movie, 3)
+            } else AutoPlaySelection.selectCinemaFallback(pool(), origin, attempted, grant.inputs,
+                grant.sourcePreferences, grant.settings, request.season, request.episode, movie, 3)
+            if (candidate == null || !rulesCurrent() || candidate !in pool() ||
+                !matchesSessionLanguage(candidate) || !valid()) return@launch
+            val resume = captureSourceSwitchPosition(position)
+            if ((hasPresentedPlayback || (resume ?: 0L) > 0L) && !cinemaSameFile(origin, candidate)) return@launch
+            currentCoroutineContext().ensureActive()
+            if (!cinemaRuntimeOrigin.commitFallback(video, url, candidate)) return@launch
+            _uiState.update { it.copy(sourceFailoverNotice = null) }
+            markFailedSource(url)
+            sourceFailoverJob = null
+            val downgrade = AutoPlaySelection.cinemaResolutionDowngrade(origin, candidate, grant.sourcePreferences)
+            switchToSourceStream(candidate, automatic = true, carriedPositionMs = resume, cinemaApproved = true)
+            if (downgrade != null && currentStreamUrl == candidate.getStreamUrl()) {
+                android.widget.Toast.makeText(context, context.getString(R.string.cinema_resolution_downgrade,
+                    downgrade.second, downgrade.first), android.widget.Toast.LENGTH_LONG).show()
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A failed check must not escape to a legacy source switch.
+        } finally {
+            if (currentCoroutineContext().isActive && playbackProfileCurrent() && !isInBackground &&
+                currentStreamUrl == url && currentSourceRequestKey() == requestKey) {
+                sourceFailoverJob = null
+                cancelCinemaRuntimeOffer()
+                if (stillWaiting()) {
+                    stopSourceStreamSearch()
+                    if (!offerManualAfterProviderNotice()) {
+                        releasePlayer(flushPlaybackState = false)
+                        surfaceSourceFailoverError(error, offerMpv)
+                    }
+                } else _uiState.update { it.copy(sourceFailoverNotice = null) }
+            }
         }
     }
     sourceFailoverJob?.start()
@@ -1198,6 +1328,7 @@ private fun PlayerRuntimeController.markFailedSource(url: String) {
 }
 
 internal fun PlayerRuntimeController.finishSourceFailover() {
+    cancelCinemaRuntimeOffer()
     sourceFailoverJob?.cancel()
     sourceFailoverJob = null
     sourceFailoverTimeoutJob?.cancel()
@@ -1207,11 +1338,29 @@ internal fun PlayerRuntimeController.finishSourceFailover() {
 }
 
 internal fun PlayerRuntimeController.cancelSourceSelectionForProfileChange() {
-    if (languageChoice.usesSessionTracks) {
-        nextEpisodeAutoPlayJob?.cancel()
-        episodeStreamsScope?.cancel()
-        debridResolveJob?.cancel()
+    if (hasCinemaRoute) {
+        cinemaRuntimeOrigin.invalidate()
+        cancelCinemaEpisodeLoad()
+        finishSourceFailover()
+        playbackRecoveryGate.cancel()
+        playbackPreparationJob?.cancel()
+        playbackPreparationJob = null
+        releasePlayer(flushPlaybackState = false)
+        _uiState.update { it.copy(error = context.getString(R.string.cinema_preset_stale), showLoadingOverlay = false) }
     }
+    if (hasRestrictedFilmCut) {
+        playbackRecoveryGate.cancel()
+        playbackPreparationJob?.cancel()
+        playbackPreparationJob = null
+        releasePlayer(flushPlaybackState = false)
+        _uiState.update { it.copy(error = context.getString(R.string.film_cut_source_unavailable), showLoadingOverlay = false) }
+    }
+    cancelNextEpisodePreload()
+    nextEpisodeAutoPlayJob?.cancel()
+    legacyNextAdvance = null
+    legacyNextRequest = null
+    episodeStreamsScope?.cancel()
+    episodeStreamsCacheRequestKey = null
     if (sourceFailoverWindow != null || sourceSwitchStartPositionMs != null) {
         playbackRecoveryGate.cancel()
         playbackPreparationJob?.cancel()
@@ -1257,6 +1406,13 @@ private fun PlayerRuntimeController.nextFailoverSource(window: SourceFailoverWin
     val currentLabel = listOfNotNull(currentFilename, state.currentStreamName, state.currentStreamDescription).joinToString(" ")
     val wantsRemux = REMUX_SOURCE.containsMatchIn(currentLabel)
     val wantsDub = !languageChoice.usesSessionTracks && DUBBED_SOURCE.containsMatchIn(currentLabel)
+    val knownTitle = contentName ?: title
+    val currentCut = if (contentType.equals("movie", ignoreCase = true))
+        FilmCutPolicy.evidence(null, null, null, null, null, currentFilename, knownTitle) else null
+    val currentTimeline = currentCut?.cuts?.singleOrNull()?.let { cut ->
+        FilmCutTimelineEvidence(contentId.orEmpty(), currentVideoId.orEmpty(), cut,
+            currentInfoHash, currentFileIdx, currentVideoHash, currentVideoSize)
+    }
     return SourceFailoverSelection.selectNext(
         streams = streams,
         currentIndex = currentIdx,
@@ -1272,7 +1428,14 @@ private fun PlayerRuntimeController.nextFailoverSource(window: SourceFailoverWin
         },
         matchesProfile = { stream ->
             val label = listOfNotNull(stream.behaviorHints?.filename, stream.name, stream.title, stream.description).joinToString(" ")
-            matchesSessionLanguage(stream) &&
+            val compatibleCut = currentCut == null || FilmCutFallbackPolicy.permits(currentCut, stream.filmCutEvidence(knownTitle)) {
+                currentTimeline?.compatibleWith(
+                    currentTimeline.copy(infoHash = stream.getEffectiveInfoHash(),
+                        fileIdx = stream.getEffectiveFileIdx(), videoHash = stream.behaviorHints?.videoHash,
+                        videoSize = stream.behaviorHints?.videoSize)
+                ) == true
+            }
+            compatibleCut && matchesSessionLanguage(stream) &&
                 (regexMatches == null || stream in regexMatches) &&
                 (!wantsRemux || REMUX_SOURCE.containsMatchIn(label)) &&
                 (!wantsDub || DUBBED_SOURCE.containsMatchIn(label))
@@ -1321,6 +1484,7 @@ internal fun PlayerRuntimeController.surfaceSourceFailoverError(
  * source for this session.
  */
 internal fun PlayerRuntimeController.attemptStartupExhaustedSourceFailover(detailedError: String): Boolean {
+    if (hasRestrictedFilmCut) return false
     if (returnToDiscFeature(discPlaybackSession?.extraSession?.ticket, failed = true)) return true
     if (hasPresentedPlayback) return false
     Log.w(

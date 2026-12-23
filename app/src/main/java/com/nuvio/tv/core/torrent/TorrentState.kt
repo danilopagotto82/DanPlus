@@ -24,7 +24,9 @@ sealed class TorrentState {
         val totalProgress: Float,
         val downloadedBytes: Long = 0L,
         val verifiedBytes: Long = 0L,
-        val deliveredBytes: Long = 0L
+        val deliveredBytes: Long = 0L,
+        // Actual prepared engine file, not a requested filename or title.
+        internal val replayFileIdentity: String? = null
     ) : TorrentState() {
         val loadedBytes: Long
             get() = maxOf(downloadedBytes, deliveredBytes)

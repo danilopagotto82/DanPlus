@@ -42,7 +42,8 @@ internal data class BrowseArtwork(
     val backdrop: String?,
     val logo: String? = null,
     val details: TmdbPosterArt? = null,
-    val ageRating: String? = null
+    val ageRating: String? = null,
+    val originalLogo: String? = null
 )
 
 /** Resolves only the admitted title. The existing TMDB cache and Coil still own metadata and images. */
@@ -124,7 +125,13 @@ internal fun rememberBrowseArtwork(
             }
         }
     }
-    return artwork
+    val personal = rememberPersonalArtwork(tmdbId?.takeIf { it > 0 }?.let { "tmdb:$it" } ?: id, type, imdbId)
+    val selectedLogo = if (withLogo) personal.preview(com.nuvio.tv.core.tmdb.ArtworkKind.LOGO, artwork.logo) else artwork.logo
+    return artwork.copy(
+        backdrop = personal.fullBackdrop(artwork.backdrop, com.nuvio.tv.core.tmdb.TmdbImageSizes.backdrop),
+        logo = selectedLogo,
+        originalLogo = artwork.logo?.takeIf { it != selectedLogo }
+    )
 }
 
 private fun String.validBrowseTmdbId(): String? = toIntOrNull()?.takeIf { it > 0 }?.toString()

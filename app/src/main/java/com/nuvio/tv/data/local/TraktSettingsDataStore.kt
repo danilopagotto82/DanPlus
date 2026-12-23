@@ -1,5 +1,6 @@
 package com.nuvio.tv.data.local
 
+import com.nuvio.tv.data.simkl.SIMKL_RELEASE_ENABLED
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -116,16 +117,22 @@ class TraktSettingsDataStore @Inject constructor(
 
     val watchProgressSource: StateFlow<WatchProgressSource> = profileManager.activeProfileId.flatMapLatest { pid ->
         factory.get(pid, FEATURE).data.map { prefs ->
-            WatchProgressSource.fromStorage(prefs[watchProgressSourceKey])
+            WatchProgressSource.fromStorage(prefs[watchProgressSourceKey]).let {
+                if (!SIMKL_RELEASE_ENABLED && it == WatchProgressSource.SIMKL) WatchProgressSource.NUVIO_SYNC else it
+            }
         }
     }.stateIn(scope, SharingStarted.Eagerly, DEFAULT_WATCH_PROGRESS_SOURCE)
 
     suspend fun getWatchProgressSource(profileId: Int): WatchProgressSource =
-        WatchProgressSource.fromStorage(store(profileId).data.first()[watchProgressSourceKey])
+        WatchProgressSource.fromStorage(store(profileId).data.first()[watchProgressSourceKey]).let {
+            if (!SIMKL_RELEASE_ENABLED && it == WatchProgressSource.SIMKL) WatchProgressSource.NUVIO_SYNC else it
+        }
 
     suspend fun getLibrarySourceMode(profileId: Int): LibrarySourceMode {
         val stored = store(profileId).data.first()[librarySourceModeKey]
-        return LibrarySourceMode.entries.firstOrNull { it.name == stored } ?: DEFAULT_LIBRARY_SOURCE_MODE
+        return (LibrarySourceMode.entries.firstOrNull { it.name == stored } ?: DEFAULT_LIBRARY_SOURCE_MODE).let {
+                if (!SIMKL_RELEASE_ENABLED && it == LibrarySourceMode.SIMKL) LibrarySourceMode.LOCAL else it
+            }
     }
 
     suspend fun setContinueWatchingDaysCap(days: Int) {
@@ -193,14 +200,16 @@ class TraktSettingsDataStore @Inject constructor(
         profileId: Int = profileManager.activeProfileId.value
     ) {
         store(profileId).edit { prefs ->
-            prefs[watchProgressSourceKey] = source.name
+            if (SIMKL_RELEASE_ENABLED || !(source == WatchProgressSource.SIMKL)) prefs[watchProgressSourceKey] = source.name
         }
     }
 
     val librarySourceMode: Flow<LibrarySourceMode> = profileManager.activeProfileId.flatMapLatest { pid ->
         factory.get(pid, FEATURE).data.map { prefs ->
             val stored = prefs[librarySourceModeKey]
-            LibrarySourceMode.entries.firstOrNull { it.name == stored } ?: DEFAULT_LIBRARY_SOURCE_MODE
+            (LibrarySourceMode.entries.firstOrNull { it.name == stored } ?: DEFAULT_LIBRARY_SOURCE_MODE).let {
+                if (!SIMKL_RELEASE_ENABLED && it == LibrarySourceMode.SIMKL) LibrarySourceMode.LOCAL else it
+            }
         }
     }
 
@@ -209,7 +218,7 @@ class TraktSettingsDataStore @Inject constructor(
         profileId: Int = profileManager.activeProfileId.value
     ) {
         store(profileId).edit { prefs ->
-            prefs[librarySourceModeKey] = mode.name
+            if (SIMKL_RELEASE_ENABLED || !(mode == LibrarySourceMode.SIMKL)) prefs[librarySourceModeKey] = mode.name
         }
     }
 
@@ -240,14 +249,16 @@ class TraktSettingsDataStore @Inject constructor(
     val moreLikeThisSource: Flow<MoreLikeThisSourcePreference> = profileManager.activeProfileId.flatMapLatest { pid ->
         factory.get(pid, FEATURE).data.map { prefs ->
             val stored = prefs[moreLikeThisSourceKey]
-            MoreLikeThisSourcePreference.entries.firstOrNull { it.name == stored }
-                ?: DEFAULT_MORE_LIKE_THIS_SOURCE
+            (MoreLikeThisSourcePreference.entries.firstOrNull { it.name == stored }
+                ?: DEFAULT_MORE_LIKE_THIS_SOURCE).let {
+                if (!SIMKL_RELEASE_ENABLED && it == MoreLikeThisSourcePreference.SIMKL) MoreLikeThisSourcePreference.TMDB else it
+            }
         }
     }
 
     suspend fun setMoreLikeThisSource(source: MoreLikeThisSourcePreference) {
         store().edit { prefs ->
-            prefs[moreLikeThisSourceKey] = source.name
+            if (SIMKL_RELEASE_ENABLED || !(source == MoreLikeThisSourcePreference.SIMKL)) prefs[moreLikeThisSourceKey] = source.name
         }
     }
 

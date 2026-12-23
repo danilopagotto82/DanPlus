@@ -77,7 +77,8 @@ class BuiltInCatalogs @Inject constructor(
     fun collectionForFolders(collectionId: String): Collection? =
         providers.firstNotNullOfOrNull { it.collectionForFolders(collectionId) }
 
-    fun withDefaultFirst(savedKeys: List<String>): List<String> {
+    fun withDefaultFirst(savedKeys: List<String>, manualOrder: Boolean = false): List<String> {
+        if (manualOrder) return savedKeys.toList()
         val placed = savedKeys.toMutableList()
         val top = ArrayList<String>()
         providers.sortedBy { it.defaultFirstRank }.forEach { provider ->

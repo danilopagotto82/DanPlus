@@ -132,6 +132,7 @@ internal fun PlayerRuntimeController.registerMpvEventRelay(view: NuvioMpvSurface
 }
 
 internal fun PlayerRuntimeController.unregisterMpvEventRelay() {
+    replayMpvObservation = null
     val relay = mpvEventRelay ?: return
     mpvEventRelay = null
     relay.active.set(false)
@@ -151,7 +152,11 @@ internal fun PlayerRuntimeController.onMpvEvent(eventId: Int, data: MPVNode) {
 }
 
 private fun PlayerRuntimeController.onMpvStartFile(data: MPVNode) {
-    mpvActivePlaylistEntryId = data.asMap()?.get("playlist_entry_id")?.asInt()
+    val entry = data.asMap()?.get("playlist_entry_id")?.asInt()
+    val previous = mpvActivePlaylistEntryId
+    mpvActivePlaylistEntryId = entry
+    // Do not rearm on a duplicated start event for the same native entry.
+    if (entry != previous || entry == null) beginReplayMpv(entry)
     mpvIdleActiveTicks = 0
 }
 
@@ -161,6 +166,7 @@ private fun PlayerRuntimeController.onMpvEndFile(data: MPVNode) {
         "MPV_END_FILE: reason=${event.reason.ifBlank { "n/a" }} " +
             "file_error=${event.fileError ?: "n/a"} entry=${event.playlistEntryId ?: -1}"
     )
+    finishReplayMpv(event)
     if (!event.isPlaybackError) return
     if (isStaleMpvEndFile(mpvActivePlaylistEntryId, event.playlistEntryId)) return
 
@@ -172,6 +178,7 @@ private fun PlayerRuntimeController.onMpvEndFile(data: MPVNode) {
 }
 
 private fun PlayerRuntimeController.onMpvCoreShutdown() {
+    replayMpvObservation = null
     playbackAnalyticsDiagnostics.recordRawEventLine("MPV_SHUTDOWN: core terminated")
     if (hasRenderedFirstFrame) return
     if (currentStreamUrl.isBlank()) return

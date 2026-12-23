@@ -266,6 +266,7 @@ class ProfileSelectionViewModel @Inject constructor(
         source: UserProfile,
         destinations: List<UserProfile>,
         keys: Set<PortableKey>,
+        visualGroups: Set<com.nuvio.tv.core.backup.VisualShareGroup>,
         replace: Boolean,
         onComplete: (KeyShareResult?) -> Unit
     ) {
@@ -273,7 +274,7 @@ class ProfileSelectionViewModel @Inject constructor(
         _isSharingKeys.value = true
         viewModelScope.launch {
             val result = try {
-                profileSettingsSyncService.shareProfileKeys(owner, source, destinations, keys, replace)
+                profileSettingsSyncService.shareProfileKeys(owner, source, destinations, keys, visualGroups, replace)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

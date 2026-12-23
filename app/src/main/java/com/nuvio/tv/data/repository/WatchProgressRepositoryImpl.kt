@@ -987,9 +987,29 @@ class WatchProgressRepositoryImpl @Inject constructor(
         episode: Int?,
         wholeSeries: Boolean
     ) {
-        val profileId = profileManager.activeProfileId.value
+        removeFromHistoryForProfile(contentId, videoId, season, episode, wholeSeries,
+            profileManager.activeProfileId.value)
+    }
+
+    override suspend fun removeMovieFromHistoryOwned(contentId: String, videoId: String?,
+        profileId: Int, revision: Long, generation: Long): Boolean {
+        fun current() = profileManager.activeProfileReady.value &&
+            profileManager.activeProfileId.value == profileId &&
+            profileManager.profileSelectionRevision.value == revision &&
+            profileManager.profileHistoryGenerationChanges.value == generation
+        if (!current() || profileManager.savedActiveProfileId() != profileId || !current()) return false
+        removeFromHistoryForProfile(contentId, videoId, null, null, false, profileId, ::current)
+        return current()
+    }
+
+    private suspend fun removeFromHistoryForProfile(
+        contentId: String, videoId: String?, season: Int?, episode: Int?, wholeSeries: Boolean,
+        profileId: Int, admitted: () -> Boolean = { true }
+    ) {
+        if (!admitted()) return
         val watchedGeneration = watchedItemsPreferences.captureGeneration(profileId)
         val remoteDeleteKeys = resolveRemoteDeleteKeys(contentId, season, episode, profileId = profileId)
+        if (!admitted()) return
         val watchedDeleteKey = WatchedMutationKey(contentId, season, episode)
         mutationStore.queueProgressDeletes(remoteDeleteKeys, profileId)
         mutationStore.queueWatchedDeletes(listOf(watchedDeleteKey), profileId)
@@ -1000,24 +1020,26 @@ class WatchProgressRepositoryImpl @Inject constructor(
             seasonNumber = season,
             episodeNumber = episode
         )
-        connectedProgressProviders().forEach { provider ->
-            provider.applyOptimisticRemoval(contentId, season, episode)
+        if (admitted()) {
+            connectedProgressProviders().forEach { provider ->
+                if (admitted()) provider.applyOptimisticRemoval(contentId, season, episode)
+            }
         }
-        if (!wholeSeries) broadcastHistoryRemoval(profileId, listOf(media))
-        syncServerWatched(
+        if (!wholeSeries && admitted()) broadcastHistoryRemoval(profileId, listOf(media))
+        if (admitted()) syncServerWatched(
             listOf(ServerWatchMark(contentId, if (season != null || episode != null) "series" else "movie", videoId, season, episode)),
             played = false,
             profileId = profileId
         )
         watchProgressPreferences.removeProgress(contentId, season, episode, profileId)
         watchedItemsPreferences.unmarkAsWatched(contentId, season, episode, profileId = profileId, generation = watchedGeneration)
-        if (authManager.isAuthenticated && remoteDeleteKeys.isNotEmpty()) {
+        if (admitted() && authManager.isAuthenticated && remoteDeleteKeys.isNotEmpty()) {
             watchProgressSyncService.deleteFromRemote(remoteDeleteKeys, profileId)
                 .onFailure { error ->
                     Log.w(TAG, "removeFromHistory remote delete failed; pending mutation retained", error)
                 }
         }
-        if (authManager.isAuthenticated) {
+        if (admitted() && authManager.isAuthenticated) {
             watchedItemsSyncService.deleteFromRemote(contentId, season, episode, profileId = profileId)
                 .onFailure { error ->
                     Log.w(TAG, "removeFromHistory watched item remote delete failed; pending mutation retained", error)

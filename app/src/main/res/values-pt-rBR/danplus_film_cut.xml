@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="film_cut_title">Edição do filme</string>
+    <string name="film_cut_automatic">Automática</string>
+    <string name="film_cut_theatrical">Versão de cinema</string>
+    <string name="film_cut_extended">Versão estendida</string>
+    <string name="film_cut_directors">Versão do diretor</string>
+    <string name="film_cut_final">Corte final</string>
+    <string name="film_cut_unrated">Versão sem classificação</string>
+    <string name="film_cut_uncut">Versão sem cortes</string>
+    <string name="film_cut_source_unavailable">Nenhuma fonte verificada para esta edição e idioma. Escolha uma fonte manualmente.</string>
+    <string name="film_cut_progress_notice">Esta edição começa do início. O progresso e o ajuste de tempo das legendas valem só nesta sessão.</string>
+</resources>

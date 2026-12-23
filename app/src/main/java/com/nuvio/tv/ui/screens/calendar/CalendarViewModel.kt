@@ -56,6 +56,7 @@ data class CalendarUiState(
     val movieReleasesUnavailable: Boolean = false,
     val days: Map<LocalDate, List<CalendarRow>> = emptyMap(),
     val byTitle: Map<String, List<CalendarRow>> = emptyMap(),
+    val signatureRadar: List<CalendarRow> = emptyList(),
     val brazilMovieReleases: Boolean = true,
     val refreshFailed: Boolean = false,
     val profileId: Int? = null,
@@ -364,6 +365,19 @@ class CalendarViewModel internal constructor(
         filters.add(activeFilter)
         val days = if (activeFilter == CalendarFilter.ALL) allDays
             else allDays.mapValues { (_, rows) -> rows.filter(activeFilter::keeps) }.filterValues { it.isNotEmpty() }
+        val watchedTitles = state.watched?.let { index ->
+            titles.filter { title -> title.type == CalendarTitleType.SERIES &&
+                hidden.none(title::matchesKey) && index.hasWatchedEpisode(title.ids) }
+        }.orEmpty()
+        val signatureRadar = if (owner == null) emptyList() else
+            list.filtered(activeFilter).entries.filterIsInstance<CalendarRowEntry>()
+                .map { it.row }
+                .filter { row -> row.kind == CalendarRowKind.EPISODE &&
+                    row.date?.let { it in today.minusDays(6)..today.plusDays(6) } == true &&
+                    row.status != CalendarRowStatus.WATCHED &&
+                    watchedTitles.any { it.matchesKey(row.titleKey) } }
+                .sortedWith(compareBy<CalendarRow> { it.date }.thenBy { it.key })
+                .distinctBy { it.titleKey }.take(4)
         return CalendarUiState(
             phase = calendarPhase(state, settings != null, list),
             remaining = state.remaining,
@@ -380,7 +394,8 @@ class CalendarViewModel internal constructor(
             refreshFailed = state.refreshFailed,
             profileId = owner,
             days = days,
-            byTitle = calendarRowsByTitle(days)
+            byTitle = calendarRowsByTitle(days),
+            signatureRadar = signatureRadar
         )
     }
 

@@ -127,7 +127,7 @@ class BackupRestoreChecksTest {
     }
 
     @Test
-    fun `reapplying portable cinema settings preserves local hardware and removes older portable values`() {
+    fun `reapplying legacy cinema settings preserves local hardware and unspecified intentions`() {
         val enabled = booleanPreferencesKey("enabled")
         val fullHd = booleanPreferencesKey("limit_to_full_hd")
         val remux = booleanPreferencesKey("allow_remux")
@@ -135,7 +135,7 @@ class BackupRestoreChecksTest {
         val quality = stringPreferencesKey("quality")
         val seriesLanguage = stringPreferencesKey("series_language|tt0000042")
         val prefs = mutablePreferencesOf(
-            enabled to false, fullHd to true, remux to false, language to "DUBBED", seriesLanguage to "DUBBED"
+            enabled to false, fullHd to true, remux to false, language to "DUBBED", quality to "BALANCED", seriesLanguage to "DUBBED"
         )
         val spec = spec(BackupStoreKind.PROFILE_STORE, "cinema_inteligente")
         val values = mapOf("quality" to BackupValue.Text("ECONOMY"))
@@ -143,8 +143,8 @@ class BackupRestoreChecksTest {
         val once = prefs.asMap().toMap()
         prefs.replacePart(spec, BackupPart.SETTINGS, values)
         assertEquals(once, prefs.asMap())
-        assertEquals("ECONOMY", prefs[quality])
-        assertNull(prefs[language])
+        assertEquals("BALANCED", prefs[quality])
+        assertEquals("DUBBED", prefs[language])
         assertEquals("DUBBED", prefs[seriesLanguage])
         assertEquals(false, prefs[enabled])
         assertEquals(true, prefs[fullHd])
@@ -152,24 +152,104 @@ class BackupRestoreChecksTest {
     }
 
     @Test
-    fun cinemaOptInIsPortableButHardwareRemainsLocal() {
-        val cinema = spec(BackupStoreKind.PROFILE_STORE, "cinema_inteligente")
+    fun cinemaOptInAndLanguageArePortableButTechnicalSettingsBelongToTheDevice() {
+        val common = mapOf("enabled" to BackupValue.Flag(true), "language" to BackupValue.Text("DUBBED"))
+        val technical = mapOf("quality" to BackupValue.Text("BALANCED"),
+            "selection_mode" to BackupValue.Text("AUTOMATIC"), "allow_remux" to BackupValue.Flag(true))
+        val entry = cinemaEntry(common + technical)
+        val portable = requireNotNull(OnlineBackupDocument.select(BackupPart.SETTINGS, entry, false))
+        assertEquals(common, portable.values)
+        assertEquals(technical, DeviceBackupDocument.select(entry, setOf(1))!!.values)
+        BackupRestoreChecks.validateOnline(mapOf(BackupPart.SETTINGS to listOf(portable)))
+
+        val profiles = BackupEntry(BackupStoreKind.BOX_STORE, "profile_settings", values = mapOf(
+            "profiles_json" to BackupValue.Text("""[{"id":1,"serverProfileId":"viewer","name":"Viewer"}]""")))
+        val header = BackupHeader(1234L, "test", BackupDevice("NVIDIA", "Shield", 32),
+            listOf("Viewer"), setOf(BackupPart.PROFILES, BackupPart.SETTINGS))
+        val entries = mapOf(BackupPart.PROFILES to listOf(profiles), BackupPart.SETTINGS to listOf(entry))
+        val encoded = OnlineBackupDocument.encode("owner", header, entries, false)
+        val doc = OnlineBackupDocument.decode(encoded, "owner")
+        val restored = OnlineBackupDocument.restoreEntries(doc, mapOf(4 to "viewer"))
+        val incoming = restored.getValue(BackupPart.SETTINGS).single()
+        assertEquals(4, incoming.profileId)
+        assertEquals(common, incoming.values)
+
+        // AndroidOnlineRestoreLocal applies only incoming keys, unlike the legacy
+        // manual file restorer which replaces an entire part.
         val enabled = booleanPreferencesKey("enabled")
         val remux = booleanPreferencesKey("allow_remux")
-        val values = mapOf("enabled" to BackupValue.Flag(true), "quality" to BackupValue.Text("BALANCED"), "selection_mode" to BackupValue.Text("AUTOMATIC"))
-        val entry = cinemaEntry(values)
-        val online = requireNotNull(OnlineBackupDocument.select(BackupPart.SETTINGS,
-            entry.copy(values = values + ("allow_remux" to BackupValue.Flag(true))), false))
-        assertEquals(values, online.values)
-        BackupRestoreChecks.validateOnline(mapOf(BackupPart.SETTINGS to listOf(online)))
-        val prefs = mutablePreferencesOf(enabled to false, remux to false)
-        prefs.replacePart(cinema, BackupPart.SETTINGS, online.values)
+        val quality = stringPreferencesKey("quality")
+        val selectionMode = stringPreferencesKey("selection_mode")
+        val language = stringPreferencesKey("language")
+        val prefs = mutablePreferencesOf(enabled to false, remux to false,
+            quality to "ECONOMY", selectionMode to "ADVANCED", language to "SUBTITLED")
+        incoming.values.forEach { (key, value) -> prefs.putBackupValue(key, value) }
         assertEquals(true, prefs[enabled])
-        assertEquals("AUTOMATIC", prefs[stringPreferencesKey("selection_mode")])
+        assertEquals("DUBBED", prefs[language])
+        assertEquals("ECONOMY", prefs[quality])
+        assertEquals("ADVANCED", prefs[selectionMode])
         assertEquals(false, prefs[remux])
+    }
+
+    @Test
+    fun legacyManualCinemaRestoreStillPreservesOptInAndSelectionModeWhenAbsent() {
+        val cinema = spec(BackupStoreKind.PROFILE_STORE, "cinema_inteligente")
+        val enabled = booleanPreferencesKey("enabled")
+        val mode = stringPreferencesKey("selection_mode")
+        val quality = stringPreferencesKey("quality")
+        val remux = booleanPreferencesKey("allow_remux")
+        val prefs = mutablePreferencesOf(enabled to true, mode to "AUTOMATIC", quality to "BALANCED", remux to false)
         prefs.replacePart(cinema, BackupPart.SETTINGS, mapOf("quality" to BackupValue.Text("ECONOMY")))
         assertEquals(true, prefs[enabled])
-        assertEquals("AUTOMATIC", prefs[stringPreferencesKey("selection_mode")])
+        assertEquals("AUTOMATIC", prefs[mode])
+        assertEquals("BALANCED", prefs[quality])
+        assertEquals(false, prefs[remux])
+    }
+
+    @Test fun manualCinemaOverlayChangesOnlyExplicitPortableFields() {
+        val cinema = spec(BackupStoreKind.PROFILE_STORE, "cinema_inteligente")
+        val enabled = booleanPreferencesKey("enabled")
+        val language = stringPreferencesKey("language")
+        val quality = stringPreferencesKey("quality")
+        val mode = stringPreferencesKey("selection_mode")
+        val prefs = mutablePreferencesOf(enabled to false, language to "SUBTITLED", quality to "ECONOMY", mode to "ADVANCED")
+        prefs.replacePart(cinema, BackupPart.SETTINGS, mapOf(
+            "enabled" to BackupValue.Flag(true), "language" to BackupValue.Text("DUBBED"),
+            "quality" to BackupValue.Text("MAXIMUM"), "selection_mode" to BackupValue.Text("AUTOMATIC")))
+        assertEquals(true, prefs[enabled])
+        assertEquals("DUBBED", prefs[language])
+        assertEquals("ECONOMY", prefs[quality])
+        assertEquals("ADVANCED", prefs[mode])
+    }
+
+    @Test fun oldOrDifferentCollectionBackupCannotErasePersonalTitles() {
+        val personal = """[{"id":"c","folders":[{"id":"f","manualTitles":[{"future":true}]}]}]"""
+        val legacy = """[{"id":"c","folders":[{"id":"f"}]}]"""
+        val key = stringPreferencesKey("collections_json")
+        val collections = spec(BackupStoreKind.PROFILE_STORE, "collections")
+        val prefs = mutablePreferencesOf(key to personal)
+        val original = prefs.asMap().toMap()
+        for (incoming in listOf(emptyMap(), mapOf("collections_json" to BackupValue.Text(legacy)))) {
+            assertThrows(BackupFormatException::class.java) { prefs.replacePart(collections, BackupPart.SETTINGS, incoming) }
+            assertEquals(original, prefs.asMap())
+        }
+        prefs.replacePart(collections, BackupPart.SETTINGS, mapOf("collections_json" to BackupValue.Text(personal)))
+        assertEquals(original, prefs.asMap())
+        assertThrows(BackupFormatException::class.java) {
+            requireCollectionBackupCompatible(BackupValue.Text(legacy), BackupValue.Text(personal))
+        }
+        requireCollectionBackupCompatible(BackupValue.Text(legacy), BackupValue.Text("[]"))
+        assertThrows(BackupFormatException::class.java) {
+            requireCollectionBackupCompatible(null, BackupValue.Text("not json"))
+        }
+    }
+
+    @Test fun listFiltersRequireACompatibleCollectionRestoreInBothDirections() {
+        val legacy = BackupValue.Text("""[{"id":"c","folders":[{"id":"f"}]}]""")
+        val withFilter = BackupValue.Text("""[{"id":"c","folders":[{"id":"f","sourceWatchedFilters":{"v1:list":"WATCHED"}}]}]""")
+        assertThrows(BackupFormatException::class.java) { requireCollectionBackupCompatible(withFilter, legacy) }
+        assertThrows(BackupFormatException::class.java) { requireCollectionBackupCompatible(legacy, withFilter) }
+        requireCollectionBackupCompatible(withFilter, withFilter)
     }
 
     private fun cinemaEntry(values: Map<String, BackupValue>) =
@@ -222,5 +302,19 @@ class BackupRestoreChecksTest {
             "secrets":{"kdf":"PBKDF2WithHmacSHA256","iterations":$iterations,"salt":"a","iv":"b","data":"c"}}"""
         assertEquals(BackupCrypto.MAX_ITERATIONS, BackupFormat.decode(document(2_000_000_000)).sealedSecrets!!.iterations)
         assertEquals(600_000, BackupFormat.decode(document(600_000)).sealedSecrets!!.iterations)
+    }
+    @Test fun folderOrderRequiresCompatibleRestoreAndPreservesExactRoundTrip() {
+        val legacy=BackupValue.Text("""[{"id":"c","folders":[{"id":"f"}]}]""")
+        val ordered=BackupValue.Text("""[{"id":"c","folders":[{"id":"f","loadedTitleOrder":"RATING"}]}]""")
+        assertThrows(BackupFormatException::class.java) { requireCollectionBackupCompatible(ordered,legacy) }
+        assertThrows(BackupFormatException::class.java) { requireCollectionBackupCompatible(legacy,ordered) }
+        requireCollectionBackupCompatible(ordered,ordered)
+    }
+    @Test fun themeReferencesRequireCompatibleRestoreInBothDirections() {
+        val legacy=BackupValue.Text("""[{"id":"c","folders":[]}]""")
+        val linked=BackupValue.Text("""[{"id":"c","folders":[{"id":"f","sources":[{"provider":"scout_theme","scoutThemeId":"theme_time"}]}]}]""")
+        assertThrows(BackupFormatException::class.java) { requireCollectionBackupCompatible(legacy,linked) }
+        assertThrows(BackupFormatException::class.java) { requireCollectionBackupCompatible(linked,legacy) }
+        requireCollectionBackupCompatible(linked,linked)
     }
 }

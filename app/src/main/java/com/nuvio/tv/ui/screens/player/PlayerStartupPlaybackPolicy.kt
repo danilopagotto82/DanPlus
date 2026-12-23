@@ -5,6 +5,11 @@ package com.nuvio.tv.ui.screens.player
  * rendered frame. Extracted so instrumented fixture tests can mirror production 1:1.
  */
 internal object PlayerStartupPlaybackPolicy {
+    // A tunneled READY needs playback evidence. A real frame still cannot validate an error clip.
+    fun acceptsRecoveryFrame(rendered: Boolean, tunneled: Boolean, placeholder: Boolean,
+        durationMs: Long, advancing: Boolean): Boolean =
+        rendered && !placeholder && (!tunneled || advancing) && (durationMs > 0L || advancing)
+
 
     fun hasPresentedPlayback(firstFrameMarked: Boolean, tunneledFrameAssumed: Boolean): Boolean =
         firstFrameMarked && !tunneledFrameAssumed

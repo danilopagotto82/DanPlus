@@ -117,8 +117,8 @@ internal fun TraktAccountDialog(
             titleTextAlign = TextAlign.Center,
             suppressFirstKeyUp = false
         ) {
-            val displayUrl = state.verificationUrl ?: TRAKT_ACTIVATION_URL
-            val qrUrl = state.deviceUserCode?.let { "$TRAKT_ACTIVATION_URL/$it" } ?: displayUrl
+            val displayUrl = com.nuvio.tv.data.remote.api.traktVerificationUrl(state.verificationUrl)
+            val qrUrl = displayUrl
             TrackingDeviceAuthContent(
                 providerName = stringResource(R.string.trakt_name),
                 logo = logo,
@@ -255,7 +255,7 @@ internal fun SimklAccountDialog(
                 expiresAtEpochMs = state.expiresAtEpochMs,
                 isLoading = state.isLoading,
                 isPolling = state.isPolling,
-                credentialsConfigured = state.credentialsConfigured,
+                credentialsConfigured = state.credentialsConfigured || state.cleanupPending,
                 statusMessage = state.statusMessage,
                 errorMessage = state.errorMessage,
                 missingCredentialsMessage = stringResource(R.string.simkl_missing_credentials),
@@ -962,7 +962,6 @@ internal fun formatTrackingDuration(valueMs: Long): String {
     }
 }
 
-private const val TRAKT_ACTIVATION_URL = "https://trakt.tv/activate"
 private const val SIMKL_WEBSITE_URL = "https://simkl.com"
 private const val SIMKL_SYNC_GUIDE_URL = "https://api.simkl.org/guides/sync"
 private val TrackingBrandButtonContent = Color(0xFF171717)

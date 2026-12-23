@@ -50,6 +50,7 @@ class UpdateJobService : JobService() {
     private val jobScopes = mutableMapOf<Int, CoroutineScope>()
 
     override fun onStartJob(params: JobParameters): Boolean {
+        if (!BuildConfig.UPDATE_CHECK_ENABLED) return false
         val entryPoint = EntryPointAccessors.fromApplication(applicationContext, UpdateJobEntryPoint::class.java)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         synchronized(jobScopes) { jobScopes.put(params.jobId, scope) }?.cancel()
@@ -126,9 +127,10 @@ class UpdateJobService : JobService() {
     companion object {
         /** Silent self-updates need Android 12+ and the "install unknown apps" permission. */
         fun canInstallSilently(context: Context): Boolean =
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && ApkInstaller.canRequestPackageInstalls(context)
+            BuildConfig.UPDATE_CHECK_ENABLED && !BuildConfig.DANPLUS_FAMILY_LOCAL && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && ApkInstaller.canRequestPackageInstalls(context)
 
         fun schedulePeriodicCheck(context: Context) {
+            if (!BuildConfig.UPDATE_CHECK_ENABLED) return
             val scheduler = context.jobScheduler()
             if (scheduler.hasPendingJob(JOB_ID_CHECK)) return
             val job = JobInfo.Builder(JOB_ID_CHECK, ComponentName(context, UpdateJobService::class.java))
@@ -141,6 +143,7 @@ class UpdateJobService : JobService() {
 
         /** Downloads a newer release found by the in-app check without waiting for the next periodic run. */
         fun scheduleCheckNow(context: Context) {
+            if (!BuildConfig.UPDATE_CHECK_ENABLED) return
             val job = JobInfo.Builder(JOB_ID_CHECK_NOW, ComponentName(context, UpdateJobService::class.java))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .build()

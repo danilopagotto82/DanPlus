@@ -27,6 +27,8 @@ class SourceLinePreferencesTest {
         val active = MutableStateFlow(0)
         val manager = mockk<ProfileManager>()
         every { manager.activeProfileId } returns active
+        every { manager.activeProfileReady } returns MutableStateFlow(true)
+        every { manager.profileSelectionRevision } returns MutableStateFlow(0L)
         val stores = listOf(MemoryStore(), MemoryStore())
         val factory = mockk<ProfileDataStoreFactory>()
         every { factory.get(any(), "player_settings") } answers { stores[firstArg()] }

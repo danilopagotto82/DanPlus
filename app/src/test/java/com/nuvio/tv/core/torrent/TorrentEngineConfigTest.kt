@@ -11,6 +11,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TorrentEngineConfigTest {
+    @Test fun experimentalRamBudgetIsOptInAndFallsBackUnderMemoryPressure() {
+        val disk = TorrentCacheSize.GB_2.bytes
+        val normal = TorrentCacheBudget(DEFAULT_TORRENT_MEMORY_BYTES, disk, false)
+        val threshold = 128L * 1024L * 1024L
+        val enough = threshold + 2 * LAB_TORRENT_MEMORY_BYTES
+        assertEquals(normal, torrentCacheBudget(false, disk, enough, threshold, false))
+        assertEquals(normal, torrentCacheBudget(true, disk, enough - 1, threshold, false))
+        assertEquals(normal, torrentCacheBudget(true, disk, enough, threshold, true))
+        assertEquals(normal, torrentCacheBudget(true, disk, -1, threshold, false))
+        val ram = torrentCacheBudget(true, disk, enough, threshold, false)
+        assertEquals(TorrentCacheBudget(LAB_TORRENT_MEMORY_BYTES, 0, true), ram)
+        val config = buildTorrentEngineConfig(File("state"), File("cache"), false,
+            TorrentProfile.BALANCED, ram.diskBytes, ram.memoryBytes)
+        assertEquals(LAB_TORRENT_MEMORY_BYTES, config.memoryCacheCapacityBytes)
+        assertEquals(0L, config.diskCacheCapacityBytes)
+        assertEquals(DEFAULT_TORRENT_MEMORY_BYTES, buildTorrentEngineConfig(File("state"),
+            File("cache"), false, TorrentProfile.BALANCED, disk).memoryCacheCapacityBytes)
+    }
+
     @Test
     fun `app owned routes disable automatic inactivity expiry`() {
         val stateDirectory = File("state")

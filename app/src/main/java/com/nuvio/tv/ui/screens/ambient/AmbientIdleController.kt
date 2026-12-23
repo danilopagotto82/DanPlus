@@ -12,7 +12,11 @@ const val AMBIENT_BEFORE_OLED_DIM = true
  * Show/dismiss state for Ambient Mode. The idle clock is the screensaver's, so Ambient Mode
  * and the OLED dimmer count idle time from the same last input.
  */
-class AmbientIdleController(private val idleClock: ScreensaverController) {
+class AmbientIdleController(
+    private val idleClock: ScreensaverController,
+    private val onShow: () -> Unit = {},
+    private val onDismiss: () -> Unit = {}
+) {
     val lastInteractionAt: StateFlow<Long>
         get() = idleClock.lastInteractionAt
 
@@ -24,10 +28,13 @@ class AmbientIdleController(private val idleClock: ScreensaverController) {
     }
 
     fun show() {
+        if (_isShowing.value) return
+        onShow()
         _isShowing.value = true
     }
 
     fun dismiss() {
+        if (_isShowing.value) onDismiss()
         _isShowing.value = false
         onInteraction()
     }

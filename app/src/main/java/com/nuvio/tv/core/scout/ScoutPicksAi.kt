@@ -65,7 +65,7 @@ class ScoutAiStore @Inject constructor(
 fun scoutApplySorted(picks: List<ScoutPick>, sorted: List<ScoutAiSorted>): List<ScoutPick> {
     if (sorted.isEmpty()) return picks
     val byKey = picks.associateBy { it.key }
-    val first = sorted.mapNotNull { entry -> byKey[entry.key]?.copy(aiReason = entry.reason, stretch = false) }
+    val first = sorted.distinctBy { it.key }.mapNotNull { entry -> byKey[entry.key]?.copy(aiReason = entry.reason.takeIf { it.isNotBlank() }, stretch = false) }
     val used = first.map { it.key }.toSet()
     return first + picks.filter { it.key !in used }
 }

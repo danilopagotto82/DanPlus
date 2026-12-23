@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="v2_navigation_title">Estilo de navegação</string>
-    <string name="v2_navigation_sidebar">Barra lateral flutuante</string>
+    <string name="v2_navigation_sidebar">Nuvio Original</string>
     <string name="v2_navigation_top">Navegação superior</string>
     <string name="v2_accent_title">Cor de destaque</string>
     <string name="v2_accent_fixed">Cor do tema selecionado</string>

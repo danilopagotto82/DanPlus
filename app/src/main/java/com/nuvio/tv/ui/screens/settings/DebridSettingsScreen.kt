@@ -368,6 +368,18 @@ fun DebridSettingsContent(
                                     )
                                 }
 
+                                item(key = "debrid_cache_preference") {
+                                    SettingsToggleRow(
+                                        title = stringResource(R.string.dp401_cache),
+                                        subtitle = stringResource(R.string.dp401_cache_hint),
+                                        checked = uiState.streamPreferences.preferConfirmedCache,
+                                        onToggle = {
+                                            val prefs = uiState.streamPreferences
+                                            viewModel.setStreamPreferences(prefs.copy(preferConfirmedCache = !prefs.preferConfirmedCache))
+                                        }
+                                    )
+                                }
+
                                 item(key = "debrid_sort_mode") {
                                     SettingsActionRow(
                                         title = stringResource(R.string.debrid_stream_sort_title),

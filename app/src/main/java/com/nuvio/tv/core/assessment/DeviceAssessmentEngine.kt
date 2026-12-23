@@ -59,7 +59,6 @@ object DeviceAssessmentEngine {
     // Stability -> suggested profile threshold. Initial value: a
     // median sub-window CoV above this reads as a link that dips enough to
     // reward deeper buffers.
-    private const val STABILITY_STALL_COV = 0.25
 
     // Max-buffer recommendation cap, seconds.
     private const val MAX_BUFFER_CAP_S = 120
@@ -72,9 +71,12 @@ object DeviceAssessmentEngine {
         onSweepState: (String) -> Unit,
         onSweepPassAdded: (String) -> Unit,
         onSweepPassResult: (String, Double?, com.nuvio.tv.core.network.StreamSweepEngine.PassNote?) -> Unit,
-        sourcePreferences: DebridStreamPreferences? = null
+        sourcePreferences: DebridStreamPreferences? = null,
+        audioTopology: AssessmentAudioTopology = AssessmentAudioTopology.UNKNOWN,
+        audioInstallation: AssessmentAudioInstallation? = null,
+        deepEvidence: com.nuvio.tv.core.formatcheck.SavedFormatCheck? = null
     ): AssessmentResult = DiagnosticRunCoordinator.shared.run(DiagnosticRunCoordinator.COMPARISON) {
-        runOwned(context, activity, settings, diagnostics, onSweepState, onSweepPassAdded, onSweepPassResult, sourcePreferences)
+        runOwned(context, activity, settings, diagnostics, onSweepState, onSweepPassAdded, onSweepPassResult, sourcePreferences, audioTopology, audioInstallation, deepEvidence)
     }
 
 
@@ -86,7 +88,10 @@ object DeviceAssessmentEngine {
         onSweepState: (String) -> Unit,
         onSweepPassAdded: (String) -> Unit,
         onSweepPassResult: (String, Double?, com.nuvio.tv.core.network.StreamSweepEngine.PassNote?) -> Unit,
-        sourcePreferences: DebridStreamPreferences?
+        sourcePreferences: DebridStreamPreferences?,
+        audioTopology: AssessmentAudioTopology,
+        audioInstallation: AssessmentAudioInstallation?,
+        deepEvidence: com.nuvio.tv.core.formatcheck.SavedFormatCheck?
     ): AssessmentResult {
         val now = System.currentTimeMillis()
 
@@ -419,32 +424,52 @@ object DeviceAssessmentEngine {
             changeNeeded = AssessmentBufferRules.allowLargeChange(totalRamBytes, settings.allowLargeTargetBuffer) != null
         )
 
-        // Max buffer: the seconds the automatic size can hold at this title's bitrate.
-        val recTargetMb = autoBufferMb
-        val capacityS = AssessmentBufferRules.capacitySeconds(autoBufferMb, bitrateMbps)
+        // Max buffer: bytes-first usable budget (after parallel chunk overhead once) over estimated total bitrate (CI-AURA-03).
+        val recTargetMb = minOf(autoBufferMb, safeLimitMb)
+        val estimatedTotalMbps = AssessmentBufferRecommendation.estimatedTotalMbps(bitrateMbps, bitrateScope)
+        val plannedParallelOverheadMb = when {
+            autoSpeedup -> 0
+            sweepUsable && sweep?.verdictKind == StreamSweepEngine.VerdictKind.LEAVE_PARALLEL_OFF -> 0
+            sweepUsable && rec != null -> MemoryBudget.parallelOverheadMb(rec.connections, rec.chunkMb)
+            parallelInUse -> MemoryBudget.parallelOverheadMb(
+                settings.parallelConnectionCount,
+                (settings.parallelChunkSizeKb + 1023) / 1024
+            )
+            else -> 0
+        }
+        val usableBufferBytes = AssessmentBufferRules.usableBufferBytes(
+            autoBufferMiB = recTargetMb,
+            overheadBytes = plannedParallelOverheadMb.toLong() * 1024L * 1024L
+        )
+        val usableBufferMb = (usableBufferBytes / (1024L * 1024L)).toInt()
+        val capacityS = AssessmentBufferRules.capacitySecondsBinary(usableBufferBytes, estimatedTotalMbps)
         val recMaxS = AssessmentBufferRules.recommendedMaxBufferSeconds(capacityS)
         items += AssessmentItem(
             key = "max_buffer",
             title = s(R.string.assessment_item_max_buffer),
             currentValue = s(R.string.assessment_value_seconds, settings.bufferSettings.maxBufferMs / 1000),
             recommendedValue = s(R.string.assessment_value_seconds, recMaxS),
-            grounds = if (capacityS != null && bitrateMbps != null) {
+            grounds = if (capacityS != null && estimatedTotalMbps != null) {
                 buildString {
                     append(
                         s(
                             R.string.assessment_grounds_max_buffer,
-                            recTargetMb,
+                            usableBufferMb,
                             capacityS,
-                            "%.1f Mbps".format(bitrateMbps)
+                            "%.1f Mbps".format(estimatedTotalMbps)
                         )
                     )
                     if (!settings.bufferBudgetManaged && currentTargetMb != recTargetMb) {
+                        val currentCapacityS = AssessmentBufferRules.capacitySecondsBinary(
+                            AssessmentBufferRules.usableBufferBytes(currentTargetMb, 0L),
+                            estimatedTotalMbps
+                        ) ?: 0
                         append('\n')
                         append(
                             s(
                                 R.string.assessment_grounds_max_buffer_current,
                                 currentTargetMb,
-                                (currentTargetMb * 8.0 / bitrateMbps).toInt()
+                                currentCapacityS
                             )
                         )
                     }
@@ -695,9 +720,20 @@ object DeviceAssessmentEngine {
                 STALL_INITIAL_MS, STALL_REBUFFER_MS, STALL_MIN_MS
             )
         )
-        val suggestedProfile = sweep?.stabilityCoV?.let { cov ->
-            if (cov > STABILITY_STALL_COV) ProfileKind.STALL_RESISTANT else ProfileKind.BALANCED
-        }
+        val stabilityAssessment = StreamSweepEngine.classifyStability(
+            baselineMbps = sweep?.baselineMbps?.takeIf { sweepUsable },
+            targetMbps = sweep?.targetMbps?.takeIf { sweepUsable },
+            stabilityCoV = sweep?.stabilityCoV?.takeIf { sweepUsable },
+            stabilityPassCount = if (sweepUsable) sweep?.stabilityPassCount ?: 0 else 0
+        )
+        val suggestedProfile = AssessmentBufferRecommendation.chooseWithStabilityFallback(
+            stability = stabilityAssessment.stabilityCoV,
+            stabilityPassCount = stabilityAssessment.passCount,
+            measuredMbps = sweep?.baselineMbps?.takeIf { sweepUsable },
+            bitrateMbps = bitrateMbps,
+            bitrateScope = bitrateScope,
+            profiles = profiles
+        )
 
         // --- Header facts ---
         val displaySummary = if (display.apiSupported) {
@@ -736,6 +772,12 @@ object DeviceAssessmentEngine {
                 settings.frameRateMatchingMode != FrameRateMatchingMode.OFF
             }
         }
+        val currentRouteFingerprint = AssessmentAudioInstallation.routeFingerprint(context)
+        val verifiedInstallation = audioInstallation?.forRoute(currentRouteFingerprint)
+        val resolvedTopology = verifiedInstallation?.topology ?: audioTopology
+        val tvPcm = resolvedTopology == AssessmentAudioTopology.TV_STEREO &&
+            audioRoute?.key?.startsWith("type:hdmi") == true
+        val audioPreset = AssessmentAudioPreset.recommend(resolvedTopology, tvPcm, AssessmentAudioPreset.capture(settings))
         val plan = AssessmentApplyPlan(
             nuvioPerformanceModeEnabled = perfModeSupported.takeIf {
                 settings.nuvioPerformanceModeEnabled != perfModeSupported
@@ -782,16 +824,42 @@ object DeviceAssessmentEngine {
             // Advisory-only rows, never machine-applied (see class doc).
             dv5ToDv81Enabled = null,
             stripHdr10PlusSei = null,
+            audioPreset = audioPreset,
             forceOpticalPassthrough = false.takeIf {
                 audioRoute != null && audioRoute.key.startsWith("type:hdmi") &&
                     settings.forceOpticalPassthrough
             }
         )
 
+        val actualEvidence = deepEvidence?.takeIf {
+            AssessmentDeepEvidence.usable(it, com.nuvio.tv.ui.screens.settings.formatAssessmentFingerprint(context))
+        }
+        actualEvidence?.let { observed ->
+            val count = observed.results.count { it.verdict != com.nuvio.tv.core.formatcheck.FormatVerdict.NOT_TESTED }
+            val failures = observed.results.count { it.verdict == com.nuvio.tv.core.formatcheck.FormatVerdict.FAILED }
+            items.add(0, AssessmentItem(
+                key = "deep_format_evidence",
+                title = s(R.string.assessment_deep_title),
+                currentValue = null,
+                recommendedValue = s(R.string.assessment_deep_counts, count, observed.results.size, failures),
+                grounds = s(R.string.assessment_deep_grounds),
+                tier = AssessmentTier.MEASURED,
+                changeNeeded = false
+            ))
+        }
+        val verifiedAudioPlayback = actualEvidence?.let { AssessmentDeepEvidence.verifiedAudioPlayback(it) }
+        val audioCapabilitiesForEvidence = facts.sourceCapabilities?.let { platform ->
+            actualEvidence?.let { AssessmentDeepEvidence.restrict(platform, it).hdmiAudio } ?: platform.hdmiAudio
+        }
+        val audioTransportEvidence = (verifiedInstallation ?: AssessmentAudioInstallation(routeFingerprint = currentRouteFingerprint))
+            .audioTransportEvidence(
+                support = audioCapabilitiesForEvidence,
+                verifiedPlayback = verifiedAudioPlayback
+            )
         val sourcePlan = sourcePreferences?.let { preferences ->
-            facts.sourceCapabilities?.let { capabilities ->
-                val bufferSeconds = AssessmentBufferRules.capacitySeconds(minOf(autoBufferMb, safeLimitMb), bitrateMbps)
-                val insufficientBuffer = bufferSeconds != null && bufferSeconds * 1_000L < settings.bufferSettings.minBufferMs
+            facts.sourceCapabilities?.let { platform ->
+                val capabilities = actualEvidence?.let { AssessmentDeepEvidence.restrict(platform, it) } ?: platform
+                val insufficientBuffer = capacityS != null && capacityS * 1_000L < settings.bufferSettings.minBufferMs
                 val ultraHdSample = diagnostics.videoResolution?.substringBefore('x')?.toIntOrNull()?.let { it >= 3840 } == true
                 val verdict = sweep?.verdictKind?.takeIf { sweepUsable }
                 val headroom = when {
@@ -802,7 +870,11 @@ object DeviceAssessmentEngine {
                         (rec?.meetsTarget == true && rec.fitsSafeBudget) -> AssessmentSourceHeadroom.ENOUGH
                     else -> AssessmentSourceHeadroom.UNKNOWN
                 }
-                assessSourcePreferences(preferences, capabilities, headroom)
+                val scopedCapabilities = if (verifiedInstallation == null) capabilities else capabilities.copy(
+                    hdmiAudio = verifiedInstallation.restrictDirectSupport(capabilities.hdmiAudio)
+                )
+                assessSourcePreferences(preferences, scopedCapabilities, headroom, preferStereoPcm = tvPcm,
+                    promoteGenericAtmos = audioTransportEvidence.nativeAtmosConfirmed)
             }
         }
 
@@ -816,13 +888,15 @@ object DeviceAssessmentEngine {
             items = items.toList(),
             profiles = profiles,
             suggestedProfile = suggestedProfile,
-            stabilityCoV = sweep?.stabilityCoV,
-            stabilityPassCount = sweep?.stabilityPassCount ?: 0,
+            stabilityCoV = stabilityAssessment.stabilityCoV.takeIf { stabilityAssessment.stabilityMeasured },
+            stabilityPassCount = stabilityAssessment.passCount,
             applyPlan = plan,
             errorText = sweep?.errorText,
             deviceFacts = facts,
             measuredBaselineMbps = sweep?.baselineMbps?.takeIf { sweepUsable && it > 0.0 },
-            sourcePlan = sourcePlan
+            sourcePlan = sourcePlan,
+            stabilityAssessment = stabilityAssessment,
+            audioTransportEvidence = audioTransportEvidence
         )
     }
 

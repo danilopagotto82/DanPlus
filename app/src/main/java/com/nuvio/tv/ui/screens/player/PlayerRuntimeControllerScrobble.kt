@@ -16,6 +16,7 @@ internal fun PlayerRuntimeController.preparePlaybackBeforeStart(
     val playbackRequest = PlayerMediaSourceFactory.normalizePlaybackRequest(url, headers)
     val playbackUrl = playbackRequest.url
     val playbackHeaders = playbackRequest.headers
+    if (!permitsRestrictedPlayback(playbackUrl, playbackHeaders)) return
     if (playbackUrl != currentStreamUrl || playbackHeaders != currentHeaders) {
         currentStreamUrl = playbackUrl
         currentHeaders = playbackHeaders
@@ -48,7 +49,7 @@ internal fun PlayerRuntimeController.preparePlaybackBeforeStart(
     // the STATE_READY race (see loadSavedProgressSuspend's KDoc) stays
     // closed.
     savedProgressDeferred?.cancel()
-    savedProgressDeferred = if (loadSavedProgress) {
+    savedProgressDeferred = if (loadSavedProgress && allowsSharedTimeline) {
         scope.async { loadSavedProgressSuspend(currentSeason, currentEpisode) }
     } else {
         null
@@ -68,7 +69,8 @@ internal fun PlayerRuntimeController.preparePlaybackBeforeStart(
         refreshScrobbleItem()
         if (persistedTrackPreference == null) {
             contentId?.let { id ->
-                val loaded = if (languageChoice.usesSessionTracks) null else trackPreferenceDataStore.load(id)?.toTrackPreference()
+                val loaded = if (languageChoice.usesSessionTracks || !allowsSharedTimeline) null
+                    else trackPreferenceDataStore.load(id)?.toTrackPreference()
                 logSwitchTrace(
                     stage = "track-pref-load",
                     message = "contentId=$id loadedAudio=${loaded?.audio?.language}/${loaded?.audio?.name} " +
@@ -86,7 +88,7 @@ internal fun PlayerRuntimeController.preparePlaybackBeforeStart(
             // from the track selection above. This happens before
             // initializePlayer() because the renderers factory snapshots
             // subtitleDelayUs from _uiState.value.subtitleDelayMs on build.
-            currentVideoId?.takeIf { it.isNotBlank() }?.let { vid ->
+            currentVideoId?.takeIf { allowsSharedTimeline && it.isNotBlank() }?.let { vid ->
                 val savedDelayMs = if (languageChoice.usesSessionTracks) {
                     trackPreferenceDataStore.loadSubtitleDelayMs(vid, profileId)
                 } else trackPreferenceDataStore.loadSubtitleDelayMs(vid)

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dan_folder_signature">Signature</string>
+    <string name="dan_signature_hero">Fundo Signature</string>
+    <string name="dan_signature_fixed">Arte temática fixa</string>
+    <string name="dan_signature_dynamic">Arte da obra focada</string>
+    <string name="dan_signature_logo">URL do logo da coleção</string>
+    <string name="dan_signature_description">Descrição editorial</string>
+</resources>

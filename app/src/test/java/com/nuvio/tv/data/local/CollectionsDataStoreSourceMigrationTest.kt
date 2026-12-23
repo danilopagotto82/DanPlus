@@ -18,6 +18,54 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CollectionsDataStoreSourceMigrationTest {
+    @Test fun listOverridesRoundTripWithTypedIdentityAndKeepLegacyInheritance() {
+        val old = store.importFromJson("""[{"id":"c","title":"C","folders":[{"id":"f","title":"F","catalogSources":[{"addonId":"a","type":"movie","catalogId":"popular"}]}]}]""").single()
+        val folder = old.folders.single()
+        val addon = folder.sources.single() as AddonCatalogCollectionSource
+        val key = store.sourceIdentity(addon)
+        assertTrue(folder.sourceWatchedFilters.isEmpty())
+        assertFalse(key == store.sourceIdentity(addon.copy(type = "series")))
+        assertFalse(key == store.sourceIdentity(addon.copy(genre = "Action")))
+
+        val tmdb = TmdbCollectionSource(TmdbCollectionSourceType.DISCOVER, "Original",
+            filters = TmdbCollectionFilters(withGenres = "12"))
+        val tmdbKey = store.sourceIdentity(tmdb)
+        assertEquals(tmdbKey, store.sourceIdentity(tmdb.copy(title = "Renamed", sortBy = "vote_average.desc")))
+        assertFalse(tmdbKey == store.sourceIdentity(tmdb.copy(filters = TmdbCollectionFilters(withGenres = "13"))))
+
+        val filter = com.nuvio.tv.domain.model.CollectionWatchedFilter.WATCHED
+        val changed = old.copy(folders = listOf(folder.copy(sources = listOf(tmdb, addon),
+            sourceWatchedFilters = mapOf(key to filter, tmdbKey to filter))))
+        val restored = store.importFromJson(store.exportToJson(listOf(changed))).single()
+        assertEquals(changed, restored)
+        assertFalse(store.legacySyncAllowed(store.exportToJson(listOf(changed))))
+        assertTrue(store.legacySyncAllowed(store.exportToJson(listOf(old))))
+    }
+
+    @Test fun personalTitlesAndFilterRoundTripWithoutChangingSources() {
+        val old = store.importFromJson("""[{"id":"c","title":"C","folders":[{"id":"f","title":"F","catalogSources":[{"addonId":"a","type":"movie","catalogId":"popular"}]}]}]""").single()
+        val folder = old.folders.single()
+        assertTrue(folder.manualTitles.isEmpty())
+        assertEquals(null, folder.watchedFilter)
+        val ref = requireNotNull(com.nuvio.tv.domain.model.CollectionTitleRef.create("tmdb", "movie", "7"))
+        val other = requireNotNull(com.nuvio.tv.domain.model.CollectionTitleRef.create("tmdb", "series", "7"))
+        val changed = old.copy(watchedFilter = com.nuvio.tv.domain.model.CollectionWatchedFilter.ALL,
+            folders = listOf(folder.copy(manualTitles = listOf(com.nuvio.tv.domain.model.CollectionManualTitle(ref, 123)),
+                excludedAutomaticTitles = listOf(other), watchedFilter = com.nuvio.tv.domain.model.CollectionWatchedFilter.UNWATCHED)))
+        val restored = store.importFromJson(store.exportToJson(listOf(changed))).single()
+        assertEquals(changed, restored)
+        assertEquals(folder.sources, restored.folders.single().sources)
+    }
+
+    @Test fun collectionCardFormatSurvivesExportAndLegacyImport() {
+        val legacy = store.importFromJson("""[{"id":"legacy","title":"Legacy","folders":[]}]""").single()
+        assertEquals(com.nuvio.tv.domain.model.CollectionCardFormat.INHERIT, legacy.contentCardFormat)
+        for (format in com.nuvio.tv.domain.model.CollectionCardFormat.entries) {
+            val value = legacy.copy(contentCardFormat = format)
+            assertEquals(format, store.importFromJson(store.exportToJson(listOf(value))).single().contentCardFormat)
+        }
+    }
+
     private val appContext = mockk<Context>(relaxed = true)
     private val store = CollectionsDataStore(
         appContext = appContext,
@@ -182,6 +230,16 @@ class CollectionsDataStoreSourceMigrationTest {
     }
 
     @Test
+    fun `signature presentation roundtrips without changing legacy defaults`() {
+        val base = com.nuvio.tv.domain.model.Collection(id = "signature", title = "Cinema")
+        val chosen = base.copy(viewMode = com.nuvio.tv.domain.model.FolderViewMode.SIGNATURE,
+            signatureDynamicHero = true, signatureDescription = "Editorial",
+            signatureLogoUrl = "https://example.com/collection.png")
+        assertEquals(chosen, store.importFromJson(store.exportToJson(listOf(chosen))).single())
+        assertEquals(base, store.importFromJson(store.exportToJson(listOf(base))).single())
+    }
+
+    @Test
     fun `import and export preserve folder hero video url`() {
         val collection = com.nuvio.tv.domain.model.Collection(
             id = "collection",
@@ -208,5 +266,19 @@ class CollectionsDataStoreSourceMigrationTest {
 
         assertTrue(json.contains("\"heroVideoUrl\":\"https://example.com/hero.mp4\""))
         assertEquals("https://example.com/hero.mp4", folder.heroVideoUrl)
+    }
+    @Test fun themeReferenceRoundTripKeepsOriginAndUnavailableIdentity() {
+        val raw = """[{"id":"c","title":"C","folders":[{"id":"f","title":"F","sources":[{"provider":"scout_theme","scoutThemeId":"theme_time"}]},{"id":"g","title":"G","sources":[{"provider":"scout_theme","scoutThemeId":"future_theme"}]}]}]"""
+        val items = store.importFromJson(raw)
+        val first = items.single().folders.first().sources.single()
+        assertEquals(com.nuvio.tv.domain.model.ScoutThemeCollectionSource("theme_time"),first)
+        assertEquals(items,store.importFromJson(store.exportToJson(items)))
+        assertFalse(store.legacySyncAllowed(raw))
+        assertFalse(store.sourceIdentity(first) == store.sourceIdentity(items.single().folders.last().sources.single()))
+        assertTrue(store.validateCollectionsJson(raw).valid)
+        assertFalse(store.validateCollectionsJson(raw.replace("scout_theme","unknown_provider")).valid)
+        assertFalse(store.validateCollectionsJson(raw.replace("theme_time","../route")).valid)
+        val unknown = """[{"id":"c","title":"C","folders":[{"id":"f","title":"F","sources":[{"provider":"future","addonId":"a","type":"movie","catalogId":"c"}]}]}]"""
+        assertTrue(store.importFromJson(unknown).single().folders.single().sources.isEmpty())
     }
 }

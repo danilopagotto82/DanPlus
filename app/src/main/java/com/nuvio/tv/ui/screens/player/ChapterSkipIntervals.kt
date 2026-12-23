@@ -38,6 +38,9 @@ internal object ChapterSkipIntervals {
         durationMs: Long
     ): List<SkipInterval> {
         if (chapters.size < 2 || durationMs <= 0L) return emptyList()
+        // Malformed container timelines cannot authorize a skip or outro.
+        if (chapters.any { it.startMs < 0L || it.startMs > durationMs } ||
+            chapters.zipWithNext().any { (a, b) -> a.startMs >= b.startMs }) return emptyList()
 
         val classified = chapters.mapIndexed { index, chapter ->
             val endMs = if (index + 1 < chapters.size) {

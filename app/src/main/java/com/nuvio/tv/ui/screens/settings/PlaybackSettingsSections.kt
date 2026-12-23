@@ -2,6 +2,7 @@ package com.nuvio.tv.ui.screens.settings
 
 import androidx.compose.foundation.layout.Row
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
 
 import com.nuvio.tv.ui.theme.NuvioTheme
 
@@ -68,7 +69,8 @@ internal fun PlaybackSettingsSections(
     onShowControlLayoutEditor: (() -> Unit)? = null,
     returnToQualityRules: Boolean = false
 ) {
-    val sections = visiblePlaybackSections(playerSettings)
+    // Keep one lazy item per section; search jump and DPAD retain the same anchors.
+    val sections = signaturePlaybackSections(playerSettings)
     var expandedSections by rememberSaveable {
         mutableStateOf(
             if (returnToQualityRules) listOf(PlaybackSection.STREAM_SELECTION.name) else emptyList()
@@ -92,6 +94,18 @@ internal fun PlaybackSettingsSections(
         ) {
             items(items = sections, key = { it.name }) { section ->
                 val expanded = section.name in expandedSections
+                val accent = when (section) {
+                    PlaybackSection.PLAYER, PlaybackSection.STREAM_SELECTION,
+                    PlaybackSection.UP_NEXT, PlaybackSection.SKIP_SEGMENTS -> Color(0xFF77B9FF)
+                    PlaybackSection.AUDIO, PlaybackSection.SUBTITLES, PlaybackSection.VIDEO -> Color(0xFF72DCC0)
+                    else -> Color(0xFFF3D28B)
+                }
+                when (section) {
+                    PlaybackSection.PLAYER -> SettingsSignatureHeading(stringResource(R.string.fb09_cinema), accent = accent)
+                    PlaybackSection.AUDIO -> SettingsSignatureHeading(stringResource(R.string.fb09_picture_sound), accent = accent)
+                    PlaybackSection.PLAYER_INTERFACE -> SettingsSignatureHeading(stringResource(R.string.fb09_control_performance), accent = accent)
+                    else -> Unit
+                }
                 SettingsCollapsibleSection(
                     title = stringResource(section.title),
                     description = stringResource(section.description),
@@ -105,7 +119,8 @@ internal fun PlaybackSettingsSections(
                         }
                     },
                     focusRequester = if (section == sections.first()) headerFocusRequester else null,
-                    modifier = Modifier.testTag(PlaybackSettingsTestTags.section(section))
+                    modifier = Modifier.testTag(PlaybackSettingsTestTags.section(section)),
+                    signatureAccent = accent
                 ) {
                     PlaybackSectionContent(
                         section = section,
@@ -231,7 +246,7 @@ private fun PlaybackThumbnailRows(
         enabled = internalPlayer && localThumbnails,
         onClick = { onOpenDialog(PlaybackDialog.SEEK_THUMBNAIL_PREPARE) }
     )
-    SeekrSettingsRow(enabled = internalPlayer && seekThumbModeRead != SeekThumbMode.OFF)
+    SeekrSettingsRow(enabled = true)
     SettingsActionRow(
         title = stringResource(R.string.seek_thumbnails_before_play_title),
         subtitle = null,

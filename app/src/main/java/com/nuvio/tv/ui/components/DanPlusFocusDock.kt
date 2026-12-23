@@ -37,8 +37,15 @@ internal fun DanPlusFocusDock(item: MetaPreview, artwork: BrowseArtwork, modifie
     val details = artwork.details
     val displayTitle = details?.title ?: item.name
     val logo = artwork.logo ?: item.logo?.takeIf { it.isNotBlank() && displayTitle == item.name }
-    val logoRequest = remember(context, logo) {
-        logo?.let { ImageRequest.Builder(context).data(it).size(320, 108).build() }
+    val originalLogo = artwork.originalLogo ?: item.logo?.takeIf { it.isNotBlank() && displayTitle == item.name && it != logo }
+    val logoRequest = remember(context, logo, originalLogo) {
+        logo?.let { url ->
+            ImageRequest.Builder(context).data(url).size(320, 108).apply {
+                originalLogo?.takeIf { it != url }?.let {
+                    memoryCacheKeyExtras(mapOf(com.nuvio.tv.core.image.CustomPosterFallbackInterceptor.FALLBACK_URL_KEY to it))
+                }
+            }.build()
+        }
     }
     var logoLoaded by remember(item.id, item.apiType, logoRequest) { mutableStateOf(false) }
     val displayItem = item.copy(

@@ -8,12 +8,13 @@ import com.nuvio.tv.domain.model.AddonStreams
 import com.nuvio.tv.domain.repository.StreamRepository
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -36,6 +37,7 @@ object StreamPrefetchCache {
     private const val TTL_MS = 5L * 60L * 1000L
     private const val MAX_ENTRIES = 4
     private const val JOIN_TIMEOUT_MS = 20_000L
+    private const val RANK_TIMEOUT_MS = 3_000L
     private const val EMPTY_CAP_WAIT_MS = 20_000L
     private const val EMPTY_CAP_POLL_MS = 100L
     /** The player takes over a completed list only this fresh; an older one is loaded again. */
@@ -48,31 +50,36 @@ object StreamPrefetchCache {
         val streams: List<AddonStreams>,
         val atMs: Long,
         /** Winner ranked at prefetch time, null when no ranker was supplied. */
-        val selection: PrefetchedSelection?,
+        var selection: PrefetchedSelection?,
         /**
          * True when this pool was cut short by the prefetch completion cap
          * (see collectFinal). Remaining speculative source children are cancelled.
          * Explicit Play re-collects normally instead of treating a subset as final.
          */
-        val capHit: Boolean = false
+        val capHit: Boolean = false,
+        val playbackComplete: Boolean,
+        val configuration: String?
     )
 
     private val lock = Any()
     private var policyProfile: Int? = null
     private var policyEnabled = false
+    private var policyRevision = 0L
     private val allowed = MutableStateFlow(false)
     val speculationAllowed = allowed.asStateFlow()
     private var policyGeneration = 0L
-    private var currentProfile: () -> Int? = { null }
+    @Volatile private var profileReader: () -> Pair<Int?, Long> = { null to 0L }
+    private fun currentProfile() = profileReader().first
 
-    fun bindProfile(reader: () -> Int?) = synchronized(lock) { currentProfile = reader }
+    fun bindProfile(reader: () -> Pair<Int?, Long>) = synchronized(lock) { profileReader = reader }
 
     /** No speculative work until the current profile's saved preference is loaded. */
-    fun updatePolicy(profile: Int, enabled: Boolean) = synchronized(lock) {
-        if (policyProfile == profile && policyEnabled == enabled) return@synchronized
-        if (policyProfile != profile) completed.clear()
+    fun updatePolicy(profile: Int, enabled: Boolean, revision: Long = profileReader().second) = synchronized(lock) {
+        if (policyProfile == profile && policyEnabled == enabled && policyRevision == revision) return@synchronized
+        if (policyProfile != profile || policyRevision != revision) completed.clear()
         policyProfile = profile
         policyEnabled = enabled
+        policyRevision = revision
         cancelPendingLocked()
         allowed.value = permittedLocked()
     }
@@ -81,12 +88,15 @@ object StreamPrefetchCache {
 
     private fun cancelPendingLocked() {
         policyGeneration++
-        scope.coroutineContext.cancelChildren()
+        val request = inFlightJob
         inFlightJob = null
         inFlightKey = null
+        request?.cancel()
     }
 
-    private fun permittedLocked() = policyEnabled && policyProfile == currentProfile()
+    private fun policyIdentityCurrent() = profileReader() == (policyProfile to policyRevision)
+
+    private fun permittedLocked() = policyEnabled && policyIdentityCurrent()
 
     private val completed = LinkedHashMap<String, Entry>(4, 0.75f, true)
     private var inFlightKey: String? = null
@@ -100,12 +110,18 @@ object StreamPrefetchCache {
     private var inFlightBackground: Boolean = false
 
     fun keyOf(type: String, videoId: String, season: Int?, episode: Int?): String {
-        return (currentProfile()?.toString() ?: "unbound") + "|" + type + "|" + videoId + "|" + (season ?: -1) + "|" + (episode ?: -1)
+        val (profile, revision) = profileReader()
+        return "$profile|$revision|$type|$videoId|${season ?: -1}|${episode ?: -1}"
+    }
+
+    internal fun isCurrentRequestKey(key: String): Boolean {
+        val (profile, revision) = profileReader()
+        return profile != null && key.startsWith("$profile|$revision|")
     }
 
     /** Caller must hold [lock]. */
     private fun freshLocked(key: String): List<AddonStreams>? {
-        if (policyProfile != currentProfile()) return null
+        if (!policyIdentityCurrent()) return null
         val entry = completed[key] ?: return null
         if (SystemClock.elapsedRealtime() - entry.atMs > TTL_MS) {
             completed.remove(key)
@@ -119,9 +135,11 @@ object StreamPrefetchCache {
         key: String,
         streams: List<AddonStreams>,
         selection: PrefetchedSelection?,
-        capHit: Boolean
+        capHit: Boolean,
+        playbackComplete: Boolean,
+        configuration: String?
     ) {
-        completed[key] = Entry(streams, SystemClock.elapsedRealtime(), selection, capHit)
+        completed[key] = Entry(streams, SystemClock.elapsedRealtime(), selection, capHit, playbackComplete, configuration)
         while (completed.size > MAX_ENTRIES) {
             val eldest = completed.keys.firstOrNull() ?: break
             completed.remove(eldest)
@@ -129,8 +147,8 @@ object StreamPrefetchCache {
     }
 
     /**
-     * Start (or keep) a prefetch for this target. Cheap and idempotent: a fresh
-     * completed entry or an identical in-flight job is a no-op.
+     * Returns the actual metadata request, including completed and in-flight dedup hits.
+     * Awaiting it never transfers cancellation ownership to the caller.
      */
     fun prefetch(
         repository: StreamRepository,
@@ -138,171 +156,72 @@ object StreamPrefetchCache {
         videoId: String,
         season: Int?,
         episode: Int?,
-        /** Which producer started this prefetch, for log attribution. */
         source: String,
-        /**
-         * A background warmer (cw, cw_focus, binge_lookahead) must never cancel
-         * a ui-owned scrape. The details page's hero/episode prefetches drive the
-         * visible source line; a Continue Watching reshuffle (e.g. a progress sync
-         * landing while the details page is open on the back stack) would cancel
-         * that scrape before its ranker ran, so the uiSignal never publishes and
-         * the line sits on SEARCHING with nothing behind it. A background caller
-         * finding a ui-owned job in flight for a DIFFERENT key yields (no-op)
-         * instead of cancelling; background-vs-background keeps
-         * cancel-and-replace so scanning the CW row stays single-flight.
-         * Ui-owned callers (default) cancel anything.
-         */
         background: Boolean = false,
-        /**
-         * Completion cap. When non-null, the scrape collection stops waiting
-         * after this many ms and ranks on whatever arrived, rather
-         * than blocking on the slowest source. Null waits for full completion. Local ranking is unchanged;
-         * only the size of the pool they see can be smaller under the cap.
-         */
         capMs: Long? = null,
-        /**
-         * Optional ranker, invoked on the prefetch's own IO coroutine
-         * once the scrape completes. Null skips ranking. The cache stays ignorant of settings storage: it invokes an opaque
-         * supplier and stores an opaque result.
-         */
-        rank: (suspend (List<AddonStreams>) -> PrefetchedSelection?)? = null,
-        /**
-         * Opt-in: re-run [rank] to publish THIS caller's uiSignal when the
-         * prefetch is deduped (fresh cache hit or in-flight). Only callers that
-         * own a hero uiKey (details_hero) need it; background warmers such as
-         * binge_lookahead and cw call prefetch() per tick and must leave this
-         * false so their repeat calls stay dedup no-ops (no republish storm,
-         * and a no-uiKey warmer can never clobber the hero signal).
-         */
-        republishOnDedup: Boolean = false
-    ) {
-        if (type.isBlank() || videoId.isBlank()) return
-        val key = keyOf(type, videoId, season, episode)
+        rank: (suspend (List<AddonStreams>) -> PrefetchedSelection?)? = null
+    ): Deferred<List<AddonStreams>>? {
+        if (type.isBlank() || videoId.isBlank()) return null
         synchronized(lock) {
-            if (!permittedLocked()) return
-            val generation = policyGeneration
-            val cached = freshLocked(key)
-            if (cached != null) {
-                // A fresh entry already exists (Continue-Watching, or a previous
-                // open of this same detail page, pre-warmed this episode within
-                // the TTL). The scrape is done, but THIS caller's ranker has not
-                // run, so its uiSignal -- keyed on the caller's uiKey -- is never
-                // published, and a details_hero caller's hero source line stays
-                // stuck in SEARCHING. Re-invoke the supplied ranker on the cached
-                // groups (no re-scrape) so this caller's uiSignal is published.
-                if (republishOnDedup && rank != null) {
-                    // Rank even when the cached result is empty.
-                    // rank -> rankForPrefetch publishes a terminal EMPTY
-                    // uiSignal for this caller's uiKey when it has nothing to
-                    // pick, letting the hero source line hide itself instead
-                    // of spinning on SEARCHING forever.
-                    scope.async {
-                        try {
-                            rank(cached)
-                            Log.i(TAG, "PREFETCH cache-republish source=$source key=$key groups=${cached.size}")
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            Log.w(TAG, "PREFETCH cache-republish rank failed: ${e.message}")
-                        }
-                    }
-                }
-                return
-            }
+            if (!permittedLocked()) return null
+            val identity = profileReader()
+            val key = keyOf(type, videoId, season, episode)
+            if (identity != profileReader()) return null
+            freshLocked(key)?.let { return CompletableDeferred(it) }
             val existing = inFlightJob
             if (inFlightKey == key && existing != null && existing.isActive) {
-                // A prefetch for this key is already in flight (e.g. binge_lookahead
-                // warming the next episode during playback). That job runs ITS OWN
-                // ranker/uiKey (binge passes none), so THIS caller's uiSignal is
-                // never published -- a details_hero caller returning to the detail
-                // page while the lookahead is still scraping would sit in SEARCHING.
-                // Chain this caller's ranker onto the in-flight result so its
-                // uiSignal is published once that scrape completes (no re-scrape).
-                if (republishOnDedup && rank != null) {
-                    scope.async {
-                        val result = try {
-                            existing.await()
-                        } catch (e: CancellationException) {
-                            // A cancelled AWAITED scrape must still
-                            // yield a terminal signal, or the hero line spins
-                            // on SEARCHING forever. Rethrow only when this
-                            // republish coroutine itself was cancelled rather
-                            // than the scrape it awaited.
-                            if (existing.isCancelled) emptyList() else throw e
-                        } catch (e: Exception) {
-                            emptyList()
-                        }
-                        // Rank even when the result is empty - rank
-                        // publishes a terminal EMPTY uiSignal for this caller's
-                        // uiKey, hiding the line instead of leaving it in
-                        // SEARCHING with no signal ever arriving.
-                        try {
-                            rank(result)
-                            Log.i(TAG, "PREFETCH inflight-republish source=$source key=$key groups=${result.size}")
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            Log.w(TAG, "PREFETCH inflight-republish rank failed: ${e.message}")
-                        }
-                    }
-                }
-                return
+                if (!background) inFlightBackground = false
+                return existing
             }
-            if (background && existing != null && existing.isActive && !inFlightBackground) {
-                // Never cancel a ui-owned scrape from a background warmer: the
-                // ui caller's ranker/uiSignal would be lost and its source line
-                // stuck. The warm is best-effort; skipping it is the safe side.
-                Log.i(
-                    TAG,
-                    "PREFETCH yield source=$source key=$key: " +
-                        "ui-owned prefetch in flight key=$inFlightKey"
-                )
-                return
-            }
+            if (background && existing?.isActive == true && !inFlightBackground) return null
+
             existing?.cancel()
+            val generation = policyGeneration
             inFlightKey = key
             inFlightBackground = background
-            inFlightJob = scope.async {
-                val (result, capHit) = collectFinal(repository, type, videoId, season, episode, capMs)
-                val rankT0 = SystemClock.elapsedRealtime()
-                val selection = if (rank != null) {
-                    try {
-                        rank(result)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Log.w(TAG, "PREFETCH rank failed: ${e.message}")
-                        null
-                    }
-                } else {
+            val request = scope.async {
+                val configuration = configurationToken(repository,type,videoId,season,episode)
+                val (result, capHit, failed) = collectFinal(repository, type, videoId, season, episode, capMs, configuration)
+                val playbackComplete = configuration != null && !capHit && !failed && result.any { it.streams.isNotEmpty() } &&
+                    reuseAllowed(repository, type, videoId, season, episode, result) &&
+                    configurationToken(repository,type,videoId,season,episode) == configuration
+                val selection = try {
+                    rank?.let { withTimeoutOrNull(RANK_TIMEOUT_MS) { it(result) } }
+                } catch (_: CancellationException) {
+                    currentCoroutineContext().ensureActive()
                     null
-                }
-                if (rank != null && result.isNotEmpty()) {
-                    val winnerLabel = if (selection != null) "yes" else "none"
-                    Log.i(
-                        TAG,
-                        // total_ms brackets the SUPPLIED ranker, which for the
-                        // details and Continue Watching callers is rankForPrefetch -- so it
-                        // measures local ranking only; provider/media work waits for Play.
-                        "PREFETCH rank groups=${result.size} " +
-                            "winner=$winnerLabel " +
-                            "total_ms=${SystemClock.elapsedRealtime() - rankT0}"
-                    )
+                } catch (_: Exception) {
+                    Log.w(TAG, "PREFETCH rank failed")
+                    null
                 }
                 currentCoroutineContext().ensureActive()
                 synchronized(lock) {
-                    if (generation != policyGeneration || !permittedLocked()) return@async emptyList()
-                    if (result.isNotEmpty()) putLocked(key, result, selection, capHit)
-                    if (inFlightKey == key) {
-                        inFlightKey = null
-                        inFlightJob = null
+                    if (generation != policyGeneration || !permittedLocked() || identity != profileReader()) {
+                        return@async emptyList()
                     }
+                    if (result.isNotEmpty()) putLocked(key, result, selection, capHit, playbackComplete, configuration)
                 }
                 result
             }
+            inFlightJob = request
+            request.invokeOnCompletion { clearRequest(request) }
+            Log.i(TAG, "PREFETCH start source=$source")
+            return request
         }
-        Log.i(TAG, "PREFETCH start source=$source key=$key")
     }
+
+    private fun clearRequest(request: Job) = synchronized(lock) {
+        if (inFlightJob === request) {
+            inFlightKey = null
+            inFlightJob = null
+        }
+    }
+
+    /** Attach a hero ranking only to the exact list that was admitted for this profile and target. */
+    internal fun rememberSelection(key: String, streams: List<AddonStreams>, selection: PrefetchedSelection) =
+        synchronized(lock) {
+            if (permittedLocked() && freshLocked(key) === streams) completed[key]?.selection = selection
+        }
 
     /**
      * Runs [collect] until [capMs]; with no streams by then it keeps going until the first arrive, up to
@@ -328,7 +247,8 @@ object StreamPrefetchCache {
 
     private data class CollectFinalResult(
         val streams: List<AddonStreams>,
-        val capHit: Boolean
+        val capHit: Boolean,
+        val failed: Boolean
     )
 
     private suspend fun collectFinal(
@@ -337,35 +257,35 @@ object StreamPrefetchCache {
         videoId: String,
         season: Int?,
         episode: Int?,
-        capMs: Long?
+        capMs: Long?,
+        configuration: String?
     ): CollectFinalResult {
         val last = AtomicReference<List<AddonStreams>>(emptyList())
         var capHit = false
+        var failed = false
         // Each Success emission from the repository carries the FULL accumulated
         // pool, so `last` after the collect (or after the cap cancels it) always
         // holds the most complete set seen. Under the cap, withTimeoutOrNull
         // cancels this speculative search and all its source children. A cap-hit
         // remains partial: explicit Play can collect the normal complete search.
         val collectBlock: suspend () -> Unit = {
-            repository.getStreamsForPrefetch(type, videoId, season, episode).collect { result ->
-                if (result is NetworkResult.Success) last.set(result.data)
+            repository.getStreamsForPrefetch(type, videoId, season, episode, configuration).collect { result ->
+                when (result) {
+                    is NetworkResult.Success -> last.set(result.data)
+                    is NetworkResult.Error -> failed = true
+                    NetworkResult.Loading -> Unit
+                }
             }
         }
-        try {
-            if (capMs != null) {
-                capHit = collectCapped(capMs, EMPTY_CAP_WAIT_MS, { last.get().any { it.streams.isNotEmpty() } }, collectBlock)
-                if (capHit) Log.i(TAG, "PREFETCH cap-hit ms=$capMs groups=${last.get().size}")
-            } else {
-                collectBlock()
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "PREFETCH failed: ${e.message}")
-            return CollectFinalResult(emptyList(), false)
+        if (capMs != null) {
+            capHit = collectCapped(capMs, EMPTY_CAP_WAIT_MS, { last.get().any { it.streams.isNotEmpty() } }, collectBlock)
+            if (capHit) Log.i(TAG, "PREFETCH cap-hit ms=$capMs groups=${last.get().size}")
+        } else {
+            collectBlock()
         }
+        if (failed && last.get().none { it.streams.isNotEmpty() }) error("Prefetch metadata unavailable")
         Log.i(TAG, "PREFETCH done groups=${last.get().size}")
-        return CollectFinalResult(last.get(), capHit)
+        return CollectFinalResult(last.get(), capHit, failed)
     }
 
     /**
@@ -383,13 +303,13 @@ object StreamPrefetchCache {
     ): PrefetchedSelection? {
         val key = keyOf(type, videoId, season, episode)
         synchronized(lock) {
-            if (policyProfile != currentProfile()) return null
+            if (!policyIdentityCurrent()) return null
             val entry = completed[key] ?: return null
             if (SystemClock.elapsedRealtime() - entry.atMs > TTL_MS) {
                 completed.remove(key)
                 return null
             }
-            return entry.selection
+            return entry.selection.takeIf { entry.playbackComplete && !entry.capHit }
         }
     }
 
@@ -408,7 +328,7 @@ object StreamPrefetchCache {
     ): Boolean {
         val key = keyOf(type, videoId, season, episode)
         synchronized(lock) {
-            return policyProfile == currentProfile() && (completed[key]?.capHit ?: false)
+            return policyIdentityCurrent() && (completed[key]?.capHit ?: false)
         }
     }
 
@@ -424,15 +344,17 @@ object StreamPrefetchCache {
      * for the player's own source list instead of searching every source again; null when there is none fit to
      * reuse ([reusableForPlayer]): the player then loads it as usual.
      */
-    fun completedForPlayer(type: String, videoId: String, season: Int?, episode: Int?): List<AddonStreams>? {
+    suspend fun completedForPlayer(repository: StreamRepository, type: String, videoId: String, season: Int?, episode: Int?): List<AddonStreams>? {
         if (type.isBlank() || videoId.isBlank()) return null
+        val identity = profileReader()
         val key = keyOf(type, videoId, season, episode)
-        synchronized(lock) {
-            val entry = completed[key] ?: return null
+        val streams = synchronized(lock) {
+            val entry = completed[key]?.takeIf { it.playbackComplete } ?: return null
             val age = SystemClock.elapsedRealtime() - entry.atMs
-            if (!reusableForPlayer(age, entry.capHit, policyProfile == currentProfile() && currentProfile() != null)) return null
-            return entry.streams.takeIf { it.isNotEmpty() }
+            if (!reusableForPlayer(age, entry.capHit, policyIdentityCurrent() && currentProfile() != null)) return null
+            entry.streams.takeIf { it.isNotEmpty() } ?: return null
         }
+        return if (reusableForRequest(repository,type,videoId,season,episode,identity,streams)) streams else null
     }
 
     /**
@@ -465,13 +387,13 @@ object StreamPrefetchCache {
                 continuePluginOnly = continuePluginOnly
             )
         }
-        val requestedProfile = currentProfile()
+        val requestedProfile = profileReader()
         val key = keyOf(type, videoId, season, episode)
         var hit: List<AddonStreams>? = null
         var join: Deferred<List<AddonStreams>>? = null
         synchronized(lock) {
             hit = freshLocked(key)
-            if (policyProfile == currentProfile() && hit == null && inFlightKey == key) {
+            if (policyIdentityCurrent() && hit == null && inFlightKey == key) {
                 val running = inFlightJob
                 if (running != null && running.isActive) join = running
             }
@@ -479,9 +401,9 @@ object StreamPrefetchCache {
 
         val hitData = hit
         if (hitData != null) {
-            Log.i(TAG, "PREFETCH hit key=$key groups=${hitData.size}")
+            Log.i(TAG, "PREFETCH hit groups=${hitData.size}")
             return flow {
-                if (currentProfile() != requestedProfile) {
+                if (!reusableForRequest(repository, type, videoId, season, episode, requestedProfile, hitData)) {
                     emitAll(repository.getStreamsFromAllAddons(type, videoId, season, episode, priorityBingeGroup = priorityBingeGroup))
                     return@flow
                 }
@@ -492,7 +414,7 @@ object StreamPrefetchCache {
 
         val joinJob = join
         if (joinJob != null) {
-            Log.i(TAG, "PREFETCH join key=$key")
+            Log.i(TAG, "PREFETCH join")
             return flow {
                 emit(NetworkResult.Loading)
                 val joined = try {
@@ -503,7 +425,9 @@ object StreamPrefetchCache {
                 } catch (e: Exception) {
                     null
                 }
-                if (currentProfile() == requestedProfile && joined != null && joined.isNotEmpty()) {
+                if (joined != null && joined.isNotEmpty() &&
+                    reusableForRequest(repository, type, videoId, season, episode, requestedProfile, joined)
+                ) {
                     emit(NetworkResult.Success(joined))
                 } else {
                     Log.i(TAG, "PREFETCH join empty; falling back to live scrape")
@@ -512,7 +436,39 @@ object StreamPrefetchCache {
             }
         }
 
-        Log.i(TAG, "PREFETCH miss key=$key")
+        Log.i(TAG, "PREFETCH miss")
         return repository.getStreamsFromAllAddons(type, videoId, season, episode, priorityBingeGroup = priorityBingeGroup)
+    }
+
+    private suspend fun reusableForRequest(
+        repository: StreamRepository, type: String, videoId: String, season: Int?, episode: Int?,
+        identity: Pair<Int?, Long>, groups: List<AddonStreams>
+    ): Boolean {
+        val key = keyOf(type, videoId, season, episode)
+        fun admittedToken() = synchronized(lock) {
+            if (profileReader() != identity || freshLocked(key) !== groups) null
+            else completed[key]?.takeIf { it.playbackComplete && !it.capHit }?.configuration
+        }
+        val expected = admittedToken() ?: return false
+        return configurationToken(repository,type,videoId,season,episode) == expected &&
+            reuseAllowed(repository, type, videoId, season, episode, groups) &&
+            configurationToken(repository,type,videoId,season,episode) == expected && admittedToken() == expected
+    }
+
+    private suspend fun configurationToken(repository: StreamRepository, type: String, videoId: String,
+                                           season: Int?, episode: Int?): String? = try {
+        withTimeoutOrNull(RANK_TIMEOUT_MS) { repository.prefetchConfigurationToken(type,videoId,season,episode) }
+    } catch (e: CancellationException) { throw e }
+    catch (_: Exception) { null }
+
+    private suspend fun reuseAllowed(
+        repository: StreamRepository, type: String, videoId: String,
+        season: Int?, episode: Int?, groups: List<AddonStreams>
+    ): Boolean = try {
+        withTimeoutOrNull(RANK_TIMEOUT_MS) { repository.canReusePrefetch(type, videoId, season, episode, groups) } ?: false
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        false
     }
 }

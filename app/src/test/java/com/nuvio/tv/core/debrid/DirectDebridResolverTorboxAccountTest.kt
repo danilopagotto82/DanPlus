@@ -1,6 +1,7 @@
 package com.nuvio.tv.core.debrid
 
 import com.nuvio.tv.data.local.DebridSettingsDataStore
+import com.nuvio.tv.data.local.CinemaCacheOwner
 import com.nuvio.tv.domain.model.DebridSettings
 import com.nuvio.tv.domain.model.Stream
 import com.nuvio.tv.domain.model.StreamClientResolve
@@ -22,48 +23,48 @@ import org.junit.Test
 class DirectDebridResolverTorboxAccountTest {
     private val link = DirectDebridResolveResult.Success("https://cdn.example/file.mkv", "file.mkv", 20L)
     private val torbox = mockk<TorboxDirectDebridResolver> {
-        coEvery { resolve(any(), any(), any()) } returns link
+        coEvery { resolve(any(), any(), any(), "Aa") } returns link
     }
     private val torboxCopies = mockk<ThumbnailCopyDebrid>()
 
     @Test
     fun `an account-only lookup adds nothing to TorBox when the title is not in the list`() = runTest {
-        coEvery { torboxCopies.inTorboxList(any<Stream>()) } returns false
+        coEvery { torboxCopies.inTorboxList(any<Stream>(), any<DebridSettings>()) } returns false
 
         val result = resolver().resolve(stream(), season = 1, episode = 2, mayAddToAccount = false)
 
         assertEquals(DirectDebridResolveResult.NotCached, result)
-        coVerify(exactly = 0) { torbox.resolve(any(), any(), any()) }
+        coVerify(exactly = 0) { torbox.resolve(any(), any(), any(), "Aa") }
     }
 
     @Test
     fun `an account-only lookup adds nothing to TorBox when the list cannot be read`() = runTest {
-        coEvery { torboxCopies.inTorboxList(any<Stream>()) } returns null
+        coEvery { torboxCopies.inTorboxList(any<Stream>(), any<DebridSettings>()) } returns null
 
         val result = resolver().resolve(stream(), season = 1, episode = 2, mayAddToAccount = false)
 
         assertEquals(DirectDebridResolveResult.NotCached, result)
-        coVerify(exactly = 0) { torbox.resolve(any(), any(), any()) }
+        coVerify(exactly = 0) { torbox.resolve(any(), any(), any(), "Aa") }
     }
 
     @Test
     fun `an account-only lookup uses a title already in the TorBox list`() = runTest {
-        coEvery { torboxCopies.inTorboxList(any<Stream>()) } returns true
+        coEvery { torboxCopies.inTorboxList(any<Stream>(), any<DebridSettings>()) } returns true
 
         val result = resolver().resolve(stream(), season = 1, episode = 2, mayAddToAccount = false)
 
         assertEquals(link, result)
-        coVerify(exactly = 1) { torbox.resolve(any(), 1, 2) }
+        coVerify(exactly = 1) { torbox.resolve(any(), 1, 2, "Aa") }
     }
 
     @Test
     fun `a plain torrent sent to TorBox follows the same rule`() = runTest {
-        coEvery { torboxCopies.inTorboxList(any<Stream>()) } returns false
+        coEvery { torboxCopies.inTorboxList(any<Stream>(), any<DebridSettings>()) } returns false
 
         val result = resolver().resolve(plainTorrent(), season = 1, episode = 2, mayAddToAccount = false)
 
         assertEquals(DirectDebridResolveResult.NotCached, result)
-        coVerify(exactly = 0) { torbox.resolve(any(), any(), any()) }
+        coVerify(exactly = 0) { torbox.resolve(any(), any(), any(), "Aa") }
     }
 
     @Test
@@ -71,8 +72,8 @@ class DirectDebridResolverTorboxAccountTest {
         val result = resolver().resolve(stream(), season = 1, episode = 2)
 
         assertEquals(link, result)
-        coVerify(exactly = 1) { torbox.resolve(any(), 1, 2) }
-        coVerify(exactly = 0) { torboxCopies.inTorboxList(any<Stream>()) }
+        coVerify(exactly = 1) { torbox.resolve(any(), 1, 2, "Aa") }
+        coVerify(exactly = 0) { torboxCopies.inTorboxList(any<Stream>(), any<DebridSettings>()) }
     }
 
     @Test
@@ -80,7 +81,7 @@ class DirectDebridResolverTorboxAccountTest {
         withTimeout(5_000) {
             val started = CompletableDeferred<Unit>()
             val finished = CompletableDeferred<Unit>()
-            coEvery { torbox.resolve(any(), any(), any()) } coAnswers {
+            coEvery { torbox.resolve(any(), any(), any(), "Aa") } coAnswers {
                 try {
                     started.complete(Unit)
                     CompletableDeferred<DirectDebridResolveResult>().await()
@@ -101,7 +102,7 @@ class DirectDebridResolverTorboxAccountTest {
         withTimeout(5_000) {
             val started = CompletableDeferred<Unit>()
             val result = CompletableDeferred<DirectDebridResolveResult>()
-            coEvery { torbox.resolve(any(), any(), any()) } coAnswers {
+            coEvery { torbox.resolve(any(), any(), any(), "Aa") } coAnswers {
                 started.complete(Unit)
                 result.await()
             }
@@ -112,13 +113,74 @@ class DirectDebridResolverTorboxAccountTest {
             first.cancelAndJoin()
             result.complete(link)
             assertEquals(link, second.await())
-            coVerify(exactly = 1) { torbox.resolve(any(), 1, 2) }
+            coVerify(exactly = 1) { torbox.resolve(any(), 1, 2, "Aa") }
         }
     }
 
-    private fun resolver(): DirectDebridResolver {
+    @Test
+    fun `cache identity preserves field boundaries`() {
+        assertEquals(directDebridCacheIdentity(listOf("a|b", "c")), directDebridCacheIdentity(listOf("a|b", "c")))
+        org.junit.Assert.assertNotEquals(directDebridCacheIdentity(listOf("a|b", "c")), directDebridCacheIdentity(listOf("a", "b|c")))
+        org.junit.Assert.assertNotEquals(directDebridCacheIdentity(listOf("a", "")), directDebridCacheIdentity(listOf("a")))
+    }
+
+    @Test
+    fun `Cinema cache lookup is account scoped file exact and makes no provider request`() = runTest {
+        val candidate = stream().let { it.copy(clientResolve = it.clientResolve!!.copy(infoHash = "a".repeat(40), fileIdx = 2)) }
+        val resolver = resolver()
+        org.junit.Assert.assertNull(resolver.cachedCinemaPlayableStream(candidate, 1, 2, 1) { true })
+        assertEquals(link, resolver.resolve(candidate, 1, 2))
+        val hit = resolver.cachedCinemaPlayableStream(candidate, 1, 2, 1) { true }
+        assertEquals(link.url, hit?.getStreamUrl())
+        org.junit.Assert.assertNull(resolver.cachedCinemaPlayableStream(candidate, 1, 2, 2) { true })
+        org.junit.Assert.assertNull(resolver.cachedCinemaPlayableStream(candidate, 1, 2, 1) { false })
+        org.junit.Assert.assertNull(resolver.cachedCinemaPlayableStream(candidate, 1, 3, 1) { true })
+        org.junit.Assert.assertNull(resolver.cachedCinemaPlayableStream(candidate.copy(fileIdx = 3), 1, 2, 1) { true })
+        coVerify(exactly = 1) { torbox.resolve(any(), any(), any(), "Aa") }
+    }
+
+    @Test
+    fun `credential captured before provider remains the cache identity after switch`() = runTest {
+        val settings = kotlinx.coroutines.flow.MutableStateFlow(DebridSettings(enabled = true, torboxApiKey = "Aa"))
+        coEvery { torbox.resolve(any(), any(), any(), "Aa") } coAnswers {
+            settings.value = DebridSettings(enabled = true, torboxApiKey = "BB")
+            link
+        }
+        val candidate = stream().let { it.copy(clientResolve = it.clientResolve!!.copy(infoHash = "a".repeat(40), fileIdx = 2)) }
+        val resolver = resolver(settings)
+        assertEquals(DirectDebridResolveResult.Stale, resolver.resolve(candidate, 1, 2))
+        org.junit.Assert.assertNull(resolver.cachedCinemaPlayableStream(candidate, 1, 2, 2) { true })
+        org.junit.Assert.assertNull(resolver.cachedCinemaPlayableStream(candidate, 1, 2, 1) { true })
+        // Legacy account cache is still keyed to the credential captured before the provider call.
+        settings.value = DebridSettings(enabled = true, torboxApiKey = "Aa")
+        assertEquals(link.url, resolver.cachedPlayableStream(candidate, 1, 2)?.getStreamUrl())
+        org.junit.Assert.assertNull(resolver.cachedCinemaPlayableStream(candidate, 1, 2, 1) { true })
+        coVerify(exactly = 1) { torbox.resolve(any(), 1, 2, "Aa") }
+    }
+
+    @Test
+    fun `Cinema cache refuses same account in another profile and old selection revision`() = runTest {
+        val candidate = stream().let { it.copy(clientResolve = it.clientResolve!!.copy(infoHash = "a".repeat(40), fileIdx = 2)) }
+        val owner = kotlinx.coroutines.flow.MutableStateFlow(CinemaCacheOwner(1, 1, "one", 0))
+        val resolver = resolver(owner = owner, sameAccount = true)
+        assertEquals(link, resolver.resolve(candidate, 1, 2))
+        assertEquals(link.url, resolver.cachedCinemaPlayableStream(candidate, 1, 2, 1) { true }?.getStreamUrl())
+        owner.value = CinemaCacheOwner(2, 2, "two", 0)
+        org.junit.Assert.assertNull(resolver.cachedCinemaPlayableStream(candidate, 1, 2, 2) { true })
+        owner.value = CinemaCacheOwner(1, 3, "one", 0)
+        org.junit.Assert.assertNull(resolver.cachedCinemaPlayableStream(candidate, 1, 2, 1) { true })
+        coVerify(exactly = 1) { torbox.resolve(any(), any(), any(), "Aa") }
+    }
+
+    private fun resolver(settings: kotlinx.coroutines.flow.Flow<DebridSettings> = flowOf(DebridSettings(enabled = true, torboxApiKey = "Aa")),
+        owner: kotlinx.coroutines.flow.MutableStateFlow<CinemaCacheOwner> = kotlinx.coroutines.flow.MutableStateFlow(CinemaCacheOwner(1, 1, "one", 0)),
+        sameAccount: Boolean = false): DirectDebridResolver {
         val dataStore = mockk<DebridSettingsDataStore>()
-        every { dataStore.settings } returns flowOf(DebridSettings(enabled = true, torboxApiKey = "tb_token"))
+        every { dataStore.settings } returns settings
+        every { dataStore.captureCinemaCacheOwner() } answers { owner.value }
+        every { dataStore.cinemaCacheOwnerCurrent(any()) } answers { firstArg<CinemaCacheOwner>() == owner.value }
+        every { dataStore.settingsForProfile(1) } returns flowOf(DebridSettings(enabled = true, torboxApiKey = "Aa"))
+        every { dataStore.settingsForProfile(2) } returns flowOf(DebridSettings(enabled = true, torboxApiKey = if (sameAccount) "Aa" else "BB"))
         val linkStore = mockk<ResolvedLinkStore>(relaxed = true)
         coEvery { linkStore.get(any()) } returns null
         return DirectDebridResolver(

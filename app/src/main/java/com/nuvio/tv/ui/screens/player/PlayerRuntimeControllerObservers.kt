@@ -37,6 +37,7 @@ internal data class SubtitleFetchRequest(
 )
 
 internal fun PlayerRuntimeController.buildSubtitleFetchRequest(): SubtitleFetchRequest? {
+    if (!allowsSharedTimeline) return null
     val id = contentId ?: return null
     val type = contentType ?: return null
     return SubtitleFetchRequest(
@@ -369,6 +370,7 @@ internal fun PlayerRuntimeController.observeEpisodeOptionsOverlayStyle() {
 }
 
 internal fun PlayerRuntimeController.observeEpisodeWatchProgress() {
+    if (!allowsSharedTimeline) return
     val id = contentId ?: return
     val type = contentType ?: return
     if (!type.equals("series", true) && !type.equals("tv", true)) return
@@ -617,6 +619,7 @@ internal fun PlayerRuntimeController.observeSubtitleSettings() {
 }
 
 internal fun PlayerRuntimeController.loadSavedProgressFor(season: Int?, episode: Int?) {
+    if (!allowsSharedTimeline) return
     val isCloudLibraryPlayback = contentType.equals("cloud", ignoreCase = true)
     val progressContentId = contentId
     if (!isCloudLibraryPlayback && progressContentId == null) return
@@ -672,6 +675,7 @@ internal fun PlayerRuntimeController.loadSavedProgressFor(season: Int?, episode:
  * player lifecycle and can lose the resume position entirely.
  */
 internal suspend fun PlayerRuntimeController.loadSavedProgressSuspend(season: Int?, episode: Int?) {
+    if (!allowsSharedTimeline) return
     val isCloudLibraryPlayback = contentType.equals("cloud", ignoreCase = true)
     val progressContentId = contentId
     if (!isCloudLibraryPlayback && progressContentId == null) return
@@ -763,6 +767,7 @@ private fun PlayerRuntimeController.loadCloudLibraryResumeProgress(): WatchProgr
 }
 
 internal fun PlayerRuntimeController.fetchSkipIntervals(id: String?, season: Int?, episode: Int?) {
+    if (!allowsSharedTimeline) return
     if (!skipIntroEnabled) return
     if (id.isNullOrBlank()) return
 

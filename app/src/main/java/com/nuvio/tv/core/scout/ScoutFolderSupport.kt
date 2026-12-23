@@ -9,6 +9,7 @@ import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.data.local.ScoutStore
 import com.nuvio.tv.data.local.WatchedItemsPreferences
 import android.util.Log
+import com.nuvio.tv.domain.model.CollectionWatchedFilter
 import com.nuvio.tv.domain.model.MetaPreview
 import com.nuvio.tv.domain.model.ScoutProfile
 import com.nuvio.tv.domain.model.listedTitles
@@ -29,6 +30,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.sync.Mutex
@@ -45,6 +47,41 @@ private const val CHANGE_SETTLE_MS = 2_000L
 /** Titles Scout must not offer: on Plan to watch or Watching, whatever the Home switches say. */
 data class ScoutListed(val ids: Set<String> = emptySet(), val names: Set<String> = emptySet())
 
+// Exact series completion only. An individual episode or unknown status is not completion.
+internal data class ScoutWatchVisibility(
+    val owner: ScoutSelection,
+    val showWatched: Boolean,
+    val movies: ScoutWatchedMovies,
+    val completedSeries: Set<String>,
+    val themeFilter: CollectionWatchedFilter? = null,
+    val inheritedThemeFilter: CollectionWatchedFilter? = null
+) {
+    // Explicit destination filters use typed identity evidence, not a title guess.
+    private fun confirmed(item: MetaPreview): Boolean = when (item.apiType) {
+        "movie" -> scoutMovieId(item.id) in movies.ids || item.imdbId?.let { scoutMovieId(it) in movies.ids } == true
+        "series", "tv" -> item.id in completedSeries || item.imdbId?.let { it in completedSeries } == true
+        else -> false
+    }
+
+    fun hides(item: MetaPreview): Boolean = when (themeFilter ?: inheritedThemeFilter) {
+        CollectionWatchedFilter.ALL -> false
+        CollectionWatchedFilter.WATCHED -> !confirmed(item)
+        CollectionWatchedFilter.UNWATCHED -> confirmed(item)
+        null -> !showWatched && when (item.apiType) {
+            "movie" -> movies.contains(item.id,item.name,item.releaseInfo,item.imdbId)
+            "series", "tv" -> confirmed(item)
+            else -> false
+        }
+    }
+}
+
+internal fun nextScoutThemeFilter(current: CollectionWatchedFilter?): CollectionWatchedFilter? = when (current) {
+    null -> CollectionWatchedFilter.ALL
+    CollectionWatchedFilter.ALL -> CollectionWatchedFilter.WATCHED
+    CollectionWatchedFilter.WATCHED -> CollectionWatchedFilter.UNWATCHED
+    CollectionWatchedFilter.UNWATCHED -> null
+}
+
 /** What Scout's rows and tile pages leave out, read fresh each time a row loads. */
 @Singleton
 class ScoutFolderSupport @Inject constructor(
@@ -53,15 +90,29 @@ class ScoutFolderSupport @Inject constructor(
     private val watchProgress: Lazy<WatchProgressRepository>,
     private val library: Lazy<LibraryRepository>,
     private val tmdbIds: com.nuvio.tv.core.tmdb.TmdbIdStore,
-    private val localWatched: WatchedItemsPreferences
+    private val localWatched: WatchedItemsPreferences,
+    private val completedSeries: com.nuvio.tv.data.local.WatchedSeriesStateHolder
 ) {
     fun sliceId(collectionId: String, folderId: String): String? =
-        folderId.takeIf { collectionId == ScoutCatalogProvider.TILES_COLLECTION_ID && ScoutSlices.byId(it) != null }
+        folderId.takeIf { collectionId == ScoutCatalogProvider.TILES_COLLECTION_ID && ScoutSlices.supportsWatchFilter(it) }
 
     fun isSaved(sliceId: String): Flow<Boolean> = store.profile.map { sliceId in it.settings.savedSlices }
 
     internal suspend fun displayTitle(sliceId: String, title: String): String =
         scoutListTitle(title, scoutSliceEmoji(sliceId), store.current().settings.listEmojis)
+
+    internal fun mosaicMembership(sliceId: String): Flow<Boolean>? =
+        if (!ScoutMosaicOrder.accepted(listOf(sliceId))) null
+        else store.profile.map { sliceId in ScoutMosaicOrder.effective(it.settings.mosaicThemeIds) }.distinctUntilChanged()
+
+    internal suspend fun setMosaicMembership(sliceId: String, expected: Boolean, profileId: Int,
+        revision: Long, stillCurrent: () -> Boolean): Boolean {
+        val owner = ScoutSelection(profileId,revision)
+        if (!ScoutMosaicOrder.accepted(listOf(sliceId)) || owner != profiles.scoutSelection() || !stillCurrent()) return false
+        val draft = store.openMosaicDraft(owner)
+        if ((sliceId in draft.ids) != expected || !stillCurrent() || owner != profiles.scoutSelection()) return false
+        return store.saveMosaicDraft(draft.copy(ids = ScoutMosaicOrder.toggle(draft.ids,sliceId)),false,stillCurrent)
+    }
 
     suspend fun toggleSaved(sliceId: String) {
         store.update { settings ->
@@ -84,11 +135,12 @@ class ScoutFolderSupport @Inject constructor(
             if (owner != profiles.scoutSelection()) return@withContext ScoutListed()
             val last = remembered?.takeIf { it.owner == owner }
                 ?: return@withContext listedLock.withLock {
-                    remembered?.takeIf { it.owner == owner && owner == profiles.scoutSelection() }?.listed
+                    if (owner != profiles.scoutSelection()) return@withLock ScoutListed()
+                    val loaded = remembered?.takeIf { it.owner == owner }?.listed
                         ?: loadListed(owner, localProgress).also { rememberListed(owner, it) }
-                        ?: ScoutListed()
+                    loaded?.takeIf { owner == profiles.scoutSelection() } ?: ScoutListed()
                 }
-            if (System.currentTimeMillis() - last.at >= LISTED_FRESH_MS && refreshing.compareAndSet(false, true)) {
+            if (java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) - last.at >= LISTED_FRESH_MS && refreshing.compareAndSet(false, true)) {
                 background.launch {
                     try {
                         rememberListed(owner, loadListed(owner, localProgress))
@@ -102,7 +154,7 @@ class ScoutFolderSupport @Inject constructor(
 
     private fun rememberListed(owner: ScoutSelection, listed: ScoutListed?) {
         if (listed == null || owner != profiles.scoutSelection()) return
-        remembered = RememberedList(owner, System.currentTimeMillis(), listed)
+        remembered = RememberedList(owner, java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()), listed)
     }
 
     private suspend fun loadListed(
@@ -161,6 +213,38 @@ class ScoutFolderSupport @Inject constructor(
     @OptIn(ExperimentalCoroutinesApi::class)
     internal val showWatched: Flow<Boolean> = profiles.activeProfileId.flatMapLatest(store::observeShowWatched)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    internal val watchVisibility: Flow<ScoutWatchVisibility> = profiles.scoutSelections().flatMapLatest { owner ->
+        combine(store.observeShowWatched(owner.profileId),
+            movieHistory(owner.profileId, useLocalFirst = true),
+            completedSeries.observeCompletedIds(owner.profileId)) { show, movies, series ->
+            ScoutWatchVisibility(owner,show,movies,series)
+        }.mapNotNull { it.takeIf { value -> value.owner == profiles.scoutSelection() } }
+    }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    internal fun isCurrentVisibility(value: ScoutWatchVisibility): Boolean = value.owner == profiles.scoutSelection()
+
+    internal fun supportsThemeOverride(sliceId: String) = ScoutSlices.supportsWatchFilter(sliceId)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    internal fun themeVisibility(sliceId: String, global: (Int) -> Flow<CollectionWatchedFilter>): Flow<ScoutWatchVisibility> =
+        if (!supportsThemeOverride(sliceId)) watchVisibility
+        else watchVisibility.flatMapLatest { visibility ->
+            combine(store.observeThemeWatchFilter(visibility.owner.profileId, sliceId),global(visibility.owner.profileId)) { filter, general ->
+                val inherited = if (!visibility.showWatched) CollectionWatchedFilter.UNWATCHED else general
+                visibility.copy(themeFilter = filter, inheritedThemeFilter = inherited)
+            }
+        }.mapNotNull { it.takeIf(::isCurrentVisibility) }.distinctUntilChanged()
+
+    internal suspend fun cycleThemeFilter(sliceId: String, visible: ScoutWatchVisibility): Boolean =
+        supportsThemeOverride(sliceId) && isCurrentVisibility(visible) &&
+            store.setThemeWatchFilter(visible.owner, sliceId, visible.themeFilter, nextScoutThemeFilter(visible.themeFilter))
+
+    internal suspend fun setThemeFilter(sliceId: String, visible: ScoutWatchVisibility,
+        filter: CollectionWatchedFilter?, stillCurrent: () -> Boolean): Boolean =
+        supportsThemeOverride(sliceId) && isCurrentVisibility(visible) &&
+            store.setThemeWatchFilter(visible.owner, sliceId, visible.themeFilter, filter, stillCurrent)
+
     internal suspend fun toggleShowWatched() {
         val profileId = profiles.activeProfileId.value
         val show = store.observeShowWatched(profileId).first()
@@ -188,7 +272,9 @@ class ScoutFolderSupport @Inject constructor(
         val listed = listed(owner)
         val names = namesToHide(owner, profile, listed)
         val watched = if (applyWatchFilter && !store.observeShowWatched(profile.profileId).first()) {
-            movieHistory(profile.profileId, useLocalFirst = false).flowOn(Dispatchers.IO).first()
+            val movies = movieHistory(profile.profileId, useLocalFirst = false).flowOn(Dispatchers.IO).first()
+            val series = completedSeries.observeCompletedIds(owner.profileId).flowOn(Dispatchers.IO).first()
+            ScoutWatchVisibility(owner,false,movies,series)
         } else null
         if (owner != profiles.scoutSelection()) return@withContext emptyList()
         val named = System.currentTimeMillis()
@@ -196,7 +282,7 @@ class ScoutFolderSupport @Inject constructor(
             val name = scoutNormalizedName(item.name)
             val year = item.releaseInfo?.take(4)?.toIntOrNull()
             item.id in listed.ids || name in names ||
-                (item.apiType == "movie" && watched?.contains(item.id, item.name, item.releaseInfo, item.imdbId) == true) ||
+                (watched?.hides(item) == true) ||
                 (year != null && (year - 1..year + 1).any { "$name|$it" in names })
         }.also {
             Log.i("ScoutSpeed", "seen names=${named - started} filter=${System.currentTimeMillis() - named} items=${items.size}")
@@ -209,10 +295,9 @@ class ScoutFolderSupport @Inject constructor(
         emitAll(
             combine(
                 store.profile.map { profile -> profile.ratings.mapValues { it.value.rating } },
-                watchedMovies,
-                showWatched,
+                watchVisibility,
                 library.get().libraryItems.map { items -> items.map { it.id to it.listKeys } }
-            ) { ratings, watched, show, lists -> listOf(ratings, watched, show, lists) }
+            ) { ratings, watched, lists -> listOf(ratings, watched, lists) }
                 .distinctUntilChanged()
                 .drop(1)
                 .debounce(CHANGE_SETTLE_MS)

@@ -138,7 +138,8 @@ data class DebridStreamPreferences(
     val requiredReleaseGroups: List<String> = emptyList(),
     val excludedReleaseGroups: List<String> = TrashReleaseGroups.EXCLUDED_GROUPS,
     val sortCriteria: List<DebridStreamSortCriterion> = DebridStreamSortCriterion.defaultOrder,
-    val trashDefaultsVersion: Int = TrashReleaseGroups.DEFAULTS_VERSION
+    val trashDefaultsVersion: Int = TrashReleaseGroups.DEFAULTS_VERSION,
+    val preferConfirmedCache: Boolean = true
 )
 
 enum class DebridStreamResolution(val label: String, val value: Int) {

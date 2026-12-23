@@ -753,6 +753,14 @@ internal fun ModernHomeRowsList(
                 )
                 }
             }
+            if (com.nuvio.tv.core.ordemcerta.ORDEM_CERTA_NATIVE_HOMOLOGATED) {
+                item(key = "ordem_certa_featured_protected") {
+                    val session = com.nuvio.tv.ui.screens.ordemcerta.LocalOcProtectedSession.current
+                    session?.featuredUniverseId?.let { id ->
+                        com.nuvio.tv.ui.screens.ordemcerta.OcProtectedEntryCard("home",id)
+                    }
+                }
+            }
         }
     }
 }

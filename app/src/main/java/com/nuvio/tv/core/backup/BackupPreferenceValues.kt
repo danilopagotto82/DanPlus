@@ -13,16 +13,29 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 internal fun Preferences.toBackupValues(): Map<String, BackupValue> =
     asMap().mapNotNull { (key, raw) -> BackupValue.of(raw)?.let { key.name to it } }.toMap()
 
+/** Older manual files remain readable, but only portable intentions may be written. */
+internal fun portableCinemaValues(values: Map<String, BackupValue>): Map<String, BackupValue> =
+    values.filterKeys { it == "enabled" || it == "language" }
+
 internal fun MutablePreferences.replacePart(spec: BackupStoreSpec, part: BackupPart, values: Map<String, BackupValue>) {
+    if (spec.kind == BackupStoreKind.PROFILE_STORE && spec.name == com.nuvio.tv.data.local.CINEMA_SETTINGS_STORE) {
+        if (part == BackupPart.SETTINGS) portableCinemaValues(values).forEach { (key, value) -> putBackupValue(key, value) }
+        return
+    }
+    val collections = spec.kind == BackupStoreKind.PROFILE_STORE && spec.name == "collections" && part == BackupPart.SETTINGS
+    val collectionKey = stringPreferencesKey("collections_json")
+    val previousCollections = if (collections) this[collectionKey] else null
+    if (collections) {
+        requireCollectionBackupCompatible(toBackupValues()["collections_json"], values["collections_json"])
+    }
     asMap().keys.filter {
-        // Older backups did not carry the Cinema opt-in. Preserve it if absent.
-        val legacyCinemaOptIn = spec.name == com.nuvio.tv.data.local.CINEMA_SETTINGS_STORE && it.name in setOf("enabled", "selection_mode")
-        BackupCatalog.partFor(spec, it.name) == part && it.name !in values && !legacyCinemaOptIn
+        BackupCatalog.partFor(spec, it.name) == part && it.name !in values
     }.forEach { remove(it) }
     values.forEach { (key, value) ->
         if (BackupCatalog.partFor(spec, key) != part) return@forEach
         putBackupValue(key, value)
     }
+    if (collections && previousCollections != this[collectionKey]) com.nuvio.tv.data.local.CollectionLocalVersioning.advance(this)
 }
 
 internal fun MutablePreferences.putBackupValue(key: String, value: BackupValue) {

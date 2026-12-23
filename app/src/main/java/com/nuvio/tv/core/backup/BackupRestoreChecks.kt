@@ -147,5 +147,31 @@ internal object BackupRestoreChecks {
     }
 }
 
+/**
+ * Until personal collection sync/restore has a versioned conflict protocol, an old or different
+ * snapshot must not silently replace the protected local blob. Exact round trips remain safe.
+ */
+internal fun requireCollectionBackupCompatible(before: BackupValue?, incoming: BackupValue?) {
+    fun parse(value: BackupValue?): JsonArray? {
+        if (value == null) return null
+        val text = (value as? BackupValue.Text)?.value ?: throw BackupFormatException("Invalid collection backup")
+        return runCatching { Json.parseToJsonElement(text) as? JsonArray }.getOrNull()
+            ?: throw BackupFormatException("Invalid collection backup")
+    }
+    fun hasPersonal(element: kotlinx.serialization.json.JsonElement?): Boolean = when (element) {
+        is JsonObject -> element.any { (key, value) ->
+            (key in setOf("manualTitles", "excludedAutomaticTitles", "watchedFilter", "sourceWatchedFilters", "loadedTitleOrder", "scoutThemeId") &&
+                value != kotlinx.serialization.json.JsonNull) || hasPersonal(value)
+        }
+        is JsonArray -> element.any(::hasPersonal)
+        else -> false
+    }
+    val old = parse(before)
+    val next = parse(incoming)
+    if (old != next && (hasPersonal(old) || hasPersonal(next))) {
+        throw BackupFormatException("Personal collection restore requires compatible protocol")
+    }
+}
+
 internal val BackupEntry.isCinemaSettings: Boolean
     get() = kind == BackupStoreKind.PROFILE_STORE && store == CINEMA_SETTINGS_STORE

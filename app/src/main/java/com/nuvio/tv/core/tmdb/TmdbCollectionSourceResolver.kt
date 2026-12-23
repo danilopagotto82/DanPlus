@@ -5,6 +5,7 @@ import com.nuvio.tv.R
 import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.data.local.TmdbSettingsDataStore
 import com.nuvio.tv.data.remote.api.TmdbApi
+import com.nuvio.tv.data.remote.api.TmdbCollectionSearchResponse
 import com.nuvio.tv.data.remote.api.TmdbCollectionSearchResult
 import com.nuvio.tv.data.remote.api.TmdbCompanySearchResult
 import com.nuvio.tv.data.remote.api.TmdbDetailsResponse
@@ -88,6 +89,23 @@ class TmdbCollectionSourceResolver @Inject constructor(
         if (query.isBlank()) return@withContext emptyList()
         val language = tmdbSettingsDataStore.settings.first().language
         tmdbApi.searchCollections(com.nuvio.tv.core.tmdb.TmdbApiKey.value, query.trim(), language).body()?.results.orEmpty()
+    }
+
+    /** Paged search for the universal search owner. Existing import callers keep their contract. */
+    suspend fun searchCollectionsPage(query: String, page: Int = 1): TmdbCollectionSearchResponse = withContext(Dispatchers.IO) {
+        require(page > 0) { "Page must be positive" }
+        val term = query.trim()
+        if (term.length < 2) return@withContext TmdbCollectionSearchResponse(page = page, results = emptyList())
+        val language = tmdbSettingsDataStore.settings.first().language
+        val response = tmdbApi.searchCollections(TmdbApiKey.value, term, language, page, false)
+        if (!response.isSuccessful) throw retrofit2.HttpException(response)
+        val body = checkNotNull(response.body()) { "Missing collection search response" }
+        check(body.page == null || body.page == page) { "Unexpected collection search page" }
+        body.copy(page = page, results = body.results.orEmpty().mapNotNull { result ->
+            val name = result.name?.trim()?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            if (result.id <= 0) return@mapNotNull null
+            result.copy(name = name)
+        }.distinctBy { it.id })
     }
 
     suspend fun listImportMetadata(id: Int): TmdbSourceImportMetadata = withContext(Dispatchers.IO) {

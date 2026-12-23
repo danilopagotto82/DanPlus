@@ -191,7 +191,7 @@ class TrailerService(
                 // Retry the preferred provider soon after a YouTube fallback.
                 if (source != null) cache.put(key, source, ttl)
                 else if (resolvedTmdb != null && definiteMiss) cache.put(key, null, 30_000L)
-                TrailerLookupResult(source, definiteMiss, refused)
+                lookup.copy(source = source, definiteMiss = definiteMiss, refused = refused)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -242,6 +242,66 @@ class TrailerService(
             ?.let { "https://www.youtube.com/watch?v=$it" }
     }
 
+    /** IDs for official validation only. No extraction, media lookup or implicit retry. */
+    /** Explicit extras request: official TMDB references, no extraction or search scraping. */
+    internal suspend fun officialTmdbExtras(tmdbId: Int, type: String,
+        authorized: () -> Boolean): List<com.nuvio.tv.domain.model.MetaTrailer> {
+        val mediaType = normalizeTmdbMediaType(type) ?: return emptyList()
+        fun allowed() = authorized() && tmdbSettingsDataStore.settings.value.let {
+            it.enabled && it.useTrailers
+        } && com.nuvio.tv.core.tmdb.TmdbApiKey.configured.value
+        if (tmdbId <= 0 || !allowed()) return emptyList()
+        fun select(rows: List<TmdbVideoResult>?) = simplifiedExtraReferences(
+            rows.orEmpty().filter { it.official == true && it.site.equals("YouTube", true) }
+                .map { com.nuvio.tv.domain.model.MetaTrailer(source = "TMDB", type = it.type,
+                    name = it.name?.take(200), ytId = it.key, lang = it.iso6391) }, true).take(24)
+        val local = fetchTmdbVideosOnce(tmdbId, mediaType, TRAILER_BRAZILIAN_LOCALE)
+        currentCoroutineContext().ensureActive()
+        if (!allowed()) return emptyList()
+        val first = select(local)
+        if (first.isNotEmpty()) return first
+        val fallback = fetchTmdbVideosOnce(tmdbId, mediaType, TMDB_TRAILER_FALLBACK_LANGUAGE)
+        currentCoroutineContext().ensureActive()
+        return if (allowed()) select(fallback) else emptyList()
+    }
+
+    internal suspend fun officialTmdbReferences(
+        tmdbId: Int,
+        type: String,
+        authorized: () -> Boolean,
+        trailersOnly: Boolean = false
+    ): OfficialTrailerKnownReferences? {
+        val mediaType = normalizeTmdbMediaType(type) ?: return null
+        val settings = tmdbSettingsDataStore.settings.value
+        if (!authorized() || !settings.enabled || !settings.useTrailers ||
+            !com.nuvio.tv.core.tmdb.TmdbApiKey.configured.value) return null
+        val brazilian = fetchTmdbVideosOnce(tmdbId, mediaType, TRAILER_BRAZILIAN_LOCALE)
+        if (!authorized()) return null
+        val originalLanguage = tmdbTrailerOriginalLanguage(tmdbId, mediaType)
+        if (!authorized()) return null
+        val originalLocale = originalLanguage?.let(::normalizeTmdbTrailerLanguage)
+        val fallbackLocales = listOfNotNull(originalLocale, TMDB_TRAILER_FALLBACK_LANGUAGE)
+            .distinct().filterNot { it == TRAILER_BRAZILIAN_LOCALE }
+        val videos = brazilian.orEmpty().toMutableList()
+        var complete = brazilian != null && originalLanguage != null
+        for (locale in fallbackLocales) {
+            val result = fetchTmdbVideosOnce(tmdbId, mediaType, locale)
+            if (!authorized()) return null
+            if (result == null) complete = false
+            videos.addAll(result.orEmpty())
+        }
+        val ranked = rankTmdbVideoCandidates(
+            if (trailersOnly) videos.filter { it.type.equals("Trailer", ignoreCase = true) } else videos,
+            TRAILER_BRAZILIAN_LOCALE, originalLanguage, preferBrazilian = true
+        ).mapNotNull { video ->
+            video.key?.trim()?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{11}")) }?.let { id ->
+                OfficialTrailerDiscovery.Reference(id, video.isBrazilian())
+            }
+        }
+        // Availability of some IDs must not turn an incomplete lookup into permission to search.
+        return OfficialTrailerKnownReferences(ranked, complete)
+    }
+
     private suspend fun lookupTmdbTrailer(
         tmdbId: String?,
         mediaType: String?,
@@ -287,7 +347,8 @@ class TrailerService(
                 year = year
             )
             if (source != null) {
-                return@withContext TrailerLookupResult(source)
+                return@withContext TrailerLookupResult(source.copy(tmdbBrazilianMetadata =
+                    candidate.isBrazilian() && candidate.official == true && candidate.type.equals("Trailer", true)))
             }
             tried++
             val reason = inAppYouTubeExtractor.unplayableReason(youtubeUrl)
@@ -309,7 +370,8 @@ class TrailerService(
             definiteMiss = candidates.isEmpty(),
             refused = tried > 0 && refused == tried && !inAppYouTubeExtractor.isRateLimited(),
             youTubeBlocked = blocked,
-            signInDemanded = signIn
+            signInDemanded = signIn,
+            hasCandidate = candidates.isNotEmpty()
         )
     }
 
@@ -455,17 +517,7 @@ class TrailerService(
         if (type == null) return null
 
         val brazilian = fetchTmdbVideosOnce(id, type, TRAILER_BRAZILIAN_LOCALE)
-        val originalLanguage = try {
-            val response = when (type) {
-                "movie" -> tmdbApi.getMovieDetails(id, tmdbService.apiKey())
-                else -> tmdbApi.getTvDetails(id, tmdbService.apiKey())
-            }
-            response.body()?.originalLanguage?.takeIf { response.isSuccessful && it.isNotBlank() }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null
-        }
+        val originalLanguage = tmdbTrailerOriginalLanguage(id, type)
         val fallbacks = linkedSetOf<String>()
         originalLanguage?.let { fallbacks += normalizeTmdbTrailerLanguage(it) }
         fallbacks += language
@@ -485,6 +537,18 @@ class TrailerService(
         }
         return rankTmdbVideoCandidates(results, language, originalLanguage, preferBrazilian = true, attemptLimit = attemptLimit)
             .takeIf { it.isNotEmpty() || complete }
+    }
+
+    private suspend fun tmdbTrailerOriginalLanguage(id: Int, type: String): String? = try {
+        val response = when (type) {
+            "movie" -> tmdbApi.getMovieDetails(id, tmdbService.apiKey())
+            else -> tmdbApi.getTvDetails(id, tmdbService.apiKey())
+        }
+        response.body()?.originalLanguage?.takeIf { response.isSuccessful && it.isNotBlank() }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
     }
 
     private suspend fun fetchTmdbVideosOnce(id: Int, type: String?, language: String) = when (type) {
@@ -628,7 +692,8 @@ data class TrailerLookupResult(
     /** YouTube asked this device to sign in or is rate limiting it: nothing about the title itself. */
     val youTubeBlocked: Boolean = false,
     val signInDemanded: Boolean = false,
-    val allowItemIds: Boolean = true
+    val allowItemIds: Boolean = true,
+    val hasCandidate: Boolean = source != null
 ) {
     companion object {
         val DEFINITE_MISS = TrailerLookupResult(null, definiteMiss = true)
@@ -736,7 +801,9 @@ private fun TmdbVideoResult.isBrazilian(): Boolean =
 private fun TmdbVideoResult.brazilianSelectionRank(originalLanguage: String?): Int {
     if (official != true) return 4
     val label = name.orEmpty()
-    if ((isBrazilian() || brazilianName.containsMatchIn(label)) && !negatedTrack.containsMatchIn(label)) {
+    // A promotional title alone must not override an explicit Portugal locale.
+    if (!iso31661.equals("PT", ignoreCase = true) &&
+        (isBrazilian() || brazilianName.containsMatchIn(label)) && !negatedTrack.containsMatchIn(label)) {
         val dubbed = dubbedName.containsMatchIn(label)
         val subtitled = subtitledName.containsMatchIn(label)
         if (dubbed && !subtitled) return 0

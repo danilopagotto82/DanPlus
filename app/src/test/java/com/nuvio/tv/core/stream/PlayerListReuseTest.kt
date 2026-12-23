@@ -24,9 +24,10 @@ class PlayerListReuseTest {
     }
 
     @Test
-    fun withoutAListForThisTitleOrEpisodeThePlayerLoadsItself() {
-        assertNull(StreamPrefetchCache.completedForPlayer("movie", "tt-not-listed", null, null))
-        assertNull(StreamPrefetchCache.completedForPlayer("series", "tt-not-listed", 1, 2))
-        assertNull(StreamPrefetchCache.completedForPlayer("", "tt0073195", null, null))
+    fun withoutAListForThisTitleOrEpisodeThePlayerLoadsItself() = kotlinx.coroutines.runBlocking {
+        val repository = io.mockk.mockk<com.nuvio.tv.domain.repository.StreamRepository>()
+        assertNull(StreamPrefetchCache.completedForPlayer(repository,"movie", "tt-not-listed", null, null))
+        assertNull(StreamPrefetchCache.completedForPlayer(repository,"series", "tt-not-listed", 1, 2))
+        assertNull(StreamPrefetchCache.completedForPlayer(repository,"", "tt0073195", null, null))
     }
 }

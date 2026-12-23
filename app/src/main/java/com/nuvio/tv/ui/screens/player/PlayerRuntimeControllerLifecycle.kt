@@ -24,6 +24,7 @@ internal fun PlayerRuntimeController.releasePlayer(
         cancelStallWatchdog()
         cancelTunnelAvSyncWatchdog()
     }
+    if (flushPlaybackState || preserveRecovery) retainCurrentReplayObservation()
     if (!preserveRecovery) {
         playbackRecoveryJob?.cancel()
         playbackRecoveryJob = null

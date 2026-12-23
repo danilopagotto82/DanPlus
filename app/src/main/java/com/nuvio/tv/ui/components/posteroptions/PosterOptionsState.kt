@@ -24,5 +24,7 @@ data class PosterOptionsState(
     val listPickerMembership: Map<String, Boolean> = emptyMap(),
     val listPickerPending: Boolean = false,
     val listPickerError: String? = null,
+    val personalCollectionAvailable: Boolean = false,
+    val personalCollectionPicker: com.nuvio.tv.ui.screens.collection.PersonalCollectionPicker? = null,
     val removalConfirmations: List<TrackingMembershipRemovalConfirmation> = emptyList()
 )

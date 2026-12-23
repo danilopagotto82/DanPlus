@@ -23,6 +23,11 @@ const files = new Map([
     ["/runtime-config", ["application/json; charset=utf-8", JSON.stringify({ url: backend.origin, key })]],
 ]);
 files.set("/tv-login", files.get("/link"));
+// VN03B: explicitly gated, static-only client, never a credential or session relay.
+if (process.env.DANPLUS_ASK_PAIRING_ENABLE === "true") {
+    files.set("/ask-pairing", ["text/html; charset=utf-8", await readFile(new URL("./ask-pairing.html", import.meta.url))]);
+    files.set("/ask-pairing.mjs", ["text/javascript; charset=utf-8", await readFile(new URL("./ask-pairing.mjs", import.meta.url))]);
+}
 
 const reportsUrl = process.env.DANPLUS_REPORTS_SUPABASE_URL?.trim();
 const reportsKey = process.env.DANPLUS_REPORTS_SUPABASE_PUBLIC_KEY?.trim();
@@ -53,12 +58,16 @@ const server = createServer((request, response) => {
     const entry = request.method === "GET" ? files.get(path) : undefined;
     const supportRoute = path === "/relatorios" || path?.startsWith("/support");
     const connectOrigin = supportRoute && reports ? reports.origin : backend.origin;
+    const pairingRoute = path === "/ask-pairing" || path === "/ask-pairing.mjs";
+    const csp = pairingRoute
+        ? "default-src 'none'; script-src 'self'; style-src 'none'; connect-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; object-src 'none'; worker-src 'none'"
+        : `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' ${connectOrigin}; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`;
     response.writeHead(entry ? 200 : 404, {
         "Content-Type": entry?.[0] ?? "text/plain; charset=utf-8",
         "Cache-Control": "no-store",
         "Referrer-Policy": "no-referrer",
         "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy": `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' ${connectOrigin}; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`,
+        "Content-Security-Policy": csp,
     });
     response.end(entry?.[1] ?? "Página indisponível.");
 });

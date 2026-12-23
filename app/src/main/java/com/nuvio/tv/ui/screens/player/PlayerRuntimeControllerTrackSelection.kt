@@ -50,6 +50,7 @@ internal fun PlayerRuntimeController.showSeekOverlayTemporarily() {
 }
 
 internal fun PlayerRuntimeController.selectAudioTrack(trackIndex: Int) {
+    if (hasRestrictedFilmCut && languageChoice.usesSessionTracks) return
     logSwitchTrace(
         stage = "select-audio-track",
         message = "trackIndex=$trackIndex usingMpv=${isUsingMpvEngine()} " +
@@ -375,6 +376,7 @@ internal fun subtitleLanguagesAfterPlayerChoice(style: SubtitleStyleSettings, ch
 }
 
 internal fun PlayerRuntimeController.disableSubtitles() {
+    if (hasRestrictedFilmCut && languageChoice == com.nuvio.tv.core.player.PlaybackLanguageChoice.SUBTITLED) return
     resetSubtitleAutoSyncState()
     logSwitchTrace(
         stage = "disable-subtitles",
@@ -552,6 +554,7 @@ internal fun PlayerRuntimeController.toSubtitleConfiguration(subtitle: Subtitle)
 }
 
 internal fun PlayerRuntimeController.selectAddonSubtitle(subtitle: Subtitle) {
+    if (!allowsSharedTimeline) return
     // Any actual selection supersedes a parked auto-restore.
     deferredAutoAddonSubtitle = null
     logSwitchTrace(
@@ -818,6 +821,7 @@ internal fun trackPreferenceForPersistence(
 }
 
 internal fun PlayerRuntimeController.persistTrackPreference() {
+    if (!allowsSharedTimeline) return
     if (isPlayingDiscExtra) return
     val id = contentId ?: return
     // Use the currently-effective preference (remembered OR previously persisted)
@@ -859,6 +863,7 @@ internal fun PlayerRuntimeController.persistTrackPreference() {
 }
 
 private fun PlayerRuntimeController.persistSubtitleDelay() {
+    if (!allowsSharedTimeline) return
     if (languageChoice.usesSessionTracks && !playbackProfileCurrent()) return
     // Subtitle delay is keyed per-videoId (not per-contentId) because a delay
     // calibrated against one episode release rarely applies to the next

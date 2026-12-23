@@ -165,6 +165,7 @@ private fun PlayerRuntimeController.refreshReusedLink(detailedError: String): Bo
 
 /** [savedKey]: the saved link to forget, when the failed link was one. */
 private fun PlayerRuntimeController.refreshLink(saved: CachedStreamLink, savedKey: String?, detailedError: String): Boolean {
+    if (hasCinemaRoute) return false
     val requestKey = currentSourceRequestKey() ?: return false
     if (activeProfileId.value != profileId || isInBackground) return false
     freshLinkForReusedLinkTried = true

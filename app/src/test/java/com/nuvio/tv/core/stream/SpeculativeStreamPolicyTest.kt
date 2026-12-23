@@ -15,9 +15,9 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class SpeculativeStreamPolicyTest {
     private val profile = AtomicInteger(nextProfile.incrementAndGet())
-    private val rows = listOf(mockk<AddonStreams>())
+    private val rows = listOf(AddonStreams("Test",null,listOf(Stream("1080p",null,null,"https://example.invalid/media",null,null,null,null,null,"Test",null))))
     private fun policy(enabled: Boolean) {
-        StreamPrefetchCache.bindProfile { profile.get() }
+        StreamPrefetchCache.bindProfile { profile.get() to 0L }
         StreamPrefetchCache.updatePolicy(profile.get(), enabled)
     }
     private class Repository(val rows: List<AddonStreams>) : StreamRepository {
@@ -27,7 +27,9 @@ class SpeculativeStreamPolicyTest {
         val cancelled = CompletableDeferred<Unit>()
         var wait = false
         override fun setLocalPluginSearchPaused(paused: Boolean) {}
-        override fun getStreamsForPrefetch(type: String, videoId: String, season: Int?, episode: Int?) = flow {
+        override suspend fun canReusePrefetch(type: String, videoId: String, season: Int?, episode: Int?, groups: List<AddonStreams>) = true
+        override suspend fun prefetchConfigurationToken(type: String, videoId: String, season: Int?, episode: Int?) = "test-config"
+        override fun getStreamsForPrefetch(type: String, videoId: String, season: Int?, episode: Int?, expectedConfiguration: String?) = flow {
             searches.incrementAndGet()
             started.complete(Unit)
             try {

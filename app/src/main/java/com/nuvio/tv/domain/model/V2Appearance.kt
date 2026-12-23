@@ -1,7 +1,10 @@
 package com.nuvio.tv.domain.model
 
 enum class InterfaceExperience { ORIGINAL_NUVIO, NUVIO_V2 }
-enum class VisualStyle { CINEMATIC_GLASS, PURE_LIQUID_DARK }
+enum class VisualStyle {
+    CINEMATIC_GLASS, PURE_LIQUID_DARK, OBSIDIANA_STATIC;
+    val isSolidDark: Boolean get() = this == PURE_LIQUID_DARK || this == OBSIDIANA_STATIC
+}
 enum class NavigationStyle { FLOATING_SIDEBAR, TOP_NAVIGATION, MINIMAL }
 enum class FocusStyle { GLASS_LIFT, CINEMATIC_FOCUS }
 enum class AccentMode { FIXED_THEME, ADAPTIVE_ARTWORK }
@@ -17,6 +20,7 @@ enum class SettingsPresentation { MINIMAL, GLASS }
 enum class PlayerChromeStyle { CONTROL_DECK, INVISIBLE }
 enum class UiScaleMode { AUTOMATIC, MANUAL }
 enum class VisualQualityMode { AUTOMATIC, PERFORMANCE, ENHANCED, MAXIMUM }
+enum class ScoutCelebrationMode { AUTOMATIC, ORIGINAL, DISABLED }
 
 /** Aesthetic choices have no hardware settings and can become profile-scoped independently. */
 data class V2AppearancePreferences(
@@ -32,7 +36,8 @@ data class V2AppearancePreferences(
     val introSoundEnabled: Boolean = true,
     val glassPreset: GlassPreset = GlassPreset.BALANCED,
     val glassTransparencyPercent: Int = glassPreset.transparencyPercent,
-    val glassBlurStrengthPercent: Int = glassPreset.blurStrengthPercent
+    val glassBlurStrengthPercent: Int = glassPreset.blurStrengthPercent,
+    val celebrationMode: ScoutCelebrationMode = ScoutCelebrationMode.ORIGINAL
 ) {
     fun withGlassPreset(preset: GlassPreset) = copy(
         glassPreset = preset,

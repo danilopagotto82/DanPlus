@@ -118,8 +118,9 @@ internal fun EpisodeShufflePreview(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(18.dp))
                     Text(stringResource(R.string.action_back), modifier = Modifier.padding(start = 8.dp))
                 }
-                Text(meta.name, style = MaterialTheme.typography.titleLarge, color = NuvioTheme.colors.TextPrimary,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                com.nuvio.tv.ui.components.FocusMarqueeText(meta.name,
+                    focused = !starting && !showPlayOptions, style = MaterialTheme.typography.titleLarge,
+                    color = NuvioTheme.colors.TextPrimary)
             }
             Row(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -138,12 +139,12 @@ internal fun EpisodeShufflePreview(
                         color = NuvioTheme.colors.Primary)
                     Text(stringResource(R.string.season_episode_format, episode.season ?: 0, episode.episode ?: 0),
                         style = MaterialTheme.typography.titleMedium, color = NuvioTheme.colors.TextSecondary)
-                    Text(episode.title.localizeEpisodeTitle(LocalContext.current),
+                    com.nuvio.tv.ui.components.AutoScrollingText(episode.title.localizeEpisodeTitle(LocalContext.current),
                         style = if (compact) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.headlineLarge,
-                        color = NuvioTheme.colors.TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        color = NuvioTheme.colors.TextPrimary, maxLines = 2, autoScrollEnabled = !starting && !showPlayOptions)
                     episode.overview?.takeIf { it.isNotBlank() }?.let {
                         com.nuvio.tv.ui.components.AutoScrollingText(it, style = MaterialTheme.typography.bodyMedium,
-                            color = NuvioTheme.colors.TextSecondary, maxLines = if (compact) 3 else 4, autoScrollEnabled = true)
+                            color = NuvioTheme.colors.TextSecondary, maxLines = if (compact) 3 else 4, autoScrollEnabled = !starting && !showPlayOptions)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         PlayButton(

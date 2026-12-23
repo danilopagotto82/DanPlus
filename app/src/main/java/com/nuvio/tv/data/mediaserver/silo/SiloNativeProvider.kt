@@ -1,5 +1,6 @@
 package com.nuvio.tv.data.mediaserver.silo
 
+import com.nuvio.tv.data.simkl.SIMKL_RELEASE_ENABLED
 import com.nuvio.tv.core.tracking.TrackingExternalIds
 import com.nuvio.tv.data.mediaserver.DrawnArtworkWidths
 import com.nuvio.tv.data.mediaserver.ServerCandidate
@@ -1277,7 +1278,7 @@ class SiloNativeProvider internal constructor(
         const val TRICKPLAY_MANIFESTS = 16
         const val STOP_RETRY_MS = 250L
         const val CATALOG_MAX = 200
-        val SCROBBLE_SERVICES = listOf("trakt", "simkl", "mdblist")
+        val SCROBBLE_SERVICES = if (SIMKL_RELEASE_ENABLED) listOf("trakt", "simkl", "mdblist") else listOf("trakt", "mdblist")
         const val SEARCH_MAX = 100
         const val TITLE_SEARCH_LIMIT = 10
         const val SEASONS_AT_ONCE = 4

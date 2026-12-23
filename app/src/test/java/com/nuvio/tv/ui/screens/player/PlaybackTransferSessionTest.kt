@@ -90,4 +90,23 @@ class PlaybackTransferSessionTest {
         owner.recordEndpoint("https://cdn.example:8443/file")
         assertFalse(result.matches(owner.snap(500)))
     }
+    @Test fun endpointRevisionRejectsRoundTripAndUnknownOrigin() {
+        val owner=owner()
+        owner.recordEndpoint(url)
+        val first=owner.snap()
+        assertTrue(first.endpointVerified)
+        owner.recordEndpoint(url)
+        assertEquals(first.endpointRevision,owner.snap().endpointRevision)
+        owner.recordEndpoint("https://other.example/movie.mkv")
+        owner.recordEndpoint(url)
+        assertEquals(first.endpoint,owner.snap().endpoint)
+        assertTrue(owner.snap().endpointRevision > first.endpointRevision)
+        val known=owner.snap()
+        owner.recordEndpoint("file:///unknown")
+        assertFalse(owner.snap().endpointVerified)
+        assertEquals(known.endpoint,owner.snap().endpoint)
+        owner.recordEndpoint(url)
+        assertTrue(owner.snap().endpointVerified)
+        assertTrue(owner.snap().endpointRevision > known.endpointRevision)
+    }
 }

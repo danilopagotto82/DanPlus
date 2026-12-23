@@ -77,12 +77,10 @@ class SimklTrackingProgressProvider @Inject constructor(
     override suspend fun refresh(intent: TrackingRefreshIntent) = syncRepository.refresh(intent)
 
     override suspend fun removeProgress(contentId: String, season: Int?, episode: Int?) {
-        syncRepository.ensureLoaded()
-        val snapshot = syncRepository.state.value.snapshot
-        val entryIndex = syncRepository.currentEntryIndex()
+        val owner = syncRepository.requireActionOwner()
+        val (snapshot, entryIndex) = syncRepository.snapshotForAction(owner)
         val matchingEntries by lazy(LazyThreadSafetyMode.NONE) {
-            entryIndex?.matchingEntriesForContent(snapshot.entries, contentId, trackingProviderItemId = null)
-                ?: snapshot.entries.filter { entry -> entry.matchesSimklContentId(contentId) }
+            entryIndex.matchingEntriesForContent(snapshot.entries, contentId, trackingProviderItemId = null)
         }
         val sessions = snapshot.playback.filter { session ->
             val media = session.media ?: return@filter false
@@ -100,16 +98,19 @@ class SimklTrackingProgressProvider @Inject constructor(
                     SimklApiRequest(
                         method = SimklHttpMethod.DELETE,
                         path = "/sync/playback/$sessionId"
-                    )
+                    ),
+                    expectedAuthScope = owner
                 )
                 removed += sessionId
             } catch (error: CancellationException) {
                 throw error
-            } catch (_: Throwable) {
-                Unit
+            } catch (error: SimklApiException) {
+                if (error.errorCode == "auth_scope_changed" || !syncRepository.isCurrent(owner)) throw error
             }
         }
-        syncRepository.removePlaybackSessions(removed)
+        if (!syncRepository.isCurrent(owner) ||
+            (removed.isNotEmpty() && !syncRepository.removePlaybackSessions(removed, owner))
+        ) throw simklScopeChanged()
     }
 
     override fun applyOptimisticProgress(progress: WatchProgress, quiet: Boolean) = Unit

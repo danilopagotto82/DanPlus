@@ -53,6 +53,9 @@ class TmdbSettingsDataStore @Inject constructor(
         tmdbLanguageOrDefault(prefs[languageKey])
     }
 
+    internal fun observeUseTrailers(profileId: Int): Flow<Boolean> =
+        store(profileId).data.map { prefs -> prefs[useTrailersKey] ?: false }
+
     val settings: StateFlow<TmdbSettings> = profileManager.activeProfileId.flatMapLatest { pid ->
         factory.get(pid, FEATURE).data.map { prefs ->
             TmdbSettings(

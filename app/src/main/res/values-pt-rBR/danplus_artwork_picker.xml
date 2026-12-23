@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="danplus_artwork_title">Personalizar artes</string>
+    <string name="danplus_artwork_poster">Pôster</string>
+    <string name="danplus_artwork_backdrop">Backdrop</string>
+    <string name="danplus_artwork_logo">Logo</string>
+    <string name="danplus_artwork_language">Idioma</string>
+    <string name="danplus_artwork_all">Todos</string>
+    <string name="danplus_artwork_untagged">Não informado</string>
+    <string name="danplus_artwork_loading">Carregando artes…</string>
+    <string name="danplus_artwork_unavailable">Artes indisponíveis. As escolhas salvas ainda podem ser restauradas.</string>
+    <string name="danplus_artwork_empty">Nenhuma arte para este filtro.</string>
+    <string name="danplus_artwork_failed">Não foi possível carregar ou salvar. Abra novamente e tente outra vez.</string>
+    <string name="danplus_artwork_reset_one">Restaurar esta</string>
+    <string name="danplus_artwork_reset_all">Restaurar todas</string>
+    <string name="danplus_artwork_save">Salvar escolhas</string>
+</resources>

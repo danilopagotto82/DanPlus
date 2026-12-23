@@ -49,7 +49,7 @@ data class UpdateUiState(
     val feedbackMessage: String? = null,
     val updateBannerEnabled: Boolean = true,
     val autoInstallEnabled: Boolean = false,
-    val autoInstallSupported: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
+    val autoInstallSupported: Boolean = BuildConfig.UPDATE_CHECK_ENABLED && !BuildConfig.DANPLUS_FAMILY_LOCAL && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S,
     val autoInstallNoticeEnabled: Boolean = true,
     /** Release installed automatically since the last launch, shown in the banner until dismissed. */
     val installedUpdate: AppUpdate? = null
@@ -287,6 +287,7 @@ class UpdateViewModel @Inject constructor(
     }
 
     fun downloadUpdate() {
+        if (!BuildConfig.UPDATE_CHECK_ENABLED) return
         if (_uiState.value.isDownloading || _uiState.value.isChecking || _uiState.value.isInstalling) return
         val update = _uiState.value.update ?: return
         _uiState.update { it.copy(isDownloading = true, isManualDownloading = true) }
@@ -359,6 +360,7 @@ class UpdateViewModel @Inject constructor(
     }
 
     fun installUpdateOrRequestPermission() {
+        if (!BuildConfig.UPDATE_CHECK_ENABLED) return
         if (_uiState.value.isInstalling || _uiState.value.isDownloading || _uiState.value.isChecking || _uiState.value.manualInstallPhase == ManualInstallPhase.SUCCESS) return
         val update = _uiState.value.update ?: return
         if (_uiState.value.downloadedApkPath == null) return
@@ -449,6 +451,7 @@ class UpdateViewModel @Inject constructor(
     }
 
     fun setAutoInstallEnabled(enabled: Boolean) {
+        if (!BuildConfig.UPDATE_CHECK_ENABLED || BuildConfig.DANPLUS_FAMILY_LOCAL) return
         _uiState.update { it.copy(autoInstallEnabled = enabled) }
         viewModelScope.launch {
             updatePreferences.setAutoInstallEnabled(enabled)
@@ -461,7 +464,7 @@ class UpdateViewModel @Inject constructor(
 
     // Background checks run while the banner or automatic installs are on; the idle install job only with the latter.
     private fun syncBackgroundJobs() {
-        if (BuildConfig.IS_DEBUG_BUILD) return
+        if (!BuildConfig.UPDATE_CHECK_ENABLED || BuildConfig.IS_DEBUG_BUILD) return
         val state = _uiState.value
         if (state.updateBannerEnabled || state.autoInstallEnabled) {
             UpdateJobService.schedulePeriodicCheck(context)

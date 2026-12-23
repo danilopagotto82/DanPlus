@@ -28,6 +28,42 @@ import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 
 class TvdbCalendarClientTest {
+    @Test fun userKeyNormalizationRejectsMissingOrMalformedInput() {
+        org.junit.Assert.assertNull(normalizedTvdbUserKey(""))
+        org.junit.Assert.assertNull(normalizedTvdbUserKey("key with spaces"))
+        org.junit.Assert.assertNull(normalizedTvdbUserKey("x".repeat(257)))
+        org.junit.Assert.assertEquals("test-key", normalizedTvdbUserKey("  test-key  "))
+    }
+
+    @Test fun protectedKeyCanOnlyBeSavedByCurrentReadyPrimaryProfile() = runBlocking {
+        val keyStore = io.mockk.mockk<com.nuvio.tv.core.profile.ProtectedProfilePreferences>(relaxed = true)
+        io.mockk.every { keyStore.read(0) } returns null
+        val owner = kotlinx.coroutines.flow.MutableStateFlow(2)
+        val ready = kotlinx.coroutines.flow.MutableStateFlow(true)
+        val revision = kotlinx.coroutines.flow.MutableStateFlow(7L)
+        val manager = io.mockk.mockk<com.nuvio.tv.core.profile.ProfileManager>()
+        io.mockk.every { manager.activeProfileId } returns owner
+        io.mockk.every { manager.activeProfileReady } returns ready
+        io.mockk.every { manager.profileSelectionRevision } returns revision
+        io.mockk.every { manager.isPrimaryProfileActive } answers { owner.value == 1 }
+        io.mockk.every { manager.selectionMutex } returns kotlinx.coroutines.sync.Mutex()
+        val c = TvdbCalendarClient(api, "", TvdbCacheFile { cacheFile },
+            CalendarRateLimiter(limit = 10, burst = 3, nowMs = { limiterMs }, sleep = { limiterMs += it }),
+            { wallMs }, keyStore)
+        assertFalse(c.saveUserKey("test-key", manager, 7L))
+        owner.value = 1
+        assertFalse(c.saveUserKey("test-key", manager, 6L))
+        ready.value = false
+        assertFalse(c.saveUserKey("test-key", manager, 7L))
+        assertFalse(c.enabled)
+        io.mockk.verify(exactly = 0) { keyStore.write(any(), any()) }
+        ready.value = true
+        assertTrue(c.saveUserKey("test-key", manager, 7L))
+        assertTrue(c.configured.value)
+        io.mockk.verify(exactly = 1) { keyStore.write(0, "test-key") }
+        assertEquals(0, server.requestCount)
+    }
+
     @get:Rule val folder = TemporaryFolder()
 
     private lateinit var server: MockWebServer
@@ -59,6 +95,37 @@ class TvdbCalendarClientTest {
     )
 
     private fun json(body: String, code: Int = 200) = MockResponse().setResponseCode(code).setBody(body)
+
+    @Test fun connectionCheckWithoutKeyDoesNotCallServer() = runBlocking {
+        assertEquals(TvdbConnectionStatus.NOT_CONFIGURED, client(" ").testConnection())
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun connectionCheckVerifiesFreshLoginAndReferenceSeriesWithoutWritingCache() = runBlocking {
+        server.enqueue(json(LOGIN))
+        server.enqueue(json(STRANGER_THINGS))
+        val c = client()
+        assertEquals(TvdbConnectionStatus.VERIFIED, c.testConnection())
+        assertEquals("/v4/login", server.takeRequest().path)
+        assertEquals("/v4/series/305288/extended?short=true", server.takeRequest().path)
+        assertFalse(cacheFile.exists())
+        assertEquals(TvdbConnectionStatus.VERIFIED, c.testConnection())
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun connectionCheckDistinguishesDeniedAndInvalidResponse() = runBlocking {
+        server.enqueue(json("{}", 403))
+        assertEquals(TvdbConnectionStatus.DENIED, client().testConnection())
+        server.enqueue(json(LOGIN))
+        server.enqueue(json("{}"))
+        assertEquals(TvdbConnectionStatus.INVALID_RESPONSE, client().testConnection())
+    }
+
+    @Test fun connectionCheckDoesNotTreatMissingAirTimeAsAuthenticationFailure() = runBlocking {
+        server.enqueue(json(LOGIN))
+        server.enqueue(json("""{"status":"success","data":{"id":305288}}"""))
+        assertEquals(TvdbConnectionStatus.VERIFIED_NO_AIR_TIME, client().testConnection())
+    }
 
     @Test fun noKeyMeansNoCallsAndNoTime() = runBlocking {
         val off = client(key = " ")

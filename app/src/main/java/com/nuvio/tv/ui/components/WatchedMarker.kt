@@ -1,5 +1,8 @@
 package com.nuvio.tv.ui.components
 
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.runtime.mutableStateOf
+import com.nuvio.tv.core.tracking.LibraryMembershipLookup
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -94,6 +97,30 @@ fun WatchedMarker(
             imageVector = Icons.Default.Check,
             tint = palette.onSecondary,
             contentDescription = stringResource(R.string.episodes_cd_watched),
+            modifier = Modifier.size(iconSize)
+        )
+    }
+}
+
+// Based on Nuvio Original PR #5089 (skoruppa); theme accent follows DanPlus.
+val LocalLibraryMembershipLookup = staticCompositionLocalOf<State<LibraryMembershipLookup>> {
+    mutableStateOf(LibraryMembershipLookup { _, _ -> false })
+}
+
+@Composable
+fun LibraryMarker(modifier: Modifier = Modifier, size: Dp = 21.dp, iconSize: Dp = 14.dp) {
+    val palette = NuvioTheme.palette
+    Box(
+        modifier = modifier
+            .size(size)
+            .shadow(10.dp, shape = CircleShape, spotColor = Color.Transparent)
+            .background(palette.accentBrush(), CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Default.Bookmark,
+            tint = palette.onSecondary,
+            contentDescription = stringResource(R.string.cd_in_library),
             modifier = Modifier.size(iconSize)
         )
     }

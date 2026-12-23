@@ -3,7 +3,12 @@ package com.nuvio.tv.ui.screens.settings
 import androidx.compose.runtime.remember
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
@@ -14,14 +19,18 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.pressKey
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.nuvio.tv.R
 import com.nuvio.tv.core.tracking.TrackingProviderId
 import com.nuvio.tv.data.local.WatchProgressSource
+import com.nuvio.tv.data.simkl.SimklAuthScope
+import com.nuvio.tv.data.simkl.SimklConnectionMode
 import com.nuvio.tv.domain.model.LibrarySourceMode
 import com.nuvio.tv.ui.theme.NuvioTheme
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -36,15 +45,27 @@ class TrackingSettingsOverviewTest {
         get() = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
+    fun releaseHidesSimklEvenWithPreviouslyConnectedAccount() {
+        setOverview(
+            simklState = SimklSettingsUiState(mode = SimklConnectionMode.CONNECTED, username = "legacy"),
+            simklEnabled = false
+        )
+        composeRule.onNodeWithTag(TrackingSettingsTestTags.SIMKL_PROVIDER).assertDoesNotExist()
+        composeRule.onNodeWithTag(TrackingSettingsTestTags.TRAKT_PROVIDER).assertIsDisplayed()
+        composeRule.onNodeWithTag(TrackingSettingsTestTags.MDBLIST_PROVIDER).assertDoesNotExist()
+    }
+
+    @Test
     fun providerRowsAreOrderedAndShowDisconnectedStatus() {
         setOverview()
 
         composeRule.onNodeWithTag(TrackingSettingsTestTags.TRAKT_PROVIDER).assertIsDisplayed()
-        composeRule.onNodeWithTag("tracking_provider_simkl").assertDoesNotExist()
-        composeRule.onNodeWithTag(TrackingSettingsTestTags.MDBLIST_PROVIDER).assertIsDisplayed()
-        composeRule.onAllNodesWithText(
-            context.getString(R.string.tracking_status_disconnected)
-        ).assertCountEquals(3)
+        composeRule.onNodeWithTag(TrackingSettingsTestTags.SIMKL_PROVIDER).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.simkl_description)).assertIsDisplayed()
+        composeRule.onNodeWithTag(TrackingSettingsTestTags.MDBLIST_PROVIDER).assertDoesNotExist()
+        val disconnected = hasText(context.getString(R.string.tracking_status_disconnected))
+        composeRule.onNodeWithTag(TrackingSettingsTestTags.TRAKT_PROVIDER).assert(disconnected)
+        composeRule.onNodeWithTag(TrackingSettingsTestTags.SIMKL_PROVIDER).assert(disconnected)
 
         val traktTop = composeRule
             .onNodeWithTag(TrackingSettingsTestTags.TRAKT_PROVIDER)
@@ -52,9 +73,9 @@ class TrackingSettingsOverviewTest {
             .boundsInRoot
             .top
 
-        val mdblistTop = composeRule.onNodeWithTag(TrackingSettingsTestTags.MDBLIST_PROVIDER)
+        val simklTop = composeRule.onNodeWithTag(TrackingSettingsTestTags.SIMKL_PROVIDER)
             .fetchSemanticsNode().boundsInRoot.top
-        assertTrue(traktTop < mdblistTop)
+        assertTrue(traktTop < simklTop)
     }
 
     @Test
@@ -74,19 +95,19 @@ class TrackingSettingsOverviewTest {
             )
         )
 
-        composeRule.onAllNodesWithText(
-            context.getString(R.string.tracking_status_connected)
-        ).assertCountEquals(2)
+        composeRule.onNodeWithTag(TrackingSettingsTestTags.TRAKT_PROVIDER)
+            .assert(hasText(context.getString(R.string.tracking_status_connected)))
+        composeRule.onNodeWithTag(TrackingSettingsTestTags.MDBLIST_PROVIDER).assertDoesNotExist()
         composeRule.onNodeWithText(
             context.getString(R.string.trakt_connected_as, "trakt-user")
         ).assertIsDisplayed()
         composeRule.onNodeWithText(
             context.getString(R.string.mdblist_connected_as, "mdb-user")
-        ).assertIsDisplayed()
+        ).assertDoesNotExist()
     }
 
     @Test
-    fun connectedMdbListDisplaysUsernameAndSelectedWatchSource() {
+    fun connectedMdbListAccountStaysHiddenAndPreservesSelectedWatchSource() {
         setOverview(
             mdbListState = MdbListTrackerUiState(isConnected = true, username = "mdb-viewer"),
             trackingState = TrackingSettingsUiState(
@@ -94,8 +115,8 @@ class TrackingSettingsOverviewTest {
                 connectedProviderIds = setOf(TrackingProviderId.MDBLIST), isReady = true
             )
         )
-        composeRule.onNodeWithText(context.getString(R.string.mdblist_connected_as, "mdb-viewer")).assertIsDisplayed()
-        composeRule.onAllNodesWithText(context.getString(R.string.tracking_status_connected)).assertCountEquals(1)
+        composeRule.onNodeWithTag(TrackingSettingsTestTags.MDBLIST_PROVIDER).assertDoesNotExist()
+        composeRule.onNodeWithText(context.getString(R.string.mdblist_connected_as, "mdb-viewer")).assertDoesNotExist()
         composeRule.onNodeWithTag(TrackingSettingsTestTags.OVERVIEW_LIST).performScrollToIndex(1)
         composeRule.onNodeWithTag(TrackingSettingsTestTags.WATCH_PROGRESS_SOURCE).assertIsEnabled()
         composeRule.onNodeWithTag(TrackingSettingsTestTags.LIBRARY_SOURCE).assertIsEnabled()
@@ -153,12 +174,13 @@ class TrackingSettingsOverviewTest {
     }
 
     @Test
-    fun remoteFocusMovesFromTraktThroughSimklToMdbList() {
+    fun remoteFocusSkipsMdbListFromSimklToFloppy() {
         lateinit var traktFocusRequester: FocusRequester
         composeRule.setContent {
             NuvioTheme {
                 traktFocusRequester = remember { FocusRequester() }
                 TrackingSettingsOverview(
+                    simklEnabled = true,
                     traktState = TraktUiState(),
                     mdbListState = MdbListTrackerUiState(),
                     trackingState = TrackingSettingsUiState(isReady = true),
@@ -183,7 +205,34 @@ class TrackingSettingsOverviewTest {
 
         composeRule.onNodeWithTag(TrackingSettingsTestTags.TRAKT_PROVIDER)
             .assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
-        composeRule.onNodeWithTag(TrackingSettingsTestTags.MDBLIST_PROVIDER).assertIsFocused()
+        composeRule.onNodeWithTag(TrackingSettingsTestTags.SIMKL_PROVIDER)
+            .assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
+        composeRule.onNodeWithTag(TrackingSettingsTestTags.MDBLIST_PROVIDER).assertDoesNotExist()
+        composeRule.onNodeWithTag(TrackingSettingsTestTags.FLOPPY_PROVIDER).assertIsFocused()
+    }
+
+    @Test
+    fun simklRowShowsMissingCredentials() {
+        setOverview(simklState = SimklSettingsUiState(credentialsConfigured = false))
+
+        composeRule.onNodeWithTag(TrackingSettingsTestTags.SIMKL_PROVIDER).assertIsEnabled()
+        composeRule.onNodeWithText(context.getString(R.string.simkl_missing_credentials)).assertIsDisplayed()
+    }
+
+    @Test
+    fun simklRowShowsConnectedAccount() {
+        setOverview(simklState = SimklSettingsUiState(mode = SimklConnectionMode.CONNECTED, username = "simkl-viewer"))
+
+        composeRule.onNodeWithTag(TrackingSettingsTestTags.SIMKL_PROVIDER)
+            .assert(hasText(context.getString(R.string.tracking_status_connected)))
+        composeRule.onNodeWithText(context.getString(R.string.simkl_connected_as, "simkl-viewer")).assertIsDisplayed()
+    }
+
+    @Test
+    fun simklRowShowsPendingAuthorization() {
+        setOverview(simklState = SimklSettingsUiState(mode = SimklConnectionMode.AWAITING_APPROVAL))
+
+        composeRule.onNodeWithText(context.getString(R.string.tracking_status_waiting)).assertIsDisplayed()
     }
 
     @Test
@@ -226,10 +275,80 @@ class TrackingSettingsOverviewTest {
         composeRule.onNodeWithText(context.getString(R.string.action_cancel)).assertExists()
     }
 
+    @Test
+    fun simklPinDialogOpensWithDpadAndCancelRestoresRowFocus() {
+        val owner = SimklAuthScope(1, 7)
+        val canceled = mutableListOf<SimklAuthScope?>()
+        setOverview(
+            simklState = SimklSettingsUiState(
+                mode = SimklConnectionMode.AWAITING_APPROVAL,
+                userCode = "ABCDE",
+                verificationUri = "https://simkl.com/pin",
+                owner = owner
+            ),
+            simklActions = SimklDialogActions(onCancel = { canceled += it })
+        )
+
+        openSimklDialog()
+        composeRule.onNodeWithText("ABCDE").assertIsDisplayed()
+        pressDialogButton(R.string.action_cancel)
+        composeRule.onNodeWithText("ABCDE").assertDoesNotExist()
+        assertSimklRowFocus()
+        composeRule.runOnIdle { assertEquals(listOf(owner), canceled) }
+    }
+
+    @Test
+    fun simklDisconnectRequiresConfirmationAndRestoresRowFocus() {
+        val owner = SimklAuthScope(1, 9)
+        val disconnected = mutableListOf<SimklAuthScope>()
+        setOverview(
+            simklState = SimklSettingsUiState(
+                mode = SimklConnectionMode.CONNECTED, username = "simkl-viewer", owner = owner
+            ),
+            simklActions = SimklDialogActions(onDisconnect = { disconnected += it })
+        )
+
+        openSimklDialog()
+        composeRule.onNodeWithText(context.getString(R.string.simkl_sync_now)).assertIsDisplayed()
+        pressDialogButton(R.string.trakt_disconnect)
+        composeRule.onNodeWithText(context.getString(R.string.simkl_disconnect_title)).assertIsDisplayed()
+        pressDialogButton(R.string.action_cancel)
+        composeRule.onNodeWithText(context.getString(R.string.simkl_sync_now)).assertIsDisplayed()
+        composeRule.runOnIdle { assertTrue(disconnected.isEmpty()) }
+
+        pressDialogButton(R.string.trakt_disconnect)
+        composeRule.onNodeWithText(context.getString(R.string.simkl_disconnect_title)).assertIsDisplayed()
+        pressDialogButton(R.string.trakt_disconnect)
+        composeRule.onNodeWithText(context.getString(R.string.simkl_disconnect_title)).assertDoesNotExist()
+        assertSimklRowFocus()
+        composeRule.runOnIdle { assertEquals(listOf(owner), disconnected) }
+    }
+
+    private fun openSimklDialog() {
+        val row = composeRule.onNodeWithTag(TrackingSettingsTestTags.SIMKL_PROVIDER)
+        row.performSemanticsAction(SemanticsActions.RequestFocus)
+        row.assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
+    }
+
+    private fun pressDialogButton(label: Int) {
+        val button = composeRule.onNodeWithText(context.getString(label)).assertIsEnabled()
+        button.performSemanticsAction(SemanticsActions.RequestFocus)
+        button.assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
+    }
+
+    private fun assertSimklRowFocus() {
+        val row = composeRule.onNodeWithTag(TrackingSettingsTestTags.SIMKL_PROVIDER)
+        composeRule.waitUntil { row.fetchSemanticsNode().config.getOrNull(SemanticsProperties.Focused) == true }
+        row.assertIsFocused()
+    }
+
     private fun setOverview(
         traktState: TraktUiState = TraktUiState(),
         mdbListState: MdbListTrackerUiState = MdbListTrackerUiState(),
-        trackingState: TrackingSettingsUiState = TrackingSettingsUiState(isReady = true)
+        trackingState: TrackingSettingsUiState = TrackingSettingsUiState(isReady = true),
+        simklState: SimklSettingsUiState = SimklSettingsUiState(),
+        simklActions: SimklDialogActions? = null,
+        simklEnabled: Boolean = true
     ) {
         composeRule.setContent {
             NuvioTheme {
@@ -237,6 +356,9 @@ class TrackingSettingsOverviewTest {
                     traktState = traktState,
                     mdbListState = mdbListState,
                     trackingState = trackingState,
+                    simklState = simklState,
+                    simklActions = simklActions,
+                    simklEnabled = simklEnabled,
                     traktFocusRequester = remember { FocusRequester() },
                     mdbListFocusRequester = remember { FocusRequester() },
                     libraryFocusRequester = remember { FocusRequester() },

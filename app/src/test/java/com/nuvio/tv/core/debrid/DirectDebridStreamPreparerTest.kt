@@ -24,6 +24,17 @@ class DirectDebridStreamPreparerTest {
         coVerify(exactly = 0) { resolver.resolveToPlayableStream(any(), any(), any()) }
         coVerify(exactly = 0) { resolver.resolve(any(), any(), any()) }
     }
+    @Test fun `explicit cut does not borrow a shared prepared link`() = runTest {
+        val store = mockk<DebridSettingsDataStore>()
+        val resolver = mockk<DirectDebridResolver>()
+        DirectDebridStreamPreparer(store, resolver).prepare(
+            listOf(stream(7)), null, null, PlayerSettings(), emptySet(), selectedFilmCut = "EXTENDED"
+        ) { _, _ -> fail("Restricted session must resolve its admitted source") }
+        verify(exactly = 0) { store.settings }
+        coVerify(exactly = 0) { resolver.cachedPlayableStream(any(), any(), any()) }
+        coVerify(exactly = 0) { resolver.resolve(any(), any(), any()) }
+    }
+
     @Test fun `preparation retains reuse of previously resolved links`() = runTest {
         val original = stream(7)
         val cached = original.copy(url = "https://example.invalid/already-selected")

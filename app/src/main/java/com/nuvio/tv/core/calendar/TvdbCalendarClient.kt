@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import com.nuvio.tv.BuildConfig
+import com.nuvio.tv.core.profile.ProfileManager
+import com.nuvio.tv.core.profile.ProtectedProfilePreferences
 import com.nuvio.tv.data.remote.api.TvdbApi
 import com.nuvio.tv.data.remote.dto.TvdbAirsDaysDto
 import com.nuvio.tv.data.remote.dto.TvdbLoginRequestDto
@@ -20,6 +22,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -96,13 +100,22 @@ class TvdbCacheFile(private val file: () -> File) {
  * early; ids for [ID_RECHECK] (not found: [NOT_FOUND_RECHECK]); times for [TIME_RECHECK]. A failed call keeps the old
  * time when there is one and pauses TheTVDB for [FAILURE_PAUSE].
  */
+enum class TvdbConnectionStatus {
+    NOT_CONFIGURED, VERIFIED, VERIFIED_NO_AIR_TIME, DENIED, RATE_LIMITED, PAUSED,
+    INVALID_RESPONSE, UNAVAILABLE
+}
+
+internal fun normalizedTvdbUserKey(value: String): String? =
+    value.trim().takeIf { it.isNotEmpty() && it.length <= 256 && it.none { ch -> ch.isWhitespace() || ch.isISOControl() } }
+
 @Singleton
 class TvdbCalendarClient internal constructor(
     private val api: TvdbApi,
     private val apiKey: String,
     private val cacheFile: TvdbCacheFile,
     private val limiter: CalendarRateLimiter,
-    private val nowMs: () -> Long
+    private val nowMs: () -> Long,
+    private val runtimeKeyStore: ProtectedProfilePreferences? = null
 ) {
     @Inject
     constructor(api: TvdbApi, @ApplicationContext context: Context) : this(
@@ -110,21 +123,92 @@ class TvdbCalendarClient internal constructor(
         BuildConfig.TVDB_API_KEY,
         TvdbCacheFile { File(context.filesDir, "tvdb/cache.json") },
         CalendarRateLimiter(limit = 10, burst = 3, nowMs = SystemClock::elapsedRealtime),
-        System::currentTimeMillis
+        System::currentTimeMillis,
+        ProtectedProfilePreferences(context, "danplus_tvdb_key", "danplus_tvdb_key_v1")
     )
 
     private val mutex = Mutex()
     private var cache: TvdbCache? = null
     private var pausedUntilMs = 0L
 
-    val enabled: Boolean get() = apiKey.isNotBlank()
+    @Volatile private var effectiveKey = runtimeKeyStore?.read(0)?.trim()?.takeIf(String::isNotBlank) ?: apiKey
+    private val _configured = MutableStateFlow(effectiveKey.isNotBlank())
+    val configured = _configured.asStateFlow()
+    val enabled: Boolean get() = effectiveKey.isNotBlank()
+
+    /** Only a ready, unchanged primary profile may replace the device-local key. */
+    internal suspend fun saveUserKey(value: String, profileManager: ProfileManager, revision: Long): Boolean =
+        withContext(Dispatchers.IO) {
+            val store = runtimeKeyStore ?: return@withContext false
+            val clean = normalizedTvdbUserKey(value) ?: return@withContext false
+            mutex.withLock {
+                profileManager.selectionMutex.withLock ownerLock@{
+                    if (!profileManager.activeProfileReady.value ||
+                        !profileManager.isPrimaryProfileActive ||
+                        profileManager.profileSelectionRevision.value != revision) return@ownerLock false
+                    store.write(0, clean)
+                    effectiveKey = clean
+                    _configured.value = true
+                    cache = cache?.copy(token = null, tokenExpiresAtMs = 0L)
+                    lastConnectionTest = null
+                    true
+                }
+            }
+        }
+
+    private var lastConnectionTest: Pair<Long, TvdbConnectionStatus>? = null
+
+    /** Explicit diagnostic only: fresh login and public reference series using the existing limiter.
+     * No cache mutation, secret disclosure or claim that an actual calendar episode was enriched.
+     */
+    suspend fun testConnection(): TvdbConnectionStatus {
+        if (!enabled) return TvdbConnectionStatus.NOT_CONFIGURED
+        return mutex.withLock {
+            if (!enabled) return@withLock TvdbConnectionStatus.NOT_CONFIGURED
+            val now = nowMs()
+            if (now < pausedUntilMs) return@withLock TvdbConnectionStatus.PAUSED
+            lastConnectionTest?.takeIf { now >= it.first && now - it.first < 60_000L }?.let {
+                return@withLock it.second
+            }
+            fun classify(code: Int) = when (code) {
+                401, 403 -> TvdbConnectionStatus.DENIED
+                429 -> TvdbConnectionStatus.RATE_LIMITED
+                else -> TvdbConnectionStatus.UNAVAILABLE
+            }
+            val result = try {
+                val login = call { api.login(TvdbLoginRequestDto(effectiveKey)) }
+                if (!login.isSuccessful) classify(login.code()) else {
+                    val token = login.body()?.data?.token?.takeIf { it.isNotBlank() }
+                    if (token == null) TvdbConnectionStatus.INVALID_RESPONSE else {
+                        val response = call { api.seriesExtended("Bearer " + token, 305288L) }
+                        val series = response.body()?.data
+                        if (!response.isSuccessful) classify(response.code())
+                        else if (series == null || series.id != 305288L) TvdbConnectionStatus.INVALID_RESPONSE
+                        else if (tvdbCachedShow(series, now).toAirs() == null) TvdbConnectionStatus.VERIFIED_NO_AIR_TIME
+                        else TvdbConnectionStatus.VERIFIED
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: CalendarFetchException) {
+                TvdbConnectionStatus.RATE_LIMITED
+            } catch (_: Exception) {
+                TvdbConnectionStatus.UNAVAILABLE
+            }
+            lastConnectionTest = nowMs() to result
+            result
+        }
+    }
 
     /** Null when the key is missing or TheTVDB has no regular time; throws when it cannot be reached and nothing is kept. */
     suspend fun airs(ids: CalendarIds): TvdbAirs? {
         if (!enabled) return null
         return mutex.withLock {
             val now = nowMs()
-            val current = cache ?: cacheFile.load().also { cache = it }
+            if (!enabled) return@withLock null
+            val current = cache ?: cacheFile.load().let {
+                if (runtimeKeyStore == null) it else it.copy(token = null, tokenExpiresAtMs = 0L)
+            }.also { cache = it }
             val match = seriesId(ids, current, now) ?: return@withLock null
             val id = match.id
             val unconfirmed = match.tmdbAlias != null
@@ -199,7 +283,7 @@ class TvdbCalendarClient internal constructor(
         val current = cache ?: TvdbCache()
         val kept = current.token
         if (!forceNew && kept != null && current.tokenExpiresAtMs - now > TOKEN_RENEW_BEFORE.toMillis()) return kept
-        val response = call { api.login(TvdbLoginRequestDto(apiKey)) }
+        val response = call { api.login(TvdbLoginRequestDto(effectiveKey)) }
         val fresh = response.body()?.data?.token?.takeIf { response.isSuccessful && it.isNotBlank() }
             ?: throw CalendarFetchException("TheTVDB login ${response.code()}")
         update { it.copy(token = fresh, tokenExpiresAtMs = now + TOKEN_LIFETIME.toMillis()) }
@@ -225,7 +309,7 @@ class TvdbCalendarClient internal constructor(
     private suspend fun update(change: (TvdbCache) -> TvdbCache) {
         val updated = prunedTvdbCache(change(cache ?: TvdbCache()), nowMs())
         cache = updated
-        cacheFile.save(updated)
+        cacheFile.save(if (runtimeKeyStore == null) updated else updated.copy(token = null, tokenExpiresAtMs = 0L))
     }
 
     internal companion object {

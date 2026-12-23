@@ -72,18 +72,11 @@ internal fun HomeViewModel.observeCollectionsPipeline() {
 
 internal fun HomeViewModel.loadHomeCatalogOrderPreferencePipeline() {
     viewModelScope.launch {
-        layoutPreferenceDataStore.homeCatalogOrderKeys.collectLatest { keys ->
-            homeCatalogOrderKeys = keys
-            rebuildCatalogOrder(addonsCache)
-            scheduleUpdateCatalogRows()
-        }
-    }
-}
-
-internal fun HomeViewModel.loadFollowAddonsOrderPipeline() {
-    viewModelScope.launch {
-        layoutPreferenceDataStore.followAddonsOrder.collectLatest { enabled ->
-            followAddonsOrderEnabled = enabled
+        layoutPreferenceDataStore.observeHomeDisplayOrder().collectLatest { order ->
+            if (order.owner != layoutPreferenceDataStore.homeOrderOwner()) return@collectLatest
+            homeCatalogOrderKeys = order.keys
+            followAddonsOrderEnabled = order.followAddonsOrder
+            homeManualOrderEnabled = order.manualOrder
             rebuildCatalogOrder(addonsCache)
             scheduleUpdateCatalogRows()
         }

@@ -170,13 +170,21 @@ class PostPlayWatchedHistorySchedulingTest {
         }
         suspend fun mark(id: String, title: String=id)=watched.markAsWatched(WatchedItem(id,"movie",title,watchedAt=100),1)
         suspend fun close() {
-            gates.forEach { it.complete(Unit) }
-            scopes.forEach { it.cancel() }
+            gates.forEach { runCatching { it.complete(Unit) } }
             for ((instance,fieldName) in listOf(repository to "syncScope",series to "scope")) {
-                val field=instance.javaClass.getDeclaredField(fieldName).apply { isAccessible=true }
-                (field.get(instance) as CoroutineScope).coroutineContext[Job]!!.cancelAndJoin()
+                runCatching {
+                    val field=instance.javaClass.getDeclaredField(fieldName).apply { isAccessible=true }
+                    val job=(field.get(instance) as CoroutineScope).coroutineContext[Job]
+                    job?.cancelAndJoin()
+                }
             }
-            stores.values.toList().forEach { it.retire() }
+            scopes.asReversed().forEach { scope ->
+                runCatching {
+                    scope.cancel()
+                    scope.coroutineContext[Job]?.cancelAndJoin()
+                }
+            }
+            stores.values.toList().forEach { runCatching { it.retire() } }
         }
     }
     private suspend fun TestScope.history(block: suspend TestScope.(History)->Unit) {

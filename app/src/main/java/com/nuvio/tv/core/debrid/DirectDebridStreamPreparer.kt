@@ -27,8 +27,12 @@ class DirectDebridStreamPreparer @Inject constructor(
         installedAddonNames: Set<String>,
         languageChoice: PlaybackLanguageChoice = PlaybackLanguageChoice.DEFAULT,
         contentName: String? = null,
+        selectedFilmCut: String? = null,
         onPrepared: (original: Stream, prepared: Stream) -> Unit
     ) {
+        // Shared prepared-link records do not attest the cut/session. Resolve only
+        // the admitted, explicitly selected candidate in a restricted session.
+        if (selectedFilmCut != null) return
         val settings = dataStore.settings.first()
         val limit = settings.instantPlaybackPreparationLimit
         val debridStreamPreferences = settings.streamPreferences

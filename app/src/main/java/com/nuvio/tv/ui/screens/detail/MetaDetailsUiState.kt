@@ -40,6 +40,7 @@ data class MetaDetailsUiState(
     val isBackgroundTrailerPlaying: Boolean = false,
     val pauseBackgroundTrailerOnScroll: Boolean = true,
     val isTrailerLoading: Boolean = false,
+    val hasTrailerCandidate: Boolean = false,
     val showTrailerControls: Boolean = false,
     val hideLogoDuringTrailer: Boolean = false,
     val isSharedTrailerOverlayVisible: Boolean = false,

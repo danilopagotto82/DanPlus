@@ -18,6 +18,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ScoutPicksAndTasteTest {
+    @Test fun personalTasteRecutsAreTypedAndNeverIncludeRejectedOrForeignTitles() {
+        val watched = listOf(watched("a", 10), watched("b", 9, "series"),
+            watched("ambiguous", 8), watched("ambiguous", 7, "series"), watched("negative", 6))
+        val profile = ScoutProfile(ratings = mapOf("negative" to entry("negative", ScoutRating.NOT_FOR_ME)))
+        val facts = listOf(ScoutTasteTitle("a", genres = listOf(28), decade = 1990, countries = listOf("BR")),
+            ScoutTasteTitle("b", genres = listOf(28), decade = 2000, countries = listOf("US")),
+            ScoutTasteTitle("ambiguous", genres = listOf(28), decade = 1990, countries = listOf("BR")),
+            ScoutTasteTitle("negative", genres = listOf(28), decade = 1990, countries = listOf("BR")),
+            ScoutTasteTitle("foreign", genres = listOf(28), decade = 1990, countries = listOf("BR")))
+        val summary = ScoutTasteSummary(latelyGenre = 28, latelyCountry = "BR")
+        val rows = com.nuvio.tv.ui.screens.scout.signatureTasteEvidence(
+            watched, profile, facts, setOf("a"), summary)
+        assertEquals(listOf("a", "b"), rows.getValue("genre:28").map { it.id })
+        assertEquals("series", rows.getValue("country:US").single().type)
+        assertEquals(listOf("a"), rows.getValue("decade:1990").map { it.id })
+        assertEquals(listOf("a"), rows.getValue("country:BR").map { it.id })
+        assertEquals(listOf("a"), rows.getValue("lately").map { it.id })
+    }
+
     private fun pick(id: Int, rating: Float = 7f, votes: Int = 10000, seed: String? = null, genres: List<Int> = emptyList()) =
         ScoutPick(tmdbId = id, tv = false, name = "T$id", rating = rating, votes = votes, seedName = seed, genres = genres)
 
@@ -33,6 +52,10 @@ class ScoutPicksAndTasteTest {
         assertEquals(ScoutWhy.Close("Ted"), scoutWhy(pick(1, seed = "Ted"), ScoutPickDetail(ended = true)))
         assertEquals(ScoutWhy.Finished, scoutWhy(pick(1), ScoutPickDetail(ended = true)))
         assertEquals(ScoutWhy.Gem, scoutWhy(pick(1, 8f, 1000), null))
+        assertEquals(ScoutWhy.WellRated, scoutWhy(pick(1, 8f, 0), null))
+        assertEquals(ScoutWhy.WellRated, scoutWhy(pick(1, 8f, 3000).copy(tv = true), null))
+        assertEquals(ScoutWhy.Gem, scoutWhy(pick(1, 8f, 2000).copy(tv = true), null))
+        assertEquals(ScoutWhy.Gem, scoutWhy(pick(1, 8f, 5000), null))
         assertEquals(ScoutWhy.WellRated, scoutWhy(pick(1, 7.2f), null))
         assertEquals(ScoutWhy.New, scoutWhy(pick(1, 5f), null))
         assertEquals(ScoutWhy.New, scoutWhy(ScoutPick(tmdbId = 1, tv = false, name = "x"), null))
@@ -169,6 +192,28 @@ class ScoutPicksAndTasteTest {
     }
 
     @Test
+    fun `full history includes older titles and bounded batches continue beyond 400`() {
+        val many = (1..700).map { watched("w$it", it.toLong()) }
+        val full = scoutHistoryTargets(many, emptyList())
+        assertEquals(700, full.size)
+        val now = 100000L
+        val known = full.take(640).associate { (id, _) ->
+            id to ScoutTasteTitle(contentId = id, fetchedAt = now, ageKnown = true, factsVersion = 2)
+        }
+        val batch = scoutHistoryLookupBatch(full, known, now)
+        assertEquals(60, batch.size)
+        assertTrue(batch.any { it.first == "w1" })
+        assertEquals(SCOUT_HISTORY_LOOKUP_BATCH, scoutHistoryLookupBatch(full, emptyMap(), now).size)
+    }
+
+    @Test
+    fun `full history refuses an ambiguous movie and series identity`() {
+        val full = scoutHistoryTargets(listOf(watched("same", 1), watched("same", 2, "series"),
+            watched("other", 3)), emptyList())
+        assertEquals(listOf("other" to false), full)
+    }
+
+    @Test
     fun `a rewatched title counts once and series are not films`() {
         val t = scoutTasteTargets(listOf(watched("s", 1, "series"), watched("s", 2, "series"), watched("m", 3)), emptyList())
         assertEquals(listOf("m" to false, "s" to true), t)
@@ -192,12 +237,54 @@ class ScoutPicksAndTasteTest {
     }
 
     @Test
-    fun `titles shaping the picks lead with thumbs and need a poster`() {
+    fun `titles shaping the picks retain missing art and lead with thumbs`() {
         val profile = ScoutProfile(ratings = mapOf("a" to entry("a", ScoutRating.LOVE, poster = "p")))
         val list = scoutShapingTitles(listOf(watched("b", 1, poster = "q"), watched("c", 2)), profile)
-        assertEquals(listOf("a", "b"), list.map { it.id })
+        assertEquals(listOf("a", "c", "b"), list.map { it.id })
         assertEquals(ScoutRating.LOVE, list[0].rating)
+        assertEquals("p", list[0].poster)
+        assertEquals("c", list[1].name)
+        assertNull(list[1].poster)
         assertNull(list[1].rating)
+        assertEquals("q", list[2].poster)
+        assertNull(list[2].rating)
+    }
+
+    @Test
+    fun `shaping tiles prefer rated and watched posters then known lookup then backdrop`() {
+        val profile = ScoutProfile(ratings = mapOf("rated" to entry("rated", ScoutRating.LOVE, poster = "rated-poster")))
+        val list = scoutShapingTitles(
+            listOf(watched("rated", 4, poster = "history-rated"), watched("watched", 3, poster = "history"),
+                watched("lookup", 2), watched("wide", 1)),
+            profile,
+            backdrops = mapOf("rated" to "rated-wide", "watched" to "watched-wide", "lookup" to "lookup-wide", "wide" to "wide-only"),
+            lookedUp = mapOf("rated" to "rated-lookup", "watched" to "watched-lookup", "lookup" to "found")
+        ).associateBy { it.id }
+        assertEquals(setOf("rated", "watched", "lookup", "wide"), list.keys)
+        assertEquals("rated-poster", list.getValue("rated").poster)
+        assertEquals("history", list.getValue("watched").poster)
+        assertEquals("found", list.getValue("lookup").poster)
+        assertEquals("wide-only", list.getValue("wide").poster)
+        assertEquals("wide-only", list.getValue("wide").backdrop)
+    }
+
+    @Test
+    fun blankArtworkDoesNotHideValidLookupPoster() {
+        val profile = ScoutProfile(ratings = mapOf("rated" to entry("rated", ScoutRating.LOVE, poster = " ")))
+        val tile = scoutShapingTitles(listOf(watched("rated", 1, poster = "")), profile,
+            lookedUp = mapOf("rated" to "found")).single()
+        assertEquals("found", tile.poster)
+    }
+
+    @Test
+    fun `a positively rated title without any artwork remains available`() {
+        val profile = ScoutProfile(ratings = mapOf("rated" to entry("rated", ScoutRating.LOVE)))
+        val tile = scoutShapingTitles(emptyList(), profile).single()
+        assertEquals("rated", tile.id)
+        assertEquals("rated", tile.name)
+        assertEquals(ScoutRating.LOVE, tile.rating)
+        assertNull(tile.poster)
+        assertNull(tile.backdrop)
     }
 
     @Test

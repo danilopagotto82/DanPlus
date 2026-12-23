@@ -27,6 +27,9 @@ import io.mockk.mockk
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -35,6 +38,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LibraryRepositoryTrackingTest {
+    @Test fun badgeNamesRequireConfirmedPersonalDestinations() {
+        val list = LibraryListTab("one", "Drama", LibraryListTab.Type.PERSONAL)
+        val tabs = listOf(list, list.copy(key = "two", title = "Family"),
+            list.copy(key = "three", title = "Status", type = LibraryListTab.Type.STATUS),
+            list.copy(key = "four", title = "Editorial", isMembershipDestination = false))
+        assertEquals(emptyList<String>(), confirmedPersonalNames(tabs, emptySet()))
+        assertEquals(listOf("Drama"), confirmedPersonalNames(tabs, setOf("one", "three", "four")))
+        assertEquals(listOf("Drama", "Family"), confirmedPersonalNames(tabs, setOf("one", "two")))
+    }
+
     @Test
     fun `screen tabs follow active provider while membership tabs include every connection`() = runTest {
         val sourceMode = MutableStateFlow(LibrarySourceMode.SIMKL)
@@ -225,22 +238,73 @@ class LibraryRepositoryTrackingTest {
         assertEquals(false, repository(source, setOf(inWatchlist)).toggleDefault(item).added)
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun confirmedBadgesClearWhileLockedAndDoNotFollowThePreviousProfile() = runTest {
+        val active = MutableStateFlow(1)
+        val ready = MutableStateFlow(true)
+        val revision = MutableStateFlow(0L)
+        val manager = mockk<ProfileManager> {
+            every { activeProfileId } returns active
+            every { activeProfileReady } returns ready
+            every { profileSelectionRevision } returns revision
+            every { profileHistoryGenerationChanges } returns MutableStateFlow(0L)
+        }
+        val movie = mockk<com.nuvio.tv.domain.model.SavedLibraryItem> {
+            every { id } returns "tt1"
+            every { type } returns "movie"
+        }
+        val firstItems = MutableStateFlow(listOf(movie))
+        val secondItems = MutableStateFlow(emptyList<com.nuvio.tv.domain.model.SavedLibraryItem>())
+        val local = mockk<LibraryPreferences> {
+            every { markerItemsForProfile(1) } returns firstItems
+            every { markerItemsForProfile(2) } returns secondItems
+        }
+        val repo = repository(MutableStateFlow(LibrarySourceMode.SIMKL), emptySet(), local, manager)
+        val seen = mutableListOf<List<String>>()
+        backgroundScope.launch { repo.confirmedListNames("tt1", "movie").collect { seen.add(it) } }
+        runCurrent()
+        assertEquals(1, seen.last().size)
+        ready.value = false
+        runCurrent()
+        assertTrue(seen.last().isEmpty())
+        active.value = 2
+        revision.value++
+        ready.value = true
+        runCurrent()
+        firstItems.value = emptyList()
+        runCurrent()
+        firstItems.value = listOf(movie)
+        runCurrent()
+        assertTrue(seen.last().isEmpty())
+        secondItems.value = listOf(movie)
+        runCurrent()
+        assertEquals(1, seen.last().size)
+        secondItems.value = emptyList()
+        runCurrent()
+        assertTrue(seen.last().isEmpty())
+    }
+
     private fun repository(
         sourceMode: MutableStateFlow<LibrarySourceMode>,
-        providers: Set<TrackingLibraryProvider>
+        providers: Set<TrackingLibraryProvider>,
+        local: LibraryPreferences = mockk(relaxed = true),
+        manager: ProfileManager = mockk {
+            every { activeProfileId } returns MutableStateFlow(1)
+            every { profileSelectionRevision } returns MutableStateFlow(0L)
+        }
     ): LibraryRepositoryImpl {
         val settings = mockk<TraktSettingsDataStore>(relaxed = true) {
             every { librarySourceMode } returns sourceMode
         }
         return LibraryRepositoryImpl(
             appContext = mockk<Context>(relaxed = true),
-            libraryPreferences = mockk<LibraryPreferences>(relaxed = true),
+            libraryPreferences = local,
             traktSettingsDataStore = settings,
             librarySyncService = mockk<LibrarySyncService>(relaxed = true),
             authManager = mockk<AuthManager>(relaxed = true),
             metaRepository = mockk<MetaRepository>(relaxed = true),
             trackingProviders = TrackingLibraryProviderRegistry(providers),
-            profileManager = mockk<ProfileManager> { every { activeProfileId } returns MutableStateFlow(1) },
+            profileManager = manager,
             genreFill = mockk<LibraryGenreFill> { every { fill(any()) } answers { firstArg() } }
         )
     }

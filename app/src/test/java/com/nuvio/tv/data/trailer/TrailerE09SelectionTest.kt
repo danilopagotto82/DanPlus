@@ -24,6 +24,15 @@ import org.junit.Test
 import retrofit2.Response
 
 class TrailerE09SelectionTest {
+    @Test fun explicitPortugalCannotClaimBrazilianPriorityFromTitle() {
+        val original = video("aaaaaaaaaaa", "Minority Report Official Trailer", "en", "US")
+        val conflicting = video("bbbbbbbbbbb", "Trailer dublado PT-BR", "pt", "PT")
+        val valid = video("ccccccccccc", "Trailer legendado", "pt", "BR")
+        assertEquals(listOf(valid, original, conflicting),
+            rankTmdbVideoCandidates(listOf(conflicting, original, valid, valid),
+                originalLanguage = "en", preferBrazilian = true))
+    }
+
     private val tmdb = mockk<TmdbApi>()
     private val ids = mockk<TmdbService> { every { apiKey() } returns "fixture" }
     private val extractor = mockk<InAppYouTubeExtractor>(relaxed = true)

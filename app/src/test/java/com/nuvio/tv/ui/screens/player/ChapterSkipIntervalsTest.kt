@@ -8,6 +8,17 @@ class ChapterSkipIntervalsTest {
 
     private val durationMs = 24 * 60_000L // 24 minutes
 
+    @Test
+    fun malformedChapterTimelineCannotAuthorizeASkip() {
+        val invalid = listOf(
+            listOf(PlayerChapter(1, -10_000L, "OP"), PlayerChapter(2, 60_000L, "Episode")),
+            listOf(PlayerChapter(1, durationMs - 10_000L, "ED"), PlayerChapter(2, durationMs + 60_000L, "End")),
+            listOf(PlayerChapter(1, 90_000L, "OP"), PlayerChapter(2, 30_000L, "Episode")),
+            listOf(PlayerChapter(1, 0L, "OP"), PlayerChapter(2, 0L, "Episode"))
+        )
+        for (timeline in invalid) assertTrue(ChapterSkipIntervals.fromChapters(timeline, durationMs).isEmpty())
+    }
+
     private fun chapters(vararg entries: Pair<Long, String?>): List<PlayerChapter> =
         entries.sortedBy { it.first }.mapIndexed { index, (ms, title) -> PlayerChapter(index + 1, ms, title) }
 

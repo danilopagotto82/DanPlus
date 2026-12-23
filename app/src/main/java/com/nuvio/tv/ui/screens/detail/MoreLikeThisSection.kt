@@ -24,6 +24,8 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import com.nuvio.tv.ui.components.FocusMarqueeText
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.geometry.Rect
@@ -117,6 +119,7 @@ fun MoreLikeThisSection(
         )
     })
 
+    var readingFocused by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -127,6 +130,7 @@ fun MoreLikeThisSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (sectionFocusRequester != null) Modifier.focusRequester(sectionFocusRequester) else Modifier)
+                .onFocusChanged { readingFocused = it.hasFocus }
                 .focusRestorer {
                     when {
                         restorePending -> restoreFocusRequester
@@ -150,8 +154,9 @@ fun MoreLikeThisSection(
                     else -> remember(item.id) { itemFocusRequesters.getOrPut(item.id) { FocusRequester() } }
                 }
 
+                var cardFocused by remember(item) { mutableStateOf(false) }
                 Column(
-                    modifier = restoreItemModifier.then(
+                    modifier = restoreItemModifier.onFocusChanged { cardFocused = it.hasFocus }.then(
                         if (isRestoreTarget && suppressRestoreScroll) {
                             Modifier.onPlaced {
                                 if (placedFocused) return@onPlaced
@@ -185,12 +190,11 @@ fun MoreLikeThisSection(
                     )
                     val year = item.releaseInfo
                     if (!year.isNullOrBlank()) {
-                        Text(
+                        FocusMarqueeText(
                             text = year,
+                            focused = cardFocused,
                             style = MaterialTheme.typography.bodySmall,
                             color = NuvioTheme.colors.TextTertiary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .width(landscapeStyle.width)
                                 .padding(start = NuvioTheme.spacing.xxs, end = NuvioTheme.spacing.xxs, top = NuvioTheme.spacing.xxs)
@@ -203,12 +207,11 @@ fun MoreLikeThisSection(
         sourceLabel
             ?.takeIf { it.isNotBlank() }
             ?.let { label ->
-                Text(
+                FocusMarqueeText(
                     text = label,
+                    focused = readingFocused,
                     style = MaterialTheme.typography.bodySmall,
                     color = NuvioTheme.colors.TextTertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .align(androidx.compose.ui.Alignment.End)
                         .padding(end = 10.dp, top = NuvioTheme.spacing.xxs, bottom = NuvioTheme.spacing.xxs)

@@ -58,6 +58,9 @@ class LibraryPreferences @Inject constructor(
             }
         }
 
+    internal fun markerItemsForProfile(profileId: Int): Flow<List<SavedLibraryItem>> =
+        store(profileId).data.map { it.toLibrarySyncState().items }
+
     suspend fun setSortOption(key: String) {
         store().edit { preferences ->
             preferences[sortOptionKey] = key

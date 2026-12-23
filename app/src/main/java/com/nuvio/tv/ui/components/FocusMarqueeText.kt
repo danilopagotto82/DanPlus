@@ -4,6 +4,11 @@ import androidx.compose.foundation.basicMarquee
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -18,6 +23,8 @@ import com.nuvio.tv.ui.util.contentLayoutDirection
 
 private val MarqueeVelocity = 45.dp
 internal const val MarqueeIterations = 3
+internal fun marqueeAllowed(focused: Boolean, motionScale: Float): Boolean =
+    focused && motionScale.isFinite() && motionScale > 0f
 
 /**
  * Single-line text that scrolls (marquees) horizontally while [focused] if the content overflows,
@@ -45,12 +52,17 @@ fun FocusMarqueeText(
     val textDirection = remember(text) { text.contentLayoutDirection() }
     val needsDirectionOverride = textDirection != currentDirection
 
-    val textModifier = if (focused) {
+    var motionScale by remember(text, focused) { mutableStateOf(0f) }
+    LaunchedEffect(text, focused) {
+        motionScale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
+    }
+    val animate = marqueeAllowed(focused, motionScale)
+    val textModifier = if (animate) {
         modifier.basicMarquee(iterations = MarqueeIterations, velocity = velocity)
     } else {
         modifier
     }
-    val textOverflow = if (focused) TextOverflow.Clip else TextOverflow.Ellipsis
+    val textOverflow = if (animate) TextOverflow.Clip else TextOverflow.Ellipsis
 
     val content = @Composable {
         Text(

@@ -130,3 +130,30 @@ private fun movieRecommendationTriggerPositionMs(
         (credits.maxBy { it.endTime }.startTime * 1_000.0).toLong()
     }
 }
+
+/**
+ * Contract for future trusted same-edition credits evidence. Existing SkipInterval providers
+ * carry no edition proof, so they must never be converted into this evidence by inference.
+ * This does not dispatch tracking or alter the existing end-of-playback path.
+ */
+internal data class TerminalCreditsEvidence(
+    val editionId: String, val durationMs: Long, val startMs: Long, val endMs: Long,
+    val postCreditsVerifiedClear: Boolean
+)
+
+internal data class PlayedCreditsCrossing(
+    val editionId: String, val durationMs: Long,
+    val previousMs: Long, val currentMs: Long, val uninterruptedPlayback: Boolean,
+    val existingProgressGuardPassed: Boolean
+)
+
+/** Exact terminal interval only; never use a percentage or a seek as evidence. */
+internal fun verifiedTerminalCreditsReached(evidence: TerminalCreditsEvidence?, crossing: PlayedCreditsCrossing): Boolean {
+    val marker = evidence ?: return false
+    return marker.editionId.isNotBlank() && marker.editionId == crossing.editionId &&
+        marker.durationMs > 0 && crossing.durationMs == marker.durationMs &&
+        marker.startMs > 0 && marker.startMs < marker.endMs && marker.endMs == marker.durationMs &&
+        marker.postCreditsVerifiedClear && crossing.uninterruptedPlayback && crossing.existingProgressGuardPassed &&
+        crossing.previousMs in 0 until marker.startMs &&
+        crossing.currentMs in marker.startMs..marker.endMs
+}

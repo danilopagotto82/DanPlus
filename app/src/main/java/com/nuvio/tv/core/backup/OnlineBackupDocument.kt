@@ -1,6 +1,7 @@
 package com.nuvio.tv.core.backup
 
 import com.nuvio.tv.core.debrid.REAL_DEBRID_DEVICE_PREFIX
+import com.nuvio.tv.core.sync.DeviceSourcePreferenceScope
 import com.nuvio.tv.core.party.PartyAvatars
 import com.nuvio.tv.core.scout.ask.AskKeysCodec
 import kotlinx.serialization.json.Json
@@ -37,12 +38,20 @@ internal object OnlineBackupDocument {
     )
     private val localSecurity = Regex("(^|_)(pin|parental|security|entitlement|keystore|hardware)(_|$)", RegexOption.IGNORE_CASE)
 
+    /** Historical account backups carried technical settings. Accept the format but never apply those values. */
+    private fun isDeviceOnly(store: String, key: String): Boolean = when (store) {
+        "cinema_inteligente" -> key in setOf("quality", "fallback", "selection_mode", "limit_to_full_hd", "allow_remux")
+        "seek_thumbnails" -> key in setOf("seek_thumbnails_mode", "seek_thumbnails_prepare", "seek_thumbnails_before_play",
+            "seek_thumbnails_enabled", "seek_thumbnails_4k_mode")
+        else -> key in DeviceSourcePreferenceScope.keys(store)
+    }
+
     fun isRealDebridSession(value: BackupValue?): Boolean =
         (value as? BackupValue.Text)?.value?.trim()?.startsWith("$REAL_DEBRID_DEVICE_PREFIX|", ignoreCase = true) == true
 
     fun includes(spec: BackupStoreSpec, credentials: Boolean): Boolean = when {
-        spec.name in excludedStores -> false
-        spec.kind == BackupStoreKind.PROTECTED -> credentials && (spec.global || spec.name == "scout_ask_keys")
+        spec.name in excludedStores || BackupCatalog.localOnlyStore(spec.name) -> false
+        spec.kind == BackupStoreKind.PROTECTED -> credentials && spec.global
         spec.part == BackupPart.SECRETS -> credentials && spec.name in secretKeys
         else -> spec.part in setOf(BackupPart.PROFILES, BackupPart.SETTINGS, BackupPart.HISTORY)
     }
@@ -62,7 +71,7 @@ internal object OnlineBackupDocument {
                         else -> value is BackupValue.Text && value.value.isNotBlank()
                     }
             } else {
-                !localSecurity.containsMatchIn(key) && BackupCatalog.partFor(spec, key) == part &&
+                !localSecurity.containsMatchIn(key) && !isDeviceOnly(entry.store, key) && BackupCatalog.partFor(spec, key) == part &&
                     (entry.store != "plugin_settings" || key !in excludedPluginKeys) &&
                     (part != BackupPart.HISTORY || "_pending_" !in key) &&
                     (entry.store != "scout" || key !in setOf("discovery_history_v1", "send_to_trackers") &&
@@ -134,8 +143,19 @@ internal object OnlineBackupDocument {
             if (items.distinctBy { Triple(it.kind, it.store, it.profileId) }.size != items.size) {
                 throw BackupFormatException("duplicate backup store")
             }
-            items.forEach { entry ->
-                if (select(part, entry, true) != entry) throw BackupFormatException("disallowed backup entry")
+            items.forEach entryLoop@ { entry ->
+                // Validate only the shape of legacy local-only credentials, then discard.
+                if (BackupCatalog.localOnlyStore(entry.store)) {
+                    require(part == BackupPart.SECRETS && entry.kind == BackupStoreKind.PROTECTED &&
+                        entry.profileId in profiles.keys && entry.values.isEmpty() && !entry.text.isNullOrBlank())
+                    return@entryLoop
+                }
+                // Old online backups contained source preferences in SETTINGS. They remain
+                // readable, but those technical keys must never overwrite another device.
+                val portable = withoutLegacyDeviceSourceKeys(part, entry)
+                if (portable.values.isNotEmpty() || portable.text != null) {
+                    if (select(part, portable, true) != portable) throw BackupFormatException("disallowed backup entry")
+                } else if (portable == entry) throw BackupFormatException("disallowed backup entry")
                 when (entry.kind) {
                     BackupStoreKind.PROTECTED -> {
                         val spec = checkNotNull(BackupCatalog.spec(entry.kind, entry.store))
@@ -162,7 +182,19 @@ internal object OnlineBackupDocument {
                 }
             }
         }
-        return document.copy(entries = entries)
+        val portableEntries = entries.mapValues { (part, items) ->
+            items.filterNot { BackupCatalog.localOnlyStore(it.store) }.map { withoutLegacyDeviceSourceKeys(part, it) }
+                .filter { it.values.isNotEmpty() || it.text != null }
+        }.filterValues { it.isNotEmpty() }
+        if (portableEntries.filterKeys { it != BackupPart.HISTORY }.values.flatten().none { "profiles_json" !in it.values }) {
+            throw BackupFormatException("empty portable online backup")
+        }
+        return document.copy(header = document.header.copy(parts = portableEntries.keys), entries = portableEntries)
+    }
+
+    private fun withoutLegacyDeviceSourceKeys(part: BackupPart, entry: BackupEntry): BackupEntry {
+        if (part != BackupPart.SETTINGS || entry.kind !in setOf(BackupStoreKind.PROFILE_STORE, BackupStoreKind.BOX_STORE)) return entry
+        return entry.copy(values = entry.values.filterKeys { !isDeviceOnly(entry.store, it) })
     }
 
     private fun validateAddons(values: Map<String, BackupValue>) {
@@ -238,6 +270,7 @@ internal object OnlineBackupDocument {
         }
         return document.entries.filterKeys { it != BackupPart.HISTORY }.mapNotNull { (part, entries) ->
             val selected = entries.mapNotNull { original ->
+                if (!BackupCatalog.newRestoreAllowed(original)) return@mapNotNull null
                 val entry = if (selection == null) original else when {
                     part != BackupPart.SECRETS -> original.takeIf { selection.settings }
                     original.store == "addon_preferences" || original.store == "layout_settings" ->
@@ -266,5 +299,58 @@ internal object OnlineBackupDocument {
             }
             if (selected.isEmpty()) null else part to selected
         }.toMap()
+    }
+}
+
+
+/** Profile-specific cloud backup. Global settings and other profiles never enter this document. */
+internal data class IndividualBackupScope(val owner: String, val profile: String, val slot: Int, val name: String) {
+    init {
+        val uuid = Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+        require(uuid.matches(owner) && uuid.matches(profile) && slot > 0)
+    }
+}
+internal object IndividualBackupDocument {
+    fun includes(spec: BackupStoreSpec): Boolean =
+        spec.kind in setOf(BackupStoreKind.PROFILE_STORE, BackupStoreKind.FILE) &&
+            spec.part != BackupPart.HISTORY && !BackupCatalog.localOnlyStore(spec.name)
+    private fun owned(entry: BackupEntry, slot: Int): Boolean =
+        entry.profileId == slot && BackupCatalog.spec(entry.kind, entry.store)?.let(::includes) == true &&
+            BackupCatalog.newRestoreAllowed(entry)
+
+    fun encode(scope: IndividualBackupScope, header: BackupHeader,
+        collected: Map<BackupPart, List<BackupEntry>>, credentials: Boolean): String {
+        require(collected.values.flatten().all { owned(it, scope.slot) })
+        val profile = JsonArray(listOf(buildJsonObject {
+            put("id", scope.slot)
+            put("serverProfileId", scope.profile)
+            put("name", scope.name)
+        })).toString()
+        val identity = BackupEntry(BackupStoreKind.BOX_STORE, "profile_settings",
+            values = mapOf("profiles_json" to BackupValue.Text(profile)))
+        val entries = collected.filterKeys { it == BackupPart.SETTINGS || it == BackupPart.SECRETS } +
+            (BackupPart.PROFILES to listOf(identity))
+        return OnlineBackupDocument.encode(scope.owner,
+            header.copy(profileNames = listOf(scope.name)), entries, credentials).also { decode(it, scope) }
+    }
+    fun decode(text: String, scope: IndividualBackupScope): BackupDocument =
+        OnlineBackupDocument.decode(text, scope.owner).also { validate(it, scope) }
+    fun validate(document: BackupDocument, scope: IndividualBackupScope) {
+        val source = OnlineBackupDocument.profileSlots(OnlineBackupDocument.profileJson(document.entries))
+        require(source.size == 1 && source.values.single() == scope.profile)
+        require(document.header.profileNames.size == 1)
+        val identity = document.entries[BackupPart.PROFILES].orEmpty().single()
+        require(identity.kind == BackupStoreKind.BOX_STORE && identity.store == "profile_settings" &&
+            identity.profileId == null && identity.text == null && identity.values.keys == setOf("profiles_json"))
+        require(document.entries.keys.all { it in setOf(BackupPart.PROFILES, BackupPart.SETTINGS, BackupPart.SECRETS) })
+        require(document.entries.filterKeys { it != BackupPart.PROFILES }.values.flatten().all { owned(it, source.keys.single()) })
+        BackupRestoreChecks.validateOnline(document.entries)
+    }
+    fun restoreEntries(document: BackupDocument, scope: IndividualBackupScope,
+        selection: OnlineRestoreSelection): Map<BackupPart, List<BackupEntry>> {
+        validate(document, scope)
+        require(selection.profiles == setOf(scope.profile) && selection.keys.none(PortableKey::global))
+        return OnlineBackupDocument.restoreEntries(document, mapOf(scope.slot to scope.profile), selection)
+            .also { entries -> require(entries.values.flatten().all { owned(it, scope.slot) }) }
     }
 }

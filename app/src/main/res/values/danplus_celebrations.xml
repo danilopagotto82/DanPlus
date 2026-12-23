@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="danplus_celebrations_title">Celebrations</string>
+    <string name="danplus_celebrations_hint">Light, static seasonal accents on Home. Opening and sound use the existing controls.</string>
+    <string name="danplus_celebrations_mode">Seasonal appearance</string>
+    <string name="danplus_celebrations_auto">Automatic</string>
+    <string name="danplus_celebrations_original">Original</string>
+    <string name="danplus_celebrations_disabled">Disabled</string>
+    <string name="danplus_celebrations_preview">Preview of today’s celebration</string>
+    <string name="danplus_celebrations_no_preview">No seasonal preview available today.</string>
+    <string name="danplus_celebrations_preview_choose">Preview theme</string>
+    <string name="danplus_celebrations_today">Today</string>
+    <string name="danplus_celebrations_preview_only">Preview only — does not change Home or opening.</string>
+    <string name="danplus_theme_christmas">Christmas</string>
+    <string name="danplus_theme_new_year">New Year</string>
+    <string name="danplus_theme_carnival">Carnival</string>
+    <string name="danplus_theme_easter">Easter</string>
+    <string name="danplus_theme_junina">June Festival</string>
+    <string name="danplus_theme_valentines">Brazilian Valentine’s Day</string>
+    <string name="danplus_theme_halloween">Halloween</string>
+    <string name="signature_test_intro">Test opening</string>
+    <string name="signature_test_home">Test Home</string>
+    <string name="signature_test_complete">Test complete experience</string>
+    <string name="signature_test_back">Preview - press Back to return to Settings</string>
+    <string name="signature_avatar_history_menu">My story</string>
+    <string name="signature_search_sources">Universal Search sources</string>
+    <string name="signature_search_sources_help">Only affects search. Keep at least one source enabled.</string>
+    <string name="signature_search_addons">Add-ons</string>
+    <string name="signature_search_source_error">Could not update the search sources.</string>
+    <string name="signature_avatar_switch_menu">Switch profile</string>
+</resources>

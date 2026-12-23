@@ -38,11 +38,11 @@ data class AskConfig(
     val baseModel: String get() = if (provider == AskProvider.OTHER) model.trim() else provider.baseModel
     val effectiveBase: String get() = (if (provider == AskProvider.OTHER) baseUrl else provider.baseUrl).trim().trimEnd('/')
 
-    override fun toString(): String = "AskConfig(${provider.id}, model=$baseModel)"
+    override fun toString(): String = "AskConfig(${provider.id}, redacted)"
 }
 
 enum class AskFailure {
-    NO_KEY, BAD_KEY, NO_CREDIT, RATE_LIMITED, MODEL_GONE, REGION, DECLINED, CUT_OFF, BUSY, NETWORK, BAD_ANSWER, NOTHING_FOUND, REJECTED
+    NO_KEY, BAD_KEY, NO_CREDIT, RATE_LIMITED, MODEL_GONE, REGION, DECLINED, CUT_OFF, BUSY, NETWORK, BAD_ANSWER, NOTHING_FOUND, REJECTED, BUDGET_BLOCKED
 }
 
 data class AskTaste(

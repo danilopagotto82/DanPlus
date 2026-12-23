@@ -66,3 +66,23 @@ fun deviceUiDiagnosticReport(
         append(context.getString(R.string.v2_ui_diag_note))
     }
 }
+
+/** In-memory local preview only; no persistence, upload, or arbitrary support payload. */
+internal class LocalUiDiagnosticPreview private constructor(
+    private val text: String,
+    private val createdAtMs: Long
+) {
+    fun remainingMs(nowMs: Long): Long =
+        if (nowMs < createdAtMs) 0L else (TTL_MS - (nowMs - createdAtMs)).coerceAtLeast(0L)
+
+    fun visibleAt(nowMs: Long): String? = text.takeIf { remainingMs(nowMs) > 0L }
+
+    companion object {
+        const val TTL_MS = 5 * 60 * 1000L
+        private const val MAX_CHARS = 8192
+
+        fun create(text: String, nowMs: Long): LocalUiDiagnosticPreview? =
+            if (nowMs < 0L || text.isBlank() || text.length > MAX_CHARS) null
+            else LocalUiDiagnosticPreview(text, nowMs)
+    }
+}

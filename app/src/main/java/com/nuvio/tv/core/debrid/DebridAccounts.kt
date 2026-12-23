@@ -93,14 +93,16 @@ class DebridAccounts @Inject constructor(
         return list.firstOrNull { it.ready && it.id == knownId }
     }
 
-    fun rememberedAllDebridMagnet(hash: String?): String? {
+    fun rememberedAllDebridMagnet(hash: String?, credential: String): String? {
         val normalized = hash?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: return null
-        return allDebridIds.getString(normalized, null)
+        if (credential.isBlank()) return null
+        return allDebridIds.getString(directDebridCacheIdentity(listOf("all-debrid-magnet", credential.trim(), normalized)), null)
     }
 
-    fun rememberAllDebridMagnet(hash: String?, id: Long) {
+    fun rememberAllDebridMagnet(hash: String?, id: Long, credential: String) {
         val normalized = hash?.trim()?.lowercase()?.takeIf { it.isNotBlank() } ?: return
-        allDebridIds.edit().putString(normalized, id.toString()).apply()
+        if (credential.isBlank()) return
+        allDebridIds.edit().putString(directDebridCacheIdentity(listOf("all-debrid-magnet", credential.trim(), normalized)), id.toString()).apply()
     }
 
     suspend fun invalidate(providerId: String, stored: String) {
@@ -152,7 +154,7 @@ class DebridAccounts @Inject constructor(
     }
 
     private fun snapshotKey(providerId: String, stored: String): String =
-        providerId + "|" + stored.trim().hashCode().toString(16)
+        directDebridCacheIdentity(listOf("account-snapshot", providerId, stored.trim()))
 
     companion object {
         const val LOOKUP_MAX_AGE_MS = 3L * 60L * 1000L

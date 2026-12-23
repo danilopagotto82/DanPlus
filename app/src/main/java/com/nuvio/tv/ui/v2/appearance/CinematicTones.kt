@@ -22,6 +22,13 @@ internal fun cinematicSurfaceOpacity(transparency: Int): Float =
 internal fun cinematicTones(): CinematicTones {
     val appearance = LocalV2Appearance.current
     val theme = NuvioTheme.colors
+    if (appearance?.visualStyle == VisualStyle.OBSIDIANA_STATIC) {
+        return CinematicTones(theme.Background, theme.Background, 1f)
+    }
+    if (appearance?.visualStyle == VisualStyle.PURE_LIQUID_DARK) {
+        return CinematicTones(Color(0xFF03070A), Color(0xFF203540),
+            cinematicSurfaceOpacity(appearance.glassTransparencyPercent))
+    }
     val liquid = appearance?.visualStyle == VisualStyle.PURE_LIQUID_DARK
     val neutral = NuvioTheme.currentTheme == AppTheme.GLASS || appearance?.glassTintMode == GlassTintMode.NEUTRAL
     val accent = when {

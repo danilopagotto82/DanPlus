@@ -38,7 +38,6 @@ class CatalogOrderViewModel @Inject constructor(
 
     private val _uiState = MutableStateFlow(CatalogOrderUiState())
     val uiState: StateFlow<CatalogOrderUiState> = _uiState.asStateFlow()
-    private var disabledKeysCache: Set<String> = emptySet()
     private val mutableDraft = MutableStateFlow<OrderDraft?>(null)
     internal val orderDraft = mutableDraft.asStateFlow()
     private var catalogSnapshot: HomeOrderSnapshot? = null
@@ -69,18 +68,42 @@ class CatalogOrderViewModel @Inject constructor(
     }
 
     fun toggleFollowAddonsOrder(enabled: Boolean) {
+        val expected = catalogSnapshot ?: return
+        if (mutableSaving.value || expected.owner != layoutPreferenceDataStore.homeOrderOwner() ||
+            expected.followAddonsOrder == enabled) return
+        mutableSaving.value = true
         viewModelScope.launch {
-            layoutPreferenceDataStore.setFollowAddonsOrder(enabled)
+            try {
+                if (!layoutPreferenceDataStore.setHomeFollowOrder(expected, enabled) &&
+                    layoutPreferenceDataStore.homeOrderOwner() == expected.owner) mutableOrderFailed.value = true
+            } catch (error: CancellationException) { throw error }
+            catch (_: Exception) { if (layoutPreferenceDataStore.homeOrderOwner() == expected.owner) mutableOrderFailed.value = true }
+            finally { mutableSaving.value = false }
         }
     }
 
     fun toggleCatalogEnabled(disableKey: String) {
-        val updatedDisabled = disabledKeysCache.toMutableSet().apply {
-            if (disableKey in this) remove(disableKey) else add(disableKey)
+        val expected = catalogSnapshot ?: return
+        if (mutableSaving.value || expected.owner != layoutPreferenceDataStore.homeOrderOwner()) return
+        val row = _uiState.value.items.singleOrNull { it.disableKey == disableKey } ?: return
+        val alias = row.legacyDisableKey
+        if (alias != null && alias in expected.settings.disabledKeys &&
+            _uiState.value.items.count { it.legacyDisableKey == alias } != 1) {
+            mutableOrderFailed.value = true
+            return
         }
+        mutableSaving.value = true
         viewModelScope.launch {
-            layoutPreferenceDataStore.setDisabledHomeCatalogKeys(updatedDisabled.toList())
-            homeCatalogSettingsSyncService.triggerPush()
+            try {
+                val user = homeCatalogSettingsSyncService.orderSyncUser(expected.owner)
+                if (layoutPreferenceDataStore.setHomeDraftVisibility(expected, disableKey, row.isDisabled, alias) {
+                        layoutPreferenceDataStore.homeOrderOwner() == expected.owner
+                    }) {
+                    if (user != null) homeCatalogSettingsSyncService.triggerOrderPush(expected.owner, user)
+                } else if (layoutPreferenceDataStore.homeOrderOwner() == expected.owner) mutableOrderFailed.value = true
+            } catch (error: CancellationException) { throw error }
+            catch (_: Exception) { if (layoutPreferenceDataStore.homeOrderOwner() == expected.owner) mutableOrderFailed.value = true }
+            finally { mutableSaving.value = false }
         }
     }
 
@@ -194,6 +217,31 @@ class CatalogOrderViewModel @Inject constructor(
         }
     }
 
+    internal fun homeBaseline(owner: Pair<Int, Long>) =
+        catalogSnapshot?.takeIf { it.owner == owner && owner == layoutPreferenceDataStore.homeOrderOwner() }
+
+    internal suspend fun commitHomeRow(expected: HomeOrderSnapshot, draft: OrderDraft, key: String, hide: Boolean,
+        stillCurrent: () -> Boolean = { true }): Boolean {
+        if (!stillCurrent() || mutableSaving.value || draft.owner != expected.owner || homeBaseline(draft.owner) != expected) return false
+        val row = _uiState.value.items.singleOrNull { it.key == key && !it.isDisabled } ?: return false
+        if (row.disableKey != key || !isStillCatalogOrder(draft, expected) || catalogSnapshot != expected) return false
+        return layoutPreferenceDataStore.saveDraftHomeOrder(expected, draft.baseline, draft.keys,
+            manualFromHome = !hide, hideFromHome = key.takeIf { hide }, stillCurrent = stillCurrent)
+    }
+
+    internal suspend fun commitHomeVisibility(expected: HomeOrderSnapshot, draft: OrderDraft, key: String,
+        visible: Boolean, stillCurrent: () -> Boolean): Boolean {
+        if (!stillCurrent() || mutableSaving.value || draft.owner != expected.owner ||
+            draft.keys != draft.baseline || homeBaseline(draft.owner) != expected) return false
+        val row = _uiState.value.items.singleOrNull { it.key == key } ?: return false
+        if (row.disableKey != key || row.isDisabled == !visible || !isStillCatalogOrder(draft, expected) ||
+            catalogSnapshot != expected) return false
+        val alias = row.legacyDisableKey
+        if (alias != null && alias in expected.settings.disabledKeys &&
+            _uiState.value.items.count { it.legacyDisableKey == alias } != 1) return false
+        return layoutPreferenceDataStore.setHomeDraftVisibility(expected, key, visible, alias, stillCurrent)
+    }
+
     private suspend fun isStillCatalogOrder(draft: OrderDraft, expected: HomeOrderSnapshot): Boolean {
         val usePrimary = layoutPreferenceDataStore.homeOrderUsesPrimaryAddons(draft.owner) ?: return false
         val addons = addonRepository.installedAddonsForOrderSync(draft.owner.first, usePrimary) ?: return false
@@ -225,7 +273,8 @@ class CatalogOrderViewModel @Inject constructor(
                 val items = buildOrderedCatalogItems(
                     addons = addons,
                     collections = collections,
-                    savedOrderKeys = builtInCatalogs.withDefaultFirst(snapshot.settings.orderKeys),
+                    savedOrderKeys = builtInCatalogs.withDefaultFirst(snapshot.settings.orderKeys,
+                        manualOrder = snapshot.manualOrder && !snapshot.followAddonsOrder),
                     disabledKeys = snapshot.settings.disabledKeys,
                     customTitles = snapshot.settings.customTitles,
                     followAddonsOrder = snapshot.followAddonsOrder
@@ -237,14 +286,15 @@ class CatalogOrderViewModel @Inject constructor(
                 mutableDraft.value?.let { draft ->
                     if (draft.owner != snapshot.owner || draft.baseline != orderedItems.map { it.key } ||
                         draftSnapshot?.settings?.orderKeys != snapshot.settings.orderKeys ||
-                        draftSnapshot?.followAddonsOrder != snapshot.followAddonsOrder) cancelOrder()
+                        draftSnapshot?.followAddonsOrder != snapshot.followAddonsOrder ||
+                        draftSnapshot?.manualOrder != snapshot.manualOrder) cancelOrder()
                 }
-                disabledKeysCache = orderedItems.filter { it.isDisabled }.map { it.disableKey }.toSet()
                 _uiState.update {
                     it.copy(
                         isLoading = false,
                         items = orderedItems,
-                        followAddonsOrder = snapshot.followAddonsOrder
+                        followAddonsOrder = snapshot.followAddonsOrder,
+                        owner = snapshot.owner
                     )
                 }
             }
@@ -371,7 +421,8 @@ class CatalogOrderViewModel @Inject constructor(
                 isDisabled = entry.disableKey in disabledKeys ||
                     (entry.legacyDisableKey != null && entry.legacyDisableKey in disabledKeys),
                 canMoveUp = canMoveUp,
-                canMoveDown = canMoveDown
+                canMoveDown = canMoveDown,
+                legacyDisableKey = entry.legacyDisableKey
             )
         }
     }
@@ -492,7 +543,8 @@ class CatalogOrderViewModel @Inject constructor(
 data class CatalogOrderUiState(
     val isLoading: Boolean = true,
     val items: List<CatalogOrderItem> = emptyList(),
-    val followAddonsOrder: Boolean = false
+    val followAddonsOrder: Boolean = false,
+    val owner: Pair<Int, Long>? = null
 )
 
 data class CatalogOrderItem(
@@ -503,7 +555,8 @@ data class CatalogOrderItem(
     val typeLabel: String,
     val isDisabled: Boolean,
     val canMoveUp: Boolean,
-    val canMoveDown: Boolean
+    val canMoveDown: Boolean,
+    val legacyDisableKey: String? = null
 )
 
 private data class CatalogOrderEntry(

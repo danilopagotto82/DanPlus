@@ -44,6 +44,10 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.withTimeoutOrNull
+import com.nuvio.tv.domain.model.collectionWatchedFilter
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
@@ -69,7 +73,8 @@ class ScoutCatalogProvider @Inject constructor(
     private val resolver: com.nuvio.tv.core.tmdb.TmdbCollectionSourceResolver,
     private val folderSupport: ScoutFolderSupport,
     private val picksBuilder: ScoutPicksBuilder,
-    private val ratingSync: dagger.Lazy<com.nuvio.tv.core.scout.sync.ScoutRatingSync>
+    private val ratingSync: dagger.Lazy<com.nuvio.tv.core.scout.sync.ScoutRatingSync>,
+    private val layoutPreferences: com.nuvio.tv.data.local.LayoutPreferenceDataStore
 ) : BuiltInCatalogProvider {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val started = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -108,8 +113,16 @@ class ScoutCatalogProvider @Inject constructor(
             }
         }.distinctUntilChanged()
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class, kotlinx.coroutines.FlowPreview::class)
+    private val savedThemeChanges: Flow<Unit> =
+        store.profile.map { it.profileId }.distinctUntilChanged().flatMapLatest { id ->
+            combine(store.observeThemeWatchFilters(id), layoutPreferences.watchedTitlesModeForProfile(id)) { filters, mode ->
+                filters to mode.collectionWatchedFilter()
+            }.distinctUntilChanged()
+        }.drop(1).debounce(2_000L).map { }
+
     override val rowChanges: Flow<Unit> = if (!ScoutFeature.available) kotlinx.coroutines.flow.emptyFlow() else
-        merge(folderSupport.changes, engine.pool.drop(1).map { })
+        merge(folderSupport.changes, savedThemeChanges, engine.pool.drop(1).map { })
 
     override val defaultFirstKeys: List<String>
         get() = if (!ScoutFeature.available) emptyList() else listOf(
@@ -265,7 +278,7 @@ class ScoutCatalogProvider @Inject constructor(
         return if (name in bundledArt) "file:///android_asset/$ART_FOLDER/$name" else null
     }
 
-    private fun tileCover(slice: ScoutSlice): String? = SCOUT_PINNED_ART[slice.id]?.let { TMDB_ORIGINAL + it } ?: bundledCover(slice)
+    private fun tileCover(slice: ScoutSlice): String? = bundledCover(slice) ?: SCOUT_PINNED_ART[slice.id]?.let { TMDB_ORIGINAL + it }
 
     private fun sliceTitle(slice: ScoutSlice) = slice.title { res, args -> context.getString(res, *args) }
 
@@ -276,7 +289,7 @@ class ScoutCatalogProvider @Inject constructor(
             if (profile.settings.tilesRow) {
                 add(actionFolder(FOLDER_SURPRISE, R.string.scout_tile_surprise, actionCover("surprise_me", "acclaim_crowd")))
                 val art = (pool?.picked.orEmpty() + pool?.gems.orEmpty()).distinctBy { it.key }.drop(1)
-                ScoutSlices.homeTiles.mapNotNull(ScoutSlices::byId).forEachIndexed { index, slice ->
+                ScoutMosaicOrder.effective(profile.settings.mosaicThemeIds).mapNotNull(ScoutSlices::byId).forEachIndexed { index, slice ->
                     val folder = folderFor(slice, tileCover(slice) ?: art.getOrNull(index)?.backdrop)
                     add(folder.copy(
                         title = scoutListTitle(folder.title, scoutSliceEmoji(slice.id), profile.settings.listEmojis),
@@ -286,15 +299,15 @@ class ScoutCatalogProvider @Inject constructor(
                 add(actionFolder(FOLDER_MORE, R.string.scout_tile_more, actionCover("more_filters", "acclaim_gems")))
             }
         }
-        return if (folders.isEmpty()) emptyList() else listOf(collection(folders))
+        return if (folders.isEmpty()) emptyList() else listOf(collection(folders, profile.settings.listEmojis))
     }
 
     /** Every slice, so a tile on Home or the picker opens through the same folder page. */
     fun allSlicesCollection(): Collection = collection(ScoutSlices.all.map { folderFor(it, null) })
 
-    private fun collection(folders: List<CollectionFolder>) = Collection(
+    private fun collection(folders: List<CollectionFolder>, listEmojis: Boolean = false) = Collection(
         id = TILES_COLLECTION_ID,
-        title = context.getString(R.string.scout_title),
+        title = scoutListTitle(context.getString(R.string.scout_title), "🧭", listEmojis),
         showAllTab = true,
         folders = folders
     )
@@ -309,12 +322,18 @@ class ScoutCatalogProvider @Inject constructor(
         tileShape = PosterShape.LANDSCAPE
     )
 
+    // A dynamic recipe is generated on demand for the current navigation, not leaked from a cached
+    // list of another profile's saved recipes and not inserted into the fixed art mosaic.
+    internal fun folderForThemeId(id: String): CollectionFolder? =
+        if (!ScoutFeature.available || !ScoutSlices.supportsWatchFilter(id)) null
+        else ScoutSlices.byId(id)?.let { folderFor(it, null) }
+
     fun folderFor(slice: ScoutSlice, cover: String?): CollectionFolder {
         val title = sliceTitle(slice)
         return CollectionFolder(
             id = slice.id,
             title = title,
-            coverImageUrl = cover,
+            coverImageUrl = bundledCover(slice) ?: cover,
             tileShape = PosterShape.LANDSCAPE,
             sources = sourcesFor(slice)
         )
@@ -442,13 +461,26 @@ class ScoutCatalogProvider @Inject constructor(
         posterPattern: String
     ): CatalogRow {
         val scope = engine.scopeFor()
-        val slice = ScoutSlices.byId(catalogId.removePrefix(CATALOG_SAVED))
+        val sliceId = catalogId.removePrefix(CATALOG_SAVED)
+        val slice = sliceId.takeIf(ScoutSlices::supportsWatchFilter)?.let(ScoutSlices::byId)
         val lists = if (scope == null || skip > 0 || slice == null) emptyList() else sourcesFor(slice).map { source ->
             val result = resolver.resolve(source).first { it !is com.nuvio.tv.core.network.NetworkResult.Loading }
             (result as? com.nuvio.tv.core.network.NetworkResult.Success)?.data?.items.orEmpty()
         }
         val all = (0 until (lists.maxOfOrNull { it.size } ?: 0)).flatMap { i -> lists.mapNotNull { it.getOrNull(i) } }
-        val items = artwork.withPattern(folderSupport.withoutSeen(visibleUnder(scope, all)), posterPattern)
+        val eligible = visibleUnder(scope, all)
+        // A saved theme is an explicit destination, not an unsolicited recommendation.
+        // Do not let the discovery exclusion or the general Home filter override its local choice.
+        val filtered = if (scope == null || eligible.isEmpty()) emptyList() else {
+            val visibility = withTimeoutOrNull(2_000L) {
+                folderSupport.themeVisibility(sliceId) { id ->
+                    layoutPreferences.watchedTitlesModeForProfile(id).map { it.collectionWatchedFilter() }
+                }.first { it.owner == scope.selection }
+            }
+            if (visibility == null || engine.scopeFor(scope.selection) != scope) emptyList()
+            else eligible.filterNot(visibility::hides)
+        }
+        val items = artwork.withPattern(filtered, posterPattern)
         return CatalogRow(
             addonId = addonId,
             addonName = addonName,

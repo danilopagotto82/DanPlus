@@ -255,6 +255,7 @@ fun V2TopNavigation(
                             Button(
                                 onClick = onSwitchProfile,
                                 modifier = (if (settingsFocus == null) returnToMenu else Modifier)
+                                    .then(com.nuvio.tv.ui.screens.settings.avatarMenu(onSwitchProfile))
                                     .focusRequester(avatarFocus).focusProperties {
                                     down = contentFocus
                                     if (settingsFocus != null) {

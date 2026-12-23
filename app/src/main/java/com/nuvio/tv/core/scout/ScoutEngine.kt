@@ -415,8 +415,12 @@ class ScoutEngine @Inject constructor(
                 val picks = ratedForProfile(candidates).take(BECAUSE_ITEMS)
                 if (picks.isEmpty()) null else ScoutBecause(seed.name, picks)
             }
-        val gems = ratedForProfile((gemFilms + gemSeries).filterNot(full::blocks).filter(::fits)).take(GEM_ITEMS)
-        val suitable = ratedForProfile((improved?.picked?.takeIf { it.isNotEmpty() } ?: picked).filter(::fits))
+        val gems = scoutDiversifyHead(ratedForProfile((gemFilms + gemSeries).filterNot(full::blocks).filter(::fits))).take(GEM_ITEMS)
+        val suitable = ratedForProfile((improved?.picked?.takeIf { it.isNotEmpty() } ?: picked).filterNot(full::blocks).filter(::fits))
+            .let { eligible ->
+                if (eligible.any { !it.aiReason.isNullOrBlank() }) eligible.distinctBy { it.key }
+                else scoutDiversifyHead(eligible)
+            }
         val rows = improved?.rows.orEmpty().map { row ->
             val kept = row.picks.filter(::fits)
             row.copy(picks = if (ceiling == null) kept else scoutTopUpRow(kept, suitable, row.genre, TASTE_ROW_ITEMS))

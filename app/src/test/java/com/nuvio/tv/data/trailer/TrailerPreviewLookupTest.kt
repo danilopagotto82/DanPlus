@@ -77,6 +77,7 @@ class TrailerPreviewLookupTest {
 
         assertNull(result.source)
         assertTrue(result.rememberMiss)
+        assertFalse(result.hasCandidate)
         coVerify(exactly = 0) { trailerService.lookupYouTubeTrailer(any(), any(), any()) }
     }
 
@@ -95,6 +96,13 @@ class TrailerPreviewLookupTest {
         val timedOut = lookup()
         assertNull(timedOut.source)
         assertFalse(timedOut.rememberMiss)
+        assertFalse(timedOut.hasCandidate)
+        assertTrue(lookup(ytIds = listOf("aaaaaaaaaaa")).hasCandidate)
+        coEvery { trailerService.lookupTrailer(any(), any(), any(), any(), any()) } returns
+            TrailerLookupResult(null, hasCandidate = true, youTubeBlocked = true)
+        val blocked = lookup()
+        assertTrue(blocked.hasCandidate)
+        assertNull(blocked.source)
     }
 
     @Test

@@ -528,14 +528,13 @@ private fun MixTile(
                     .padding(bottom = NuvioTheme.spacing.xs)
             )
         } else {
-            Text(
+            com.nuvio.tv.ui.components.AutoScrollingText(
                 text = name,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center),
                 color = NuvioTheme.colors.TextPrimary,
-                textAlign = TextAlign.Center,
                 maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.align(logoAlignment).padding(NuvioTheme.spacing.md)
+                autoScrollEnabled = focused,
+                modifier = Modifier.align(logoAlignment).fillMaxWidth().padding(NuvioTheme.spacing.md)
             )
         }
         badge(focused)

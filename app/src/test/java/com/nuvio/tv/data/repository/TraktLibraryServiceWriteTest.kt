@@ -41,6 +41,10 @@ class TraktLibraryServiceWriteTest {
 
     init {
         every { profiles.activeProfileId } returns MutableStateFlow(1)
+        every { profiles.profileSelectionRevision } returns MutableStateFlow(0L)
+        coEvery { auth.getCurrentAuthState(1) } returns com.nuvio.tv.data.local.TraktAuthState(
+            accessToken = "fixture-access", refreshToken = "fixture-refresh", authorizationGeneration = 1L
+        )
         coEvery { auth.executeAuthorizedRequest<Any?>(any()) } coAnswers {
             firstArg<suspend (String) -> Response<Any?>>().invoke("Bearer token")
         }

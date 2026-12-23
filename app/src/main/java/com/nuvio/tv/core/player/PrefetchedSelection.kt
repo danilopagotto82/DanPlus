@@ -52,6 +52,7 @@ object PrefetchedSelectionGate {
     const val REASON_INPUTS_CHANGED = "inputs-changed"
     const val REASON_KEY_MISS = "key-miss"
     const val REASON_CANDIDATES_CHANGED = "candidates-changed"
+    const val REASON_EXPLICIT_CUT = "explicit-cut-live-selection"
 
     /**
      * Resolves a prefetched winner against the list actually being presented.
@@ -71,6 +72,9 @@ object PrefetchedSelectionGate {
     ): SelectionOutcome {
         if (prefetched == null) return SelectionOutcome.Live(REASON_NO_ENTRY)
         if (prefetched.snapshot != snapshot) return SelectionOutcome.Live(REASON_INPUTS_CHANGED)
+        // The shared prefetch cache has no explicit cut session ownership. Even identical inputs
+        // cannot authorize its cached winner for a new restricted session.
+        if (snapshot.inputs.selectedFilmCut != null) return SelectionOutcome.Live(REASON_EXPLICIT_CUT)
         if (!sameCandidates(prefetched.candidates, streams)) {
             return SelectionOutcome.Live(REASON_CANDIDATES_CHANGED)
         }

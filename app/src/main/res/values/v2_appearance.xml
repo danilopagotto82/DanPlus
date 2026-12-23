@@ -12,6 +12,7 @@
     <string name="v2_visual_style_title">Visual style</string>
     <string name="v2_style_cinematic" translatable="false">Cinematic Glass</string>
     <string name="v2_style_dark" translatable="false">Pure Liquid Dark</string>
+    <string name="v2_style_obsidiana" translatable="false">Obsidiana</string>
     <string name="v2_scale_resolved">Applied scale: %1$d%%</string>
     <string name="v2_scale_automatic">Automatic</string>
     <string name="v2_scale_manual">Manual</string>

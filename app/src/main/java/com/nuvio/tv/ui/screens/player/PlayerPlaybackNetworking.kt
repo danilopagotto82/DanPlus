@@ -117,6 +117,14 @@ internal object PlayerPlaybackNetworking {
             .also { ServerTrust.closeConnectionsOnWithdrawal(it.connectionPool) }
     }
 
+    internal val restrictedFilmCutHttpClient: OkHttpClient by lazy {
+        playbackHttpClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .apply { interceptors().remove(playbackSslFallbackInterceptor) }
+            .build()
+    }
+
     /** Diagnostic owners never borrow playback's dispatcher, pool or event listener. */
     internal fun createContentLengthProbeCallFactory(
         primary: OkHttpClient = playbackHttpClient,

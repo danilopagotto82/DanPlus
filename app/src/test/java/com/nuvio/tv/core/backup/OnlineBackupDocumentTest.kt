@@ -22,7 +22,7 @@ class OnlineBackupDocumentTest {
             BackupEntry(BackupStoreKind.PREFS, "profile_local_avatars", values = mapOf("p1" to BackupValue.Text("fun:animals/fox")))
         ),
         BackupPart.SETTINGS to listOf(
-            preference(CINEMA_SETTINGS_STORE, 1, "quality" to "MAXIMUM"),
+            preference(CINEMA_SETTINGS_STORE, 1, "quality" to "MAXIMUM", "language" to "DUBBED"),
             preference("player_settings", 1, "parental_guide_enabled" to "local-value"),
             preference("wetrakr_settings", 1, "enable_tracking" to "yes")
         ),
@@ -68,17 +68,28 @@ class OnlineBackupDocumentTest {
         val restored = OnlineBackupDocument.restoreEntries(document, mapOf(2 to "dan", 1 to "other"))
         assertFalse(BackupPart.HISTORY in restored)
         val credentials = restored.getValue(BackupPart.SECRETS).associateBy { it.store }
-        assertEquals(9, credentials.size)
+        assertEquals(8, credentials.size)
         assertEquals(protected("danplus_seekr_key", 0, seekrKey), credentials["danplus_seekr_key"])
-        assertTrue(credentials.getValue("scout_ask_keys").text!!.contains("scout-portable"))
-        assertEquals(1, credentials.getValue("scout_ask_keys").profileId)
+        assertFalse(payload.contains("scout-portable"))
+        assertFalse("scout_ask_keys" in credentials)
         assertEquals(protected("danplus_tmdb_key", 0, "tmdb-portable"), credentials["danplus_tmdb_key"])
         assertEquals(4, credentials.getValue("debrid_settings").values.size)
         assertEquals(BackupValue.Text("mdb-portable"), credentials.getValue("mdblist_settings").values["mdblist_api_key"])
         assertEquals(BackupValue.Text("""["https://example.invalid/key-portable/manifest.json"]"""),
             credentials.getValue("addon_preferences").values["installed_addon_urls_ordered"])
-        assertEquals(2, restored.getValue(BackupPart.SETTINGS).single { it.store == CINEMA_SETTINGS_STORE }.profileId)
+        val cinema = restored.getValue(BackupPart.SETTINGS).single { it.store == CINEMA_SETTINGS_STORE }
+        assertEquals(2, cinema.profileId)
+        assertEquals(mapOf("language" to BackupValue.Text("DUBBED")), cinema.values)
         assertEquals(setOf("p2"), restored.getValue(BackupPart.PROFILES).single().values.keys)
+    }
+
+    @Test fun commonBackupNeverCopiesDeviceThumbnailOrCinemaQuality() {
+        val technical = BackupEntry(BackupStoreKind.BOX_STORE, "seek_thumbnails",
+            values = mapOf("seek_thumbnails_mode" to BackupValue.Text("ALL")))
+        assertNull(OnlineBackupDocument.select(BackupPart.SETTINGS, technical, false))
+        val cinema = preference(CINEMA_SETTINGS_STORE, 1, "quality" to "MAXIMUM", "language" to "DUBBED")
+        assertEquals(mapOf("language" to BackupValue.Text("DUBBED")),
+            OnlineBackupDocument.select(BackupPart.SETTINGS, cinema, false)!!.values)
     }
 
     @Test fun wrongPinDamagedCiphertextAndWrongAccountFailBeforeRestore() {
@@ -121,6 +132,20 @@ class OnlineBackupDocumentTest {
             listOf(preference(CINEMA_SETTINGS_STORE, 1, "quality" to "MAXIMUM"))))
         val legacy = PortableBackupInput.parse(BackupFormat.encode(manual)) as PortableBackupInput.Legacy
         assertEquals(manual, legacy.document)
+    }
+
+    @Test fun legacyAskCredentialsAreDiscardedBeforeRestore() {
+        val clean = OnlineBackupDocument.decode(OnlineBackupDocument.encode(owner, header, input, true), owner)
+        val legacy = input.getValue(BackupPart.SECRETS).single { it.store == "scout_ask_keys" }
+        val root = JSONObject(OnlineBackupDocument.encode(owner, header, input, true))
+        val legacyEntries = clean.entries.getValue(BackupPart.SECRETS) + legacy
+        root.put("credentials", org.json.JSONArray(BackupFormat.encodeEntries(legacyEntries).toString()))
+        val decoded = OnlineBackupDocument.decode(root.toString(), owner)
+        assertEquals(clean.entries, decoded.entries)
+        val direct = clean.copy(entries = clean.entries + (BackupPart.SECRETS to legacyEntries))
+        val restored = OnlineBackupDocument.restoreEntries(direct, mapOf(2 to "dan", 1 to "other"))
+        assertFalse(restored.values.flatten().any { it.store == "scout_ask_keys" })
+        assertTrue(PortableKey.available(legacy).isEmpty())
     }
 
     @Test fun selectiveCrossDeviceRestoreLetsUnselectedProfilesBeAbsentAndKeepsGlobalSlotOnce() {
@@ -215,4 +240,48 @@ class OnlineBackupDocumentTest {
 
     private fun preference(store: String, slot: Int, vararg values: Pair<String, String>) =
         BackupEntry(BackupStoreKind.PROFILE_STORE, store, slot, values.toMap().mapValues { BackupValue.Text(it.value) })
+
+    @Test fun legacyOnlineBackupDoesNotRestoreAnotherDevicesSourceRules() {
+        val common = OnlineBackupDocument.decode(
+            OnlineBackupDocument.encode(owner, header, input, credentials = false), owner)
+        val legacy = common.copy(entries = common.entries + (BackupPart.SETTINGS to
+            (common.entries.getValue(BackupPart.SETTINGS) + listOf(
+                preference("player_settings", 1, "stream_auto_play_regex" to "REMUX"),
+                preference("debrid_settings", 1, "stream_preferences" to "{}")
+            ))))
+        val text = kotlinx.serialization.json.buildJsonObject {
+            put("owner", kotlinx.serialization.json.JsonPrimitive(owner))
+            put("document", kotlinx.serialization.json.Json.parseToJsonElement(BackupFormat.encode(legacy)))
+            put("credentials", BackupFormat.encodeEntries(emptyList()))
+        }.toString()
+        val decoded = OnlineBackupDocument.decode(text, owner)
+        assertEquals(common, decoded)
+    }
+    @Test fun individualBackupRejectsGlobalAndForeignDataAndRemapsOnlyStableProfile() {
+        val scope = IndividualBackupScope(owner, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", 1, "Individual")
+        val mine = preference("wetrakr_settings", 1, "enable_tracking" to "yes")
+        val other = preference("wetrakr_settings", 2, "enable_tracking" to "foreign")
+        assertThrows(IllegalArgumentException::class.java) {
+            IndividualBackupDocument.encode(scope, header, mapOf(BackupPart.SETTINGS to listOf(mine, other)), false)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            IndividualBackupDocument.encode(scope, header, mapOf(BackupPart.SETTINGS to listOf(mine),
+                BackupPart.SECRETS to listOf(protected("danplus_seekr_key", 0, seekrKey))), true)
+        }
+        val payload = IndividualBackupDocument.encode(scope, header, mapOf(BackupPart.SETTINGS to listOf(mine)), false)
+        val envelope = PortableBackupEnvelope.sealOnline(payload, pin)
+        val destination = scope.copy(slot = 3)
+        val document = IndividualBackupDocument.decode(PortableBackupEnvelope.openOnline(envelope, pin), destination)
+        assertEquals(listOf("Individual"), document.header.profileNames)
+        val choice = OnlineRestoreSelection(setOf(scope.profile), emptySet(), true, false)
+        val restored = IndividualBackupDocument.restoreEntries(document, destination, choice)
+        assertEquals(listOf(mine.copy(profileId = 3)), restored.getValue(BackupPart.SETTINGS))
+        assertThrows(IllegalArgumentException::class.java) {
+            IndividualBackupDocument.decode(payload, destination.copy(profile = "cccccccc-cccc-cccc-cccc-cccccccccccc"))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            IndividualBackupDocument.restoreEntries(document, destination, choice.copy(profiles = emptySet()))
+        }
+    }
+
 }

@@ -287,6 +287,7 @@ class ScoutViewModel @Inject constructor(
     private fun audienceFor(s: ScoutScreenState): ScoutAudience? {
         val owner = profileOwner()
         if (owner != sessionOwner) return null
+        if (!com.nuvio.tv.core.scout.FAMILY_MATCH_HOMOLOGATED && s.others.isNotEmpty()) return null
         val audience = scoutReadPolicy {
             val configured = ratingLimits.limitFor(owner.profileId)
             val group = s.others.mapNotNull(ratingLimits::limitFor)
@@ -594,6 +595,7 @@ class ScoutViewModel @Inject constructor(
 
     /** A profile with a PIN joins only once the PIN is right, so its taste cannot be read by anyone else on the box. */
     fun pressProfile(profile: UserProfile) {
+        if (!com.nuvio.tv.core.scout.FAMILY_MATCH_HOMOLOGATED) return
         val owner = profileOwner()
         if (owner != sessionOwner || owner.profileId == profile.id) return
         if (unlockedFor != owner) {
@@ -628,6 +630,7 @@ class ScoutViewModel @Inject constructor(
     }
 
     fun submitPin(pin: String) {
+        if (!com.nuvio.tv.core.scout.FAMILY_MATCH_HOMOLOGATED) return
         val profile = _state.value.pinFor ?: return
         if (_state.value.pinChecking || unlockedFor != profileOwner()) return
         val request = pinRequests.begin(profileOwner())
@@ -688,7 +691,7 @@ class ScoutViewModel @Inject constructor(
     internal fun cinemaCompanionCanEdit(profileId: Int): Boolean {
         val owner = profileOwner()
         return owner == sessionOwner && _state.value.pinFor == null &&
-            (owner.profileId == profileId || profileId in _state.value.others)
+            (owner.profileId == profileId || (com.nuvio.tv.core.scout.FAMILY_MATCH_HOMOLOGATED && profileId in _state.value.others))
     }
 
     internal suspend fun cinemaCompanion(profileId: Int): com.nuvio.tv.data.local.ScoutCompanionDetails? {
@@ -717,7 +720,7 @@ class ScoutViewModel @Inject constructor(
     internal fun armCinemaAttendance(audience: ScoutAudience, pick: ScoutPick, enabled: Boolean, guest: Boolean) {
         val companions = profiles.value.filter { it.id in audience.others }.map { it.id to it.name }
         store.cinemaPresence.arm(
-            if (enabled && isCurrent(audience) && (companions.isNotEmpty() || guest)) {
+            if (com.nuvio.tv.core.scout.FAMILY_MATCH_HOMOLOGATED && enabled && isCurrent(audience) && (companions.isNotEmpty() || guest)) {
                 com.nuvio.tv.core.scout.CinemaPresenceTicket(
                     audience.owner, profileManager.profileHistoryGenerationChanges.value, "tmdb:" + pick.tmdbId, companions, guest,
                     android.os.SystemClock.elapsedRealtime() + 120_000L

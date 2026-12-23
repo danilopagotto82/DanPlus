@@ -45,6 +45,7 @@ class TraktAuthService @Inject constructor(
     private val refreshFatalRetryDelayMs = 2_000L
     private val writeRequestMutex = Mutex()
     private val tokenRefreshMutex = Mutex()
+    private val deviceFlowMutex = Mutex()
     private var lastWriteRequestAtMs = 0L
     private val minWriteIntervalMs = 1_000L
     private val transientRetryStatusCodes = setOf(502, 503, 504, 520, 521, 522)
@@ -127,16 +128,18 @@ class TraktAuthService @Inject constructor(
     internal suspend fun getCurrentAuthState(profileId: Int): TraktAuthState =
         traktAuthDataStore.getCurrentState(profileId)
 
-    suspend fun startDeviceAuth(): Result<TraktDeviceCodeResponseDto> {
+    suspend fun startDeviceAuth(): Result<TraktDeviceCodeResponseDto> = deviceFlowMutex.withLock {
         if (!hasRequiredCredentials()) {
-            return Result.failure(IllegalStateException(context.getString(R.string.trakt_error_missing_credentials)))
+            return@withLock Result.failure(IllegalStateException(context.getString(R.string.trakt_error_missing_credentials)))
         }
 
         // Reuse an existing, still-valid device flow if one is already active.
         // This avoids re-hitting /oauth/device/code (which is tightly rate-limited
         // by Trakt) when the user navigates back to the login screen or taps the
         // Connect button twice in a row — see issue #1197.
-        val state = getCurrentAuthState()
+        val profileId = traktAuthDataStore.activeProfileId
+        val state = getCurrentAuthState(profileId)
+        if (profileId != traktAuthDataStore.activeProfileId) return@withLock Result.failure(IllegalStateException(context.getString(R.string.trakt_error_no_active_device_code)))
         val existingExpiresAt = state.expiresAt
         val existingCode = state.deviceCode
         if (
@@ -144,7 +147,7 @@ class TraktAuthService @Inject constructor(
             existingExpiresAt != null &&
             System.currentTimeMillis() < existingExpiresAt
         ) {
-            return Result.success(
+            return@withLock Result.success(
                 TraktDeviceCodeResponseDto(
                     deviceCode = existingCode,
                     userCode = state.userCode.orEmpty(),
@@ -167,7 +170,7 @@ class TraktAuthService @Inject constructor(
         var response = try {
             requestOnce()
         } catch (e: IOException) {
-            return Result.failure(IllegalStateException(context.getString(R.string.trakt_error_network_retry)))
+            return@withLock Result.failure(IllegalStateException(context.getString(R.string.trakt_error_network_retry)))
         }
 
         if (response.code() == 429) {
@@ -177,39 +180,44 @@ class TraktAuthService @Inject constructor(
                 response = try {
                     requestOnce()
                 } catch (e: IOException) {
-                    return Result.failure(IllegalStateException(context.getString(R.string.trakt_error_network_retry)))
+                    return@withLock Result.failure(IllegalStateException(context.getString(R.string.trakt_error_network_retry)))
                 }
             }
         }
 
         val body = response.body()
         if (response.isSuccessful && body != null) {
-            traktAuthDataStore.saveDeviceFlow(body)
-            return Result.success(body)
+            if (!traktAuthDataStore.saveDeviceFlowScoped(profileId, state, body)) {
+                return@withLock Result.failure(IllegalStateException(context.getString(R.string.trakt_error_no_active_device_code)))
+            }
+            return@withLock Result.success(body)
         }
 
         if (response.code() == 429) {
             val retryAfter = response.headers()["Retry-After"]?.toLongOrNull()
             val minutes = ((retryAfter ?: 300L) + 59L) / 60L
-            return Result.failure(
+            return@withLock Result.failure(
                 IllegalStateException(context.getString(R.string.trakt_error_rate_limited_minutes, minutes))
             )
         }
 
-        return Result.failure(
+        return@withLock Result.failure(
             IllegalStateException(context.getString(R.string.trakt_error_failed_start_code, response.code()))
         )
     }
 
-    suspend fun pollDeviceToken(): TraktTokenPollResult {
+    suspend fun pollDeviceToken(): TraktTokenPollResult = deviceFlowMutex.withLock {
         if (!hasRequiredCredentials()) {
-            return TraktTokenPollResult.Failed(context.getString(R.string.trakt_error_missing_credentials))
+            return@withLock TraktTokenPollResult.Failed(context.getString(R.string.trakt_error_missing_credentials))
         }
 
-        val state = getCurrentAuthState()
+        val profileId = traktAuthDataStore.activeProfileId
+        val state = getCurrentAuthState(profileId)
+        val obsolete = TraktTokenPollResult.Failed(context.getString(R.string.trakt_error_no_active_device_code))
+        if (profileId != traktAuthDataStore.activeProfileId) return@withLock obsolete
         val deviceCode = state.deviceCode
         if (deviceCode.isNullOrBlank()) {
-            return TraktTokenPollResult.Failed(context.getString(R.string.trakt_error_no_active_device_code))
+            return@withLock TraktTokenPollResult.Failed(context.getString(R.string.trakt_error_no_active_device_code))
         }
 
         val response = try {
@@ -220,40 +228,42 @@ class TraktAuthService @Inject constructor(
                 )
             )
         } catch (e: IOException) {
-            return TraktTokenPollResult.Failed(context.getString(R.string.trakt_error_network_will_retry))
+            return@withLock TraktTokenPollResult.Failed(context.getString(R.string.trakt_error_network_will_retry))
         }
 
         val tokenBody = response.body()
         if (response.isSuccessful && tokenBody != null) {
-            traktAuthDataStore.saveToken(tokenBody)
+            if (!traktAuthDataStore.finishDeviceFlow(profileId, state, tokenBody)) return@withLock obsolete
+            if (profileId != traktAuthDataStore.activeProfileId) return@withLock obsolete
             authSessionNoticeDataStore.markTraktAuthenticated()
             resetCircuit()
-            traktAuthDataStore.clearDeviceFlow()
-            val user = fetchUserSettings()
-            return TraktTokenPollResult.Approved(user)
+            val user = fetchUserSettingsForProfile(profileId)
+            if (profileId != traktAuthDataStore.activeProfileId) return@withLock obsolete
+            return@withLock TraktTokenPollResult.Approved(user)
         }
 
-        return when (response.code()) {
+        if (profileId != traktAuthDataStore.activeProfileId) return@withLock obsolete
+        return@withLock when (response.code()) {
             400 -> TraktTokenPollResult.Pending
             409 -> {
-                traktAuthDataStore.clearDeviceFlow()
+                if (!traktAuthDataStore.clearDeviceFlowScoped(profileId, state)) return@withLock obsolete
                 TraktTokenPollResult.AlreadyUsed
             }
             404 -> {
-                traktAuthDataStore.clearDeviceFlow()
+                if (!traktAuthDataStore.clearDeviceFlowScoped(profileId, state)) return@withLock obsolete
                 TraktTokenPollResult.Failed(context.getString(R.string.trakt_error_invalid_device_code))
             }
             410 -> {
-                traktAuthDataStore.clearDeviceFlow()
+                if (!traktAuthDataStore.clearDeviceFlowScoped(profileId, state)) return@withLock obsolete
                 TraktTokenPollResult.Expired
             }
             418 -> {
-                traktAuthDataStore.clearDeviceFlow()
+                if (!traktAuthDataStore.clearDeviceFlowScoped(profileId, state)) return@withLock obsolete
                 TraktTokenPollResult.Denied
             }
             429 -> {
                 val nextInterval = ((state.pollInterval ?: 5) + 5).coerceAtMost(60)
-                traktAuthDataStore.updatePollInterval(nextInterval)
+                if (!traktAuthDataStore.updatePollIntervalScoped(profileId, state, nextInterval)) return@withLock obsolete
                 TraktTokenPollResult.SlowDown(nextInterval)
             }
             else -> TraktTokenPollResult.Failed(
@@ -322,7 +332,9 @@ class TraktAuthService @Inject constructor(
     }
 
     suspend fun revokeAndLogout() {
-        val state = getCurrentAuthState()
+        val profileId = traktAuthDataStore.activeProfileId
+        val state = getCurrentAuthState(profileId)
+        if (profileId != traktAuthDataStore.activeProfileId) return
         if (hasRequiredCredentials()) {
             state.accessToken?.let { accessToken ->
                 runCatching {
@@ -335,21 +347,38 @@ class TraktAuthService @Inject constructor(
                 }
             }
         }
-        authSessionNoticeDataStore.markTraktExplicitLogout()
-        traktAuthDataStore.clearAuth()
+        if (traktAuthDataStore.clearAuth(profileId, state)) {
+            authSessionNoticeDataStore.markTraktExplicitLogout()
+        }
     }
 
-    suspend fun fetchUserSettings(): String? {
-        val response = executeAuthorizedRequest { authHeader ->
-            traktApi.getUserSettings(authorization = authHeader)
+    private class TraktProfileChangedException : RuntimeException()
+
+    suspend fun fetchUserSettings(): String? =
+        fetchUserSettingsForProfile(traktAuthDataStore.activeProfileId)
+
+    private suspend fun fetchUserSettingsForProfile(profileId: Int): String? {
+        val initial = getCurrentAuthState(profileId)
+        if (profileId != traktAuthDataStore.activeProfileId) return null
+        var requestedState: TraktAuthState? = null
+        val response = try {
+            executeAuthorizedRequest { authHeader ->
+                val current = getCurrentAuthState(profileId)
+                if (profileId != traktAuthDataStore.activeProfileId ||
+                    current.authorizationGeneration != initial.authorizationGeneration ||
+                    current.accessToken.isNullOrBlank() ||
+                    authHeader != "Bearer ${current.accessToken}") throw TraktProfileChangedException()
+                requestedState = current
+                traktApi.getUserSettings(authorization = authHeader)
+            }
+        } catch (_: TraktProfileChangedException) {
+            return null
         } ?: return null
-
         if (!response.isSuccessful) return null
-
+        val previous = requestedState ?: return null
         val username = response.body()?.user?.username
         val slug = response.body()?.user?.ids?.slug
-        traktAuthDataStore.saveUser(username = username, userSlug = slug)
-        return username
+        return if (traktAuthDataStore.saveUserScoped(profileId, previous, username, slug)) username else null
     }
 
     // Each kind of failure is logged once until a request succeeds again; polls repeat them every few minutes.

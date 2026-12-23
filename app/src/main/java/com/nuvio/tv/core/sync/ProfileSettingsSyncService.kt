@@ -80,7 +80,8 @@ private val catalogKeysExcludedFromProfileSettingsBlob = setOf(
 )
 
 private val localOnlyLayoutProfileSettingsKeys = setOf(
-    "last_non_off_discover_location"
+    "last_non_off_discover_location",
+    "home_catalog_manual_order"
 )
 
 internal val localOnlyPlayerProfileSettingsKeys = setOf(
@@ -197,7 +198,9 @@ internal fun shouldExcludePreferenceFromProfileSettingsSync(feature: String, key
         feature == "layout_settings" && keyName in catalogKeysExcludedFromProfileSettingsBlob -> true
         feature == "layout_settings" && keyName in localOnlyLayoutProfileSettingsKeys -> true
         feature == "layout_settings" && keyName == "search_discover_enabled" -> true
+        feature == com.nuvio.tv.data.local.PLAYBACK_DIAGNOSTICS_FEATURE -> true
         feature == PLAYER_SETTINGS_FEATURE && keyName in localOnlyPlayerProfileSettingsKeys -> true
+        keyName in DeviceSourcePreferenceScope.keys(feature) -> true
         feature == "trailer_settings" && keyName in localOnlyTrailerProfileSettingsKeys -> true
         feature == PluginDataStore.FEATURE && keyName != PluginDataStore.GROUP_STREAMS_BY_REPOSITORY -> true
         keyName in credentialProfileSettingsKeys[feature].orEmpty() -> true
@@ -231,6 +234,7 @@ class ProfileSettingsSyncService @Inject constructor(
         source: com.nuvio.tv.domain.model.UserProfile,
         destinations: List<com.nuvio.tv.domain.model.UserProfile>,
         keys: Set<com.nuvio.tv.core.backup.PortableKey>,
+        visualGroups: Set<com.nuvio.tv.core.backup.VisualShareGroup>,
         replace: Boolean
     ): com.nuvio.tv.core.backup.KeyShareResult = withContext(Dispatchers.IO) {
         val current = {
@@ -244,8 +248,12 @@ class ProfileSettingsSyncService @Inject constructor(
         }
         current()
         withContext(kotlinx.coroutines.NonCancellable) {
-            providerCredentialSyncService.withLocalKeyShare(owner) { trackCommit ->
-                backupStores.get().shareKeys(owner.lowercase(), source, destinations, keys, replace, trackCommit, current)
+            // Same lock order as online restore; queued settings sync sees only the confirmed state.
+            syncMutex.withLock {
+                current()
+                providerCredentialSyncService.withLocalKeyShare(owner) { trackCommit ->
+                    backupStores.get().shareKeys(owner.lowercase(), source, destinations, keys, visualGroups, replace, trackCommit, current)
+                }
             }
         }
     }
@@ -858,7 +866,7 @@ class ProfileSettingsSyncService @Inject constructor(
             PLAYER_SETTINGS_FEATURE -> localOnlyPlayerProfileSettingsKeys
             "trailer_settings" -> localOnlyTrailerProfileSettingsKeys
             else -> credentialProfileSettingsKeys[feature].orEmpty()
-        }
+        } + DeviceSourcePreferenceScope.keys(feature)
         if (keyNames.isEmpty()) return emptyMap()
         val entries = mutableMapOf<Preferences.Key<*>, Any>()
         keyNames.forEach { keyName ->

@@ -56,6 +56,18 @@ class BuiltInCatalogsTest {
     }
 
     @Test
+    fun manualOrderDoesNotInsertNewDefaultPrioritiesOrDropUnavailableSlots() {
+        val provider = object : BuiltInCatalogProvider by Fake("a") {
+            override val defaultFirstKeys = listOf("new", "moved")
+        }
+        val saved = listOf("x", "missing", "moved")
+        val catalogs = BuiltInCatalogs(setOf(provider))
+        assertEquals(saved, catalogs.withDefaultFirst(saved, manualOrder = true))
+        assertEquals(listOf("new") + saved, catalogs.withDefaultFirst(saved, manualOrder = false))
+        assertEquals(emptyList<String>(), catalogs.withDefaultFirst(emptyList(), manualOrder = true))
+    }
+
+    @Test
     fun `addons of every provider are listed`() = runBlocking {
         val a = mockk<Addon>()
         val b = mockk<Addon>()

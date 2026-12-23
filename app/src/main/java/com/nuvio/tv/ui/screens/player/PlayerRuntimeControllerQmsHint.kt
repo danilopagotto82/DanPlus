@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 internal fun PlayerRuntimeController.observeDisplayRefresh() {
     scope.launch {
         DisplayRefreshMeter.readings.collect { reading ->
+            if (DisplayRefreshMeter.latest !== reading) return@collect
             if (!DisplayRefreshMeter.differs(reading)) {
                 refreshMismatch = null
                 return@collect
@@ -44,6 +45,7 @@ internal fun PlayerRuntimeController.observeDisplayRefresh() {
 /** Called when the viewer pauses: the card never covers a playing film, and comes once per TV. */
 internal fun PlayerRuntimeController.maybeShowQmsHint() {
     val reading = refreshMismatch ?: return
+    if (DisplayRefreshMeter.latest !== reading) { refreshMismatch = null; return }
     if (_uiState.value.qmsHint != null) return
     if (!QmsHintMemory.takeFirstTime(context)) return
     _uiState.update { it.copy(qmsHint = reading) }

@@ -32,6 +32,7 @@ class DirectDebridResolverClaimTest {
     private fun resolver(copies: ThumbnailCopyAdded): DirectDebridResolver {
         val dataStore = mockk<DebridSettingsDataStore>()
         every { dataStore.settings } returns flowOf(DebridSettings(enabled = false))
+        every { dataStore.captureCinemaCacheOwner() } returns null
         return DirectDebridResolver(
             dataStore,
             mockk(relaxed = true),

@@ -15,6 +15,7 @@ import io.github.jan.supabase.postgrest.Postgrest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
@@ -256,15 +257,7 @@ class ProfileSyncService @Inject constructor(
             return@withContext offlinePinAnswer(profileId, pin, IllegalStateException("Not signed in"))
         }
         try {
-            val params = buildJsonObject {
-                put("p_profile_id", profileId)
-                put("p_pin", pin)
-            }
-            val response = withJwtRefreshRetry {
-                postgrest.rpc("verify_profile_pin", params)
-            }
-            val decoded = response.decodeList<SupabaseProfilePinVerifyResult>().firstOrNull()
-                ?: SupabaseProfilePinVerifyResult(unlocked = false, retryAfterSeconds = 0)
+            val decoded = verifyPinOnServer(profileId, pin)
             when {
                 decoded.unlocked -> offlinePinStore.remember(profileId, pin)
                 // A refusal with a wait is the server's own lockout, not a changed PIN.
@@ -277,6 +270,43 @@ class ProfileSyncService @Inject constructor(
             Log.e(TAG, "Failed to verify profile PIN", e.forLog())
             offlinePinAnswer(profileId, pin, e)
         }
+    }
+
+    /** Credential edits use the existing primary-profile authority and require a live PIN answer. */
+    internal suspend fun verifyPrimaryPinForCredentialEdit(
+        userId: String, remoteProfileId: String, pin: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        fun sameAccount() = authManager.currentUserId == userId && authManager.hasLiveSession()
+        try {
+            val remote = withJwtRefreshRetry {
+                check(sameAccount())
+                postgrest.rpc("sync_pull_profiles")
+            }.decodeList<SupabaseProfile>().singleOrNull { it.profileIndex == 1 }
+            if (!sameAccount() || remote?.id != remoteProfileId ||
+                pullProfileLockStates().getOrNull()?.get(1) != true) return@withContext false
+            currentCoroutineContext().ensureActive()
+            verifyPinOnServer(1, pin, ::sameAccount).unlocked && sameAccount() &&
+                pullProfileLockStates().getOrNull()?.get(1) == true && sameAccount()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private suspend fun verifyPinOnServer(
+        profileId: Int, pin: String, admitted: () -> Boolean = { true }
+    ): SupabaseProfilePinVerifyResult {
+        val params = buildJsonObject {
+            put("p_profile_id", profileId)
+            put("p_pin", pin)
+        }
+        val response = withJwtRefreshRetry {
+            check(admitted())
+            postgrest.rpc("verify_profile_pin", params)
+        }
+        return response.decodeList<SupabaseProfilePinVerifyResult>().firstOrNull()
+            ?: SupabaseProfilePinVerifyResult(unlocked = false, retryAfterSeconds = 0)
     }
 
     // The server could not be asked: the box answers from the last PIN the server accepted, if it has one.

@@ -85,20 +85,21 @@ class BackupManager @Inject constructor(
         BackupSaved(saved, document, BackupSupporter.isSupporter(all))
     }
 
-    internal suspend fun onlinePayload(owner: String, credentials: Boolean, current: () -> Unit): String =
+    internal suspend fun onlinePayload(scope: IndividualBackupScope, credentials: Boolean, current: () -> Unit): String =
         withContext(Dispatchers.IO) {
             if (sections.isNotEmpty()) throw OnlineBackupSectionsUnsupported()
-            stores.withStableOnlineProfiles(owner) { profiles ->
+            stores.withStableOnlineProfiles(scope.owner) { profiles ->
                 current()
-                val entries = stores.collectOnline(profiles.keys, credentials)
+                if (profiles[scope.slot] != scope.profile) throw OnlineBackupDenied()
+                val entries = stores.collectIndividualOnline(scope.slot, credentials)
                 stores.validateOnlineCredentials(entries[BackupPart.SECRETS].orEmpty())
                 current()
-                OnlineBackupDocument.encode(owner, stores.header(emptySet()), entries, credentials)
+                IndividualBackupDocument.encode(scope, stores.header(emptySet()), entries, credentials)
             }
         }
 
     internal suspend fun restoreOnline(
-        owner: String,
+        scope: IndividualBackupScope,
         document: BackupDocument,
         selection: OnlineRestoreSelection,
         verify: suspend () -> Unit,
@@ -107,20 +108,63 @@ class BackupManager @Inject constructor(
         withContext(NonCancellable + Dispatchers.IO) {
             if (sections.isNotEmpty()) throw OnlineBackupSectionsUnsupported()
             verify()
-            stores.withStableOnlineProfiles(owner) { profiles ->
-                val entries = OnlineBackupDocument.restoreEntries(document, profiles, selection)
+            stores.withStableOnlineProfiles(scope.owner) { profiles ->
+                current()
+                if (profiles[scope.slot] != scope.profile) throw OnlineBackupDenied()
+                val entries = IndividualBackupDocument.restoreEntries(document, scope, selection)
                 BackupRestoreChecks.validateOnline(entries)
                 stores.validateOnlineCredentials(entries[BackupPart.SECRETS].orEmpty())
                 current()
-                stores.applyOnline(RestoreBinding(owner, profiles), entries, selection.keys, current)
+                stores.applyOnline(RestoreBinding(scope.owner, profiles), entries, selection.keys, current)
             }
             restarter.restart()
         }
     }
 
-    internal suspend fun onlineRestoreProfileIds(owner: String): Set<String> = withContext(Dispatchers.IO) {
+    internal fun deviceBackupIdentity(name: String? = null): DeviceBackupIdentity = DeviceBackupLocalIdentity.get(context,name)
+
+    internal suspend fun deviceProfileNames(owner: String): Map<String,String> = withContext(Dispatchers.IO) {
+        stores.withStableOnlineProfiles(owner) { profiles ->
+            val names = stores.deviceProfileNames()
+            profiles.values.associateWith { names[it] ?: it }
+        }
+    }
+
+    internal suspend fun deviceBackupPayload(owner: String, identity: DeviceBackupIdentity, current: () -> Unit): String =
+        withContext(Dispatchers.IO) {
+            stores.withStableOnlineProfiles(owner) { profiles ->
+                current()
+                val entries = stores.collectDevice(profiles.keys)
+                current()
+                if (entries.isEmpty()) throw OnlineBackupEmptySelection()
+                DeviceBackupDocument.encode(DeviceBackupSnapshot(owner,identity,profiles,entries))
+            }
+        }
+
+    internal suspend fun restoreDeviceBackup(owner: String, snapshot: DeviceBackupSnapshot,
+        selected: Set<String>, verify: suspend () -> Unit, current: () -> Unit): Boolean =
+        restoreLock.withLock {
+            withContext(NonCancellable + Dispatchers.IO) {
+                require(snapshot.owner == owner)
+                verify()
+                stores.withStableOnlineProfiles(owner) { profiles ->
+                    val entries = DeviceBackupDocument.restoreEntries(snapshot, deviceBackupIdentity(), profiles, selected)
+                    if (entries.isEmpty()) throw OnlineBackupEmptySelection()
+                    current()
+                    // Existing authenticated restore journal durably writes undo values before the first mutation.
+                    stores.applyOnline(RestoreBinding(owner,profiles), mapOf(BackupPart.DEVICE to entries), emptySet(),current)
+                }
+                restarter.restart()
+            }
+        }
+
+    internal suspend fun onlineRestoreProfileIds(scope: IndividualBackupScope, current: () -> Unit): Set<String> = withContext(Dispatchers.IO) {
         if (sections.isNotEmpty()) throw OnlineBackupSectionsUnsupported()
-        stores.withStableOnlineProfiles(owner) { it.values.toSet() }
+        stores.withStableOnlineProfiles(scope.owner) {
+            current()
+            if (it[scope.slot] != scope.profile) throw OnlineBackupDenied()
+            setOf(scope.profile)
+        }
     }
 
     fun read(id: String): BackupDocument? = files.read(id)?.let { runCatching { BackupFormat.decode(it) }.getOrNull() }

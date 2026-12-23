@@ -3,6 +3,7 @@
 package com.nuvio.tv.ui.screens.settings
 
 import androidx.activity.compose.BackHandler
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -58,6 +59,8 @@ internal fun ScoutSettingsContent(
     initialFocusRequester: FocusRequester?,
     onOpenTaste: () -> Unit = {},
     onOpenRoute: (String) -> Unit = {},
+    organizationCategories: List<SettingsCategory> = emptyList(),
+    onOpenOrganizationCategory: (SettingsCategory) -> Unit = {},
     viewModel: ScoutRatingViewModel = hiltViewModel(),
     askAccess: com.nuvio.tv.ui.screens.scout.ask.AskAccessViewModel = hiltViewModel()
 ) {
@@ -68,6 +71,78 @@ internal fun ScoutSettingsContent(
         .collectAsStateWithLifecycle(initialValue = null)
     val trackerSignedIn by viewModel.trackerSignedIn.collectAsStateWithLifecycle()
     val settings = profile.settings
+    val mosaicOwner by viewModel.mosaicSelection.collectAsStateWithLifecycle()
+    var mosaicDraft by remember(mosaicOwner) { mutableStateOf<com.nuvio.tv.core.scout.ScoutMosaicDraft?>(null) }
+    var mosaicBusy by remember(mosaicOwner) { mutableStateOf(false) }
+    var mosaicError by remember(mosaicOwner) { mutableStateOf(false) }
+    val mosaicScope = androidx.compose.runtime.rememberCoroutineScope()
+    val organizationAvailable = com.nuvio.tv.data.local.COLLECTION_PERSONAL_TITLES_HOMOLOGATED &&
+        SettingsCategory.LAYOUT in organizationCategories
+    var organizationOpen by remember(mosaicOwner,organizationCategories,organizationAvailable) { mutableStateOf(false) }
+    val openMosaic: () -> Unit = {
+        if (!mosaicBusy) {
+            val owner = mosaicOwner
+            mosaicBusy = true
+            mosaicScope.launch {
+                try {
+                    val opened = viewModel.openMosaicDraft(owner)
+                    if (viewModel.mosaicSelection.value == owner) {
+                        mosaicError = false
+                        mosaicDraft = opened
+                    }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                catch (_: Exception) {
+                    android.widget.Toast.makeText(context, R.string.collection_management_conflict,
+                        android.widget.Toast.LENGTH_LONG).show()
+                } finally { mosaicBusy = false }
+            }
+        }
+    }
+    if (organizationOpen && organizationAvailable) {
+        val first = remember { FocusRequester() }
+        fun choose(action: () -> Unit) {
+            organizationOpen = false
+            if (viewModel.mosaicSelection.value == mosaicOwner) action()
+        }
+        NuvioDialog(onDismiss={organizationOpen=false},title=stringResource(R.string.danplus_org_title)) {
+            SettingsActionRow(title=stringResource(R.string.danplus_org_home),
+                subtitle=stringResource(R.string.danplus_org_home_sub),modifier=Modifier.focusRequester(first),
+                onClick={choose { onOpenRoute(com.nuvio.tv.ui.navigation.Screen.CatalogOrder.route) }})
+            SettingsActionRow(title=stringResource(R.string.scout_mosaic_edit),
+                subtitle=stringResource(R.string.scout_mosaic_edit_sub),onClick={choose(openMosaic)})
+            SettingsActionRow(title=stringResource(R.string.danplus_org_collections),subtitle=null,
+                onClick={choose { onOpenRoute(com.nuvio.tv.ui.navigation.Screen.Collections.route) }})
+            if (SettingsCategory.LAYOUT in organizationCategories) {
+                SettingsActionRow(title=stringResource(R.string.settings_layout),subtitle=null,
+                    onClick={choose { onOpenOrganizationCategory(SettingsCategory.LAYOUT) }})
+            }
+            if (SettingsCategory.BACKUP in organizationCategories) {
+                SettingsActionRow(title=stringResource(R.string.backup_title),subtitle=null,
+                    onClick={choose { onOpenOrganizationCategory(SettingsCategory.BACKUP) }})
+            }
+            SettingsActionRow(title=stringResource(R.string.danplus_personal_close),subtitle=null,
+                onClick={organizationOpen=false})
+        }
+        LaunchedEffect(Unit) { first.requestFocusAfterFrames() }
+    }
+    mosaicDraft?.let { draft ->
+        ScoutMosaicDialog(draft = draft, busy = mosaicBusy, error = mosaicError,
+            onChange = { mosaicDraft = it },
+            onDismiss = { if (!mosaicBusy) mosaicDraft = null },
+            onSave = { reset ->
+                if (!mosaicBusy) {
+                    mosaicBusy = true
+                    mosaicScope.launch {
+                        try {
+                            check(viewModel.saveMosaicDraft(draft, reset))
+                            mosaicDraft = null
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                        catch (_: Exception) { mosaicError = true }
+                        finally { mosaicBusy = false }
+                    }
+                }
+            })
+    }
     var showThumbs by rememberSaveable { mutableStateOf(false) }
     var showLeaveOut by remember { mutableStateOf(false) }
     var showLeaveOutLanguages by remember { mutableStateOf(false) }
@@ -180,6 +255,15 @@ internal fun ScoutSettingsContent(
                 checked = settings.tilesRow,
                 onToggle = { viewModel.updateSettings { it.copy(tilesRow = !it.tilesRow) } }
             )
+            if (organizationAvailable) {
+                SettingsActionRow(title=stringResource(R.string.danplus_org_title),
+                    leadingIcon=Icons.Default.GridView,subtitle=stringResource(R.string.danplus_org_sub),
+                    onClick={organizationOpen=true})
+            } else {
+                SettingsActionRow(title=stringResource(R.string.scout_mosaic_edit),
+                    leadingIcon=Icons.Default.GridView,subtitle=stringResource(R.string.scout_mosaic_edit_sub),
+                    onClick=openMosaic)
+            }
         }
         SettingsGroupCard(title = stringResource(R.string.scout_settings_tune)) {
             SettingsToggleRow(
@@ -215,15 +299,13 @@ internal fun ScoutSettingsContent(
         }
         SettingsGroupCard(title = stringResource(R.string.scout_question_title)) {
             SettingsActionRow(
-                title = stringResource(if (askHasKey) R.string.scout_question_settings_change else R.string.scout_question_settings_add),
+                title = stringResource(if (askHasKey) R.string.scout_question_settings_change else R.string.scout_ai_key_local_label),
                 leadingIcon = Icons.Default.QuestionAnswer,
                 subtitle = stringResource(R.string.scout_question_settings_sub),
                 value = stringResource(if (askHasKey) R.string.scout_question_settings_on else R.string.scout_question_settings_none),
                 onClick = {
-                    context.startActivity(
-                        android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("nuvio://scout-ask"))
-                            .setPackage(context.packageName)
-                    )
+                    // In-app navigation works in both production and isolated LAB.
+                    onOpenRoute(com.nuvio.tv.ui.navigation.Screen.ScoutAsk.route)
                 }
             )
         }
@@ -295,6 +377,40 @@ private fun scoutLeaveOutLanguageNames(): List<Pair<String, String>> {
             .sortedBy { it.second }
         listOf(com.nuvio.tv.core.scout.SCOUT_LANGUAGE_INDIAN to indian) + others
     }
+}
+
+@Composable
+private fun ScoutMosaicDialog(
+    draft: com.nuvio.tv.core.scout.ScoutMosaicDraft,
+    busy: Boolean, error: Boolean,
+    onChange: (com.nuvio.tv.core.scout.ScoutMosaicDraft) -> Unit,
+    onDismiss: () -> Unit, onSave: (Boolean) -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val first = remember { FocusRequester() }
+    val all = com.nuvio.tv.core.scout.ScoutSlices.all
+    fun label(id: String) = com.nuvio.tv.core.scout.ScoutSlices.byId(id)?.title { res, args ->
+        context.getString(res, *args)
+    } ?: id
+    NuvioDialog(onDismiss = onDismiss, title = stringResource(R.string.scout_mosaic_edit)) {
+        Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            SettingsActionRow(title = stringResource(R.string.scout_mosaic_save), modifier = Modifier.focusRequester(first),
+                subtitle = if (error) stringResource(R.string.collection_management_conflict) else null,
+                onClick = { if (!busy && !error) onSave(false) })
+            SettingsActionRow(title = stringResource(R.string.scout_mosaic_reset), subtitle = null,
+                onClick = { if (!busy && !error) onSave(true) })
+            draft.ids.forEachIndexed { index, id ->
+                SettingsActionRow(title = "${index + 1}. ${label(id)}",
+                    subtitle = stringResource(R.string.scout_mosaic_move_earlier),
+                    onClick = { if (!busy && !error) onChange(draft.copy(ids = com.nuvio.tv.core.scout.ScoutMosaicOrder.earlier(draft.ids, id))) })
+            }
+            all.forEach { slice ->
+                SettingsToggleRow(title = label(slice.id), subtitle = null, checked = slice.id in draft.ids,
+                    onToggle = { if (!busy && !error) onChange(draft.copy(ids = com.nuvio.tv.core.scout.ScoutMosaicOrder.toggle(draft.ids, slice.id))) })
+            }
+        }
+    }
+    LaunchedEffect(Unit) { first.requestFocusAfterFrames() }
 }
 
 @Composable

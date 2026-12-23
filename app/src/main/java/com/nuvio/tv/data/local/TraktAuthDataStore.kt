@@ -187,6 +187,74 @@ class TraktAuthDataStore @Inject constructor(
         }
     }
 
+    // All network completions must target the profile and device flow that issued them.
+    private suspend fun editDeviceFlow(
+        profileId: Int,
+        previous: TraktAuthState,
+        change: (MutablePreferences) -> Unit
+    ): Boolean {
+        var saved = false
+        store(profileId).edit { preferences ->
+            if (profileId == activeProfileId &&
+                preferences.matchesAuthorization(previous) &&
+                preferences[deviceCodeKey] == previous.deviceCode
+            ) {
+                change(preferences)
+                saved = true
+            }
+        }
+        return saved
+    }
+
+    internal suspend fun saveDeviceFlowScoped(
+        profileId: Int, previous: TraktAuthState, data: TraktDeviceCodeResponseDto
+    ): Boolean = editDeviceFlow(profileId, previous) { p ->
+        p[deviceCodeKey] = data.deviceCode
+        p[userCodeKey] = data.userCode
+        p[verificationUrlKey] = data.verificationUrl
+        p[expiresAtKey] = System.currentTimeMillis() + data.expiresIn * 1000L
+        p[pollIntervalKey] = data.interval
+    }
+
+    private fun MutablePreferences.removeDeviceFlow() {
+        remove(deviceCodeKey)
+        remove(userCodeKey)
+        remove(verificationUrlKey)
+        remove(expiresAtKey)
+        remove(pollIntervalKey)
+    }
+
+    internal suspend fun finishDeviceFlow(
+        profileId: Int, previous: TraktAuthState, token: TraktTokenResponseDto
+    ): Boolean = editDeviceFlow(profileId, previous) { p ->
+        p.writeToken(token)
+        p[authorizationGenerationKey] = (p[authorizationGenerationKey] ?: 0L) + 1
+        p.remove(usernameKey)
+        p.remove(userSlugKey)
+        p.removeDeviceFlow()
+    }
+
+    internal suspend fun clearDeviceFlowScoped(profileId: Int, previous: TraktAuthState): Boolean =
+        editDeviceFlow(profileId, previous) { it.removeDeviceFlow() }
+
+    internal suspend fun updatePollIntervalScoped(profileId: Int, previous: TraktAuthState, seconds: Int): Boolean =
+        editDeviceFlow(profileId, previous) { it[pollIntervalKey] = seconds }
+
+    internal suspend fun saveUserScoped(
+        profileId: Int, previous: TraktAuthState, username: String?, userSlug: String?
+    ): Boolean {
+        var saved = false
+        store(profileId).edit { p ->
+            if (profileId == activeProfileId && p.matchesAuthorization(previous) &&
+                p[accessTokenKey] == previous.accessToken) {
+                if (username.isNullOrBlank()) p.remove(usernameKey) else p[usernameKey] = username
+                if (userSlug.isNullOrBlank()) p.remove(userSlugKey) else p[userSlugKey] = userSlug
+                saved = true
+            }
+        }
+        return saved
+    }
+
     suspend fun updatePollInterval(seconds: Int) {
         store().edit { preferences ->
             preferences[pollIntervalKey] = seconds

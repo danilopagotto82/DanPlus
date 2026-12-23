@@ -2,6 +2,7 @@
 
 package com.nuvio.tv.ui.screens.settings
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.nuvio.tv.ui.theme.NuvioTheme
 
 import android.view.KeyEvent
@@ -106,12 +107,7 @@ internal fun PlaybackStreamSelectionSection(
         SettingsHelpButton(R.string.dan_help_sources_title, R.string.dan_help_sources)
     }
 
-    SettingsToggleRow(
-        title = stringResource(R.string.playback_language_ask),
-        subtitle = stringResource(R.string.playback_language_ask_sub),
-        checked = settings.askPlaybackLanguage,
-        onToggle = { onUpdate { setAskPlaybackLanguage(!settings.askPlaybackLanguage) } }
-    )
+    PlaybackLanguageRow(onUpdate = onUpdate)
 
     if (onOpenConnectedServices != null) {
         SettingsActionRow(
@@ -1014,4 +1010,41 @@ private fun StreamRegexDialog(
             }
         }
     }
+}
+
+@Composable
+internal fun PlaybackLanguageRow(
+    viewModel: PlaybackSettingsViewModel = androidx.hilt.navigation.compose.hiltViewModel(),
+    onUpdate: PlaybackSettingsUpdate
+) {
+    val editor by remember(viewModel) { viewModel.languageEditors() }.collectAsStateWithLifecycle(initialValue = null)
+    val current = editor ?: return
+    var open by remember(current) { mutableStateOf(false) }
+    val options = listOf(
+        SettingsPickerOption("ASK", stringResource(R.string.dp401_ask)),
+        SettingsPickerOption("DUBBED", stringResource(R.string.playback_language_dubbed)),
+        SettingsPickerOption("SUBTITLED", stringResource(R.string.playback_language_subtitled), stringResource(R.string.dp401_sub)),
+        SettingsPickerOption("DEFAULT", stringResource(R.string.playback_language_default), stringResource(R.string.playback_language_default_desc))
+    )
+    SettingsActionRow(title = stringResource(R.string.playback_language_title),
+        subtitle = stringResource(R.string.dp401_language), value = options.first { it.value == current.value }.title,
+        onClick = { open = true })
+    if (open) SettingsSingleChoiceDialog(title = stringResource(R.string.playback_language_title),
+        options = options, selectedValue = current.value, onDismiss = { open = false },
+        onOptionSelected = { value ->
+            open = false
+            onUpdate { saveLanguage(current, value) }
+        }, width = 460.dp, maxHeight = 320.dp)
+    var previewOpen by remember(current) { mutableStateOf(false) }
+    val previewOptions = options.filter { it.value in setOf("DUBBED", "SUBTITLED") }
+    SettingsActionRow(title = "Idioma preferido",
+        subtitle = "Antecipa a busca ao perguntar. Não altera o idioma escolhido ao assistir.",
+        value = previewOptions.firstOrNull { it.value == current.preview }?.title ?: "Não definido",
+        onClick = { previewOpen = true })
+    if (previewOpen) SettingsSingleChoiceDialog(title = "Idioma preferido",
+        options = previewOptions, selectedValue = current.preview.orEmpty(), onDismiss = { previewOpen = false },
+        onOptionSelected = { value ->
+            previewOpen = false
+            onUpdate { savePreviewLanguage(current, value) }
+        }, width = 460.dp, maxHeight = 320.dp)
 }

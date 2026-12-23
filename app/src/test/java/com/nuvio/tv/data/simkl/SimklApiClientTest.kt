@@ -1,6 +1,9 @@
 package com.nuvio.tv.data.simkl
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -8,6 +11,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SimklApiClientTest {
+    @Test
+    fun `release disabled client rejects authenticated and public requests before transport`() = runBlocking {
+        assertFalse(defaultSimklApiConfiguration().enabled)
+        assertTrue(defaultSimklApiConfiguration().clientId.isBlank())
+        var calls = 0
+        val client = SimklApiClient(
+            engine = SimklHttpEngine { _, _, _, _ -> calls++; SimklRawHttpResponse(200, "{}") },
+            configuration = SimklApiConfiguration("fixture", "nuvio", "1.0", enabled = false),
+            authorization = { testSimklAuthorization() },
+            onUnauthorized = { error("Disabled client must not change credentials") }
+        )
+        for (authenticated in listOf(true, false)) {
+            val failure = scopeFailure {
+                client.execute(SimklApiRequest(SimklHttpMethod.GET, "/fixture", requiresAuthentication = authenticated))
+            }
+            assertEquals("provider_disabled", failure)
+        }
+        assertEquals(0, calls)
+    }
+
     @Test
     fun `response classification retries only transient statuses`() {
         assertEquals(SimklResponseAction.SUCCESS, classifySimklResponse(200))
@@ -220,6 +243,111 @@ class SimklApiClientTest {
             )
         )
         assertTrue(result.isSoftSuccess)
+    }
+
+    @Test
+    fun `scope change in retry backoff prevents every kind of retry from reaching transport`() = runTest {
+        val failures = listOf(
+            SimklRetryPolicy.TRANSIENT_FAILURES to response(503),
+            SimklRetryPolicy.TRANSIENT_FAILURES to response(429, headers = mapOf("Retry-After" to "2")),
+            SimklRetryPolicy.SYNC_WRITE to response(400, """{"error":"rate_limit"}"""),
+            SimklRetryPolicy.TRANSIENT_FAILURES to null
+        )
+        for ((policy, failure) in failures) {
+            val owner = SimklAuthScope(1, 1L)
+            var current = owner
+            var requests = 0
+            val backingOff = CompletableDeferred<Unit>()
+            val resume = CompletableDeferred<Unit>()
+            val client = SimklApiClient(
+                engine = SimklHttpEngine { _, _, _, _ ->
+                    requests++
+                    failure ?: throw java.io.IOException("Fake transport unavailable")
+                },
+                configuration = SimklApiConfiguration("fixture", "nuvio", "1.0"),
+                authorization = { SimklAuthorization(current, "fixture") },
+                onUnauthorized = {},
+                nowEpochMs = { 0 },
+                sleep = {
+                    backingOff.complete(Unit)
+                    resume.await()
+                },
+                retryJitterMs = { 0 }
+            )
+            val request = async {
+                scopeFailure { client.execute(SimklApiRequest(SimklHttpMethod.POST, "/write", retryPolicy = policy), owner) }
+            }
+
+            backingOff.await()
+            current = SimklAuthScope(2, 2L)
+            resume.complete(Unit)
+            assertEquals("auth_scope_changed", request.await())
+            assertEquals(1, requests)
+        }
+    }
+
+    @Test
+    fun `scope change during method cooldown blocks initial dispatch`() = runTest {
+        val owner = SimklAuthScope(1, 1L)
+        var current = owner
+        var requests = 0
+        val waiting = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val client = SimklApiClient(
+            engine = SimklHttpEngine { _, _, _, _ ->
+                requests++
+                response(200)
+            },
+            configuration = SimklApiConfiguration("fixture", "nuvio", "1.0"),
+            authorization = { SimklAuthorization(current, "fixture") },
+            onUnauthorized = {},
+            nowEpochMs = { 0 },
+            sleep = {
+                waiting.complete(Unit)
+                resume.await()
+            }
+        )
+        val read = SimklApiRequest(SimklHttpMethod.GET, "/read")
+        client.execute(read, owner)
+        val next = async { scopeFailure { client.execute(read, owner) } }
+        waiting.await()
+        current = SimklAuthScope(1, 2L)
+        resume.complete(Unit)
+
+        assertEquals("auth_scope_changed", next.await())
+        assertEquals(1, requests)
+    }
+
+    @Test
+    fun `late success response is rejected across a same profile account switch`() = runTest {
+        val owner = SimklAuthScope(1, 1L)
+        var current = owner
+        val inTransport = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val client = SimklApiClient(
+            engine = SimklHttpEngine { _, _, _, _ ->
+                inTransport.complete(Unit)
+                resume.await()
+                response(200)
+            },
+            configuration = SimklApiConfiguration("fixture", "nuvio", "1.0"),
+            authorization = { SimklAuthorization(current, "fixture") },
+            onUnauthorized = {}
+        )
+        val result = async {
+            scopeFailure { client.execute(SimklApiRequest(SimklHttpMethod.GET, "/read"), owner) }
+        }
+        inTransport.await()
+        current = SimklAuthScope(1, 2L)
+        resume.complete(Unit)
+        assertEquals("auth_scope_changed", result.await())
+    }
+
+    private suspend fun scopeFailure(request: suspend () -> Unit): String? = try {
+        request()
+        null
+    } catch (error: SimklApiException) {
+        error.errorCode
     }
 
     private class Harness(

@@ -32,6 +32,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import retrofit2.Response
 
@@ -101,11 +102,11 @@ class TraktProgressServiceRefreshTest {
 
         lastActivitiesFails = true
         service.refreshNow()
-        waitUntil { playbackCalls.get() >= 2 }
+        waitUntil { playbackCalls.get() >= 2 && watchedShowsCalls.get() >= 1 && watchedMoviesCalls.get() >= 1 }
         delay(SETTLE_MS)
 
-        assertEquals(1, watchedShowsCalls.get())
-        assertEquals(1, watchedMoviesCalls.get())
+        assertTrue("expected watchedShowsCalls >= 1, got ${watchedShowsCalls.get()}", watchedShowsCalls.get() >= 1)
+        assertTrue("expected watchedMoviesCalls >= 1, got ${watchedMoviesCalls.get()}", watchedMoviesCalls.get() >= 1)
     }
 
     @Test

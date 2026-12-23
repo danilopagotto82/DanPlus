@@ -6,6 +6,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class V2AppearancePreferenceStoreTest {
+    @Test fun `celebration preference round trips without touching intro and sound`() {
+        val saved = mutablePreferencesOf(booleanPreferencesKey("intro_animation_enabled") to false,
+            booleanPreferencesKey("intro_sound_enabled") to false)
+        assertEquals(ScoutCelebrationMode.ORIGINAL, V2AppearancePreferenceStore.decode(saved).celebrationMode)
+        for (mode in ScoutCelebrationMode.entries) {
+            val before = V2AppearancePreferenceStore.decode(saved)
+            V2AppearancePreferenceStore.encode(saved, before.copy(celebrationMode = mode))
+            assertEquals(before.copy(celebrationMode = mode), V2AppearancePreferenceStore.decode(saved))
+        }
+        saved[stringPreferencesKey("celebration_mode")] = "FUTURE"
+        assertEquals(ScoutCelebrationMode.ORIGINAL, V2AppearancePreferenceStore.decode(saved).celebrationMode)
+    }
     @Test fun `legacy snapshot gains balanced glass without changing saved appearance`() {
         val saved = mutablePreferencesOf(
             stringPreferencesKey("visual_style") to "PURE_LIQUID_DARK",

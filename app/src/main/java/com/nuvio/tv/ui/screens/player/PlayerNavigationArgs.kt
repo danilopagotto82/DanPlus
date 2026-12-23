@@ -1,5 +1,7 @@
 package com.nuvio.tv.ui.screens.player
 
+import com.nuvio.tv.core.player.FilmCutHandoff
+import com.nuvio.tv.core.player.FilmCutPlaybackGrant
 import com.nuvio.tv.core.player.PlaybackLanguageChoice
 import androidx.lifecycle.SavedStateHandle
 import org.json.JSONArray
@@ -42,8 +44,32 @@ internal data class PlayerNavigationArgs(
     val audioDelayMs: Int? = null,
     val audioDelayLanguage: String? = null,
     val languageChoice: PlaybackLanguageChoice = PlaybackLanguageChoice.DEFAULT,
-    val sourceSelectedAutomatically: Boolean = false
+    val sourceSelectedAutomatically: Boolean = false,
+    val filmCutRequestId: String? = null,
+    val filmCutRouteLanguage: String? = null,
+    val cinemaRequestId: String? = null
 ) {
+    val hasCinemaRoute: Boolean get() = cinemaRequestId != null
+    val hasRestrictedFilmCut: Boolean get() = filmCutRequestId != null
+    val allowsSharedTimeline: Boolean get() = !hasRestrictedFilmCut
+
+    fun claimFilmCut(handoff: FilmCutHandoff, activeProfileId: Int, profileRevision: Long): FilmCutPlaybackGrant? {
+        val requestId = filmCutRequestId ?: return null
+        return handoff.claim(requestId) { grant ->
+            contentType.equals("movie", ignoreCase = true) && profileId == activeProfileId &&
+                initialSeason == null && initialEpisode == null && cloudSessionToken == null &&
+                grant.matches(profileId, profileRevision, contentId, videoId, filmCutRouteLanguage, streamUrl)
+        }
+    }
+
+    fun claimCinema(activeOwner: Int, revision: Long, ready: Boolean): com.nuvio.tv.core.player.CinemaPlayerGrant? {
+        val token = cinemaRequestId ?: return null
+        return com.nuvio.tv.core.player.cinemaPlayerHandoff.claim(token) { grant ->
+            !hasRestrictedFilmCut && sourceSelectedAutomatically && cloudSessionToken == null &&
+                grant.matches(profileId, activeOwner, revision, ready, contentId, videoId, languageChoice, streamUrl)
+        }
+    }
+
     val torrentTrackers: List<String>
         get() {
             val json = sourcesJson ?: return emptyList()
@@ -108,7 +134,10 @@ internal data class PlayerNavigationArgs(
                 audioDelayLanguage = decodedOrNull("audioDelayLanguage"),
                 languageChoice = PlaybackLanguageChoice.fromRoute(savedStateHandle.get<String>("languageChoice"))
                     ?: PlaybackLanguageChoice.DEFAULT,
-                sourceSelectedAutomatically = savedStateHandle.get<String>("autoPlayNav")?.toBooleanStrictOrNull() == true
+                sourceSelectedAutomatically = savedStateHandle.get<String>("autoPlayNav")?.toBooleanStrictOrNull() == true,
+                filmCutRequestId = savedStateHandle.get<String>("filmCutRequest"),
+                filmCutRouteLanguage = savedStateHandle.get<String>("languageChoice"),
+                cinemaRequestId = savedStateHandle.get<String>("cinemaRequest")
             )
         }
     }

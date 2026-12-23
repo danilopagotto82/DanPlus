@@ -118,9 +118,19 @@ class RatingLimitGate @Inject constructor(
         return ratingCheck(limit, rating(contentId, contentType), false)
     }
 
-    /** Until Arc closes or a profile is picked again. */
-    fun unlock(profileId: Int, contentId: String, contentType: String) {
-        synchronized(unlocked) { unlockedTitles(profileId) += ratingTitleKey(contentId, contentType) }
+    internal fun pinOwner(profileId: Int, revision: Long) =
+        profileManager.profiles.value.singleOrNull { it.isPrimary }?.takeIf {
+            profileManager.activeProfileReady.value && profileManager.activeProfileId.value == profileId &&
+                profileManager.profileSelectionRevision.value == revision
+        }
+
+    /** A late PIN response must never unlock a later selection of the same slot. */
+    fun unlock(profileId: Int, contentId: String, contentType: String,
+        revision: Long = profileManager.profileSelectionRevision.value): Boolean = synchronized(unlocked) {
+        val titles = unlockedTitles(profileId)
+        if (unlockedAt != revision) return@synchronized false
+        titles += ratingTitleKey(contentId, contentType)
+        true
     }
 
     /** The items whose rating fits the limit; ratings are looked up a few at a time and kept. */

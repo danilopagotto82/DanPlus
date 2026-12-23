@@ -84,6 +84,34 @@ class TrailerPlayerPool @Inject constructor(
     private val yielded = AtomicBoolean(false)
     private val released = AtomicBoolean(false)
     private val screensaverSuppressed = AtomicBoolean(false)
+    private val ambientLease = AmbientTrailerLease()
+    private var officialSurfaceOwner: Any? = null
+
+    /** Main-thread lease for the visible official trailer dialog. */
+    internal fun reserveOfficialSurface(owner: Any, revision: Long): Boolean {
+        if (officialSurfaceOwner != null || released.get() || yielded.get() ||
+            screensaverSuppressed.get() || ambientModeActive.get() || revision != selectionRevision.value) return false
+        officialSurfaceOwner = owner
+        stop()
+        val stopped = runCatching { _player?.let { !it.isPlaying && !it.playWhenReady } ?: true }.getOrDefault(false)
+        if (!stopped) officialSurfaceOwner = null
+        return stopped
+    }
+
+    internal fun ownsOfficialSurface(owner: Any, revision: Long): Boolean =
+        officialSurfaceOwner === owner && revision == selectionRevision.value &&
+            !released.get() && !yielded.get() && !screensaverSuppressed.get() && !ambientModeActive.get()
+
+    internal fun releaseOfficialSurface(owner: Any) {
+        if (officialSurfaceOwner === owner) officialSurfaceOwner = null
+    }
+    private val ambientModeActive = AtomicBoolean(false)
+
+    /** Called synchronously by the idle controller. OLED remains an independent hard block. */
+    internal fun setAmbientModeActive(active: Boolean) {
+        if (ambientModeActive.getAndSet(active) == active) return
+        if (active || ambientLease.isHeld) stop()
+    }
     private val settingsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _isTrailerPlaying = MutableStateFlow(false)
     val isTrailerPlaying: StateFlow<Boolean> = _isTrailerPlaying.asStateFlow()
@@ -113,11 +141,33 @@ class TrailerPlayerPool @Inject constructor(
      * Returns null while codecs belong to the main player, the screensaver is active,
      * the profile has changed or [release] was called.
      */
-    fun acquire(owner: Any, revision: Long = selectionRevision.value): ExoPlayer? {
+    fun acquire(owner: Any, revision: Long = selectionRevision.value): ExoPlayer? =
+        acquireFor(owner, revision, ambient = false)
+
+    /** Reserve only an idle, unsuppressed pool. No decoder is created by reservation. */
+    internal fun reserveAmbient(owner: Any, revision: Long): Boolean {
         if (released.get() || yielded.get() || screensaverSuppressed.get() ||
-            revision != selectionRevision.value
+            !ambientModeActive.get() || officialSurfaceOwner != null || revision != selectionRevision.value) return false
+        stopStaleProfile()
+        val current = _activeOwner.value
+        val admitted = ambientLease.reserve(owner, revision, current == null || (current === owner && ambientLease.belongsTo(owner)))
+        if (admitted) handoff = null
+        return admitted
+    }
+
+    internal fun acquireAmbient(owner: Any, revision: Long): ExoPlayer? =
+        acquireFor(owner, revision, ambient = true)
+
+    internal fun endAmbient(owner: Any) {
+        if (ambientLease.belongsTo(owner)) stop()
+    }
+
+    private fun acquireFor(owner: Any, revision: Long, ambient: Boolean): ExoPlayer? {
+        if (released.get() || yielded.get() || screensaverSuppressed.get() ||
+            officialSurfaceOwner != null || revision != selectionRevision.value
         ) return null
         stopStaleProfile()
+        if (ambientModeActive.get() != ambient || !ambientLease.permits(owner, revision, ambient)) return null
         val player = _player ?: createPlayer().also { _player = it }
         val previousOwner = _activeOwner.value
         if (previousOwner != null && previousOwner !== owner) player.playWhenReady = false
@@ -130,7 +180,8 @@ class TrailerPlayerPool @Inject constructor(
 
     internal fun stopStaleProfile() {
         val revision = selectionRevision.value
-        if (ownerRevision?.let { it != revision } == true || handoff?.let { it.revision != revision } == true) {
+        if (ownerRevision?.let { it != revision } == true || handoff?.let { it.revision != revision } == true ||
+            ambientLease.isStale(revision)) {
             stop()
         }
     }
@@ -189,11 +240,16 @@ class TrailerPlayerPool @Inject constructor(
     }
 
     suspend fun preload(source: TrailerPlaybackSource) {
-        if (!released.get() && !yielded.get() && !screensaverSuppressed.get()) trailerMediaCache.preload(source)
+        if (!released.get() && !yielded.get() && !screensaverSuppressed.get() && !ambientModeActive.get() && !ambientLease.isHeld)
+            trailerMediaCache.preload(source)
     }
 
     /** Only the current owner can leave a position for the next surface. */
     fun stop(owner: Any) {
+        if (ambientLease.belongsTo(owner)) {
+            stop()
+            return
+        }
         if (_activeOwner.value !== owner) return
         val revision = ownerRevision
         val source = preparedSource
@@ -206,6 +262,7 @@ class TrailerPlayerPool @Inject constructor(
 
     /** Stop without passing a position to another screen. */
     fun stop() {
+        ambientLease.revoke()
         handoff = null
         clearPlayer()
     }
@@ -232,6 +289,7 @@ class TrailerPlayerPool @Inject constructor(
      */
     fun setScreensaverSuppressed(suppressed: Boolean) {
         screensaverSuppressed.set(suppressed)
+        if (suppressed && ambientLease.isHeld) stop()
     }
 
     /**
@@ -240,6 +298,7 @@ class TrailerPlayerPool @Inject constructor(
      */
     fun yield() {
         if (yielded.compareAndSet(false, true)) {
+            ambientLease.revoke()
             _activeOwner.value = null
             ownerRevision = null
             handoff = null
@@ -272,6 +331,7 @@ class TrailerPlayerPool @Inject constructor(
      */
     fun release() {
         if (released.compareAndSet(false, true)) {
+            ambientLease.revoke()
             _activeOwner.value = null
             ownerRevision = null
             handoff = null
@@ -341,7 +401,7 @@ class TrailerPlayerPool @Inject constructor(
                 repeatMode = Player.REPEAT_MODE_OFF
                 addListener(object : Player.Listener {
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
-                        _isTrailerPlaying.value = isPlaying
+                        _isTrailerPlaying.value = isPlaying && !ambientLease.isHeld
                     }
                 })
             }

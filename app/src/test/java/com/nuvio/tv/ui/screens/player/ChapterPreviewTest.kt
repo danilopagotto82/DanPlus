@@ -15,6 +15,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
@@ -50,6 +54,28 @@ class ChapterPreviewTest {
         assertFalse(track.diagnostic.fromCache)
         assertEquals(10_000L, track.diagnostic.intervalMs)
         coVerify(exactly = 1) { source.thumbnailFor(500L) }
+    }
+
+    @Test fun cancelledCacheHitNeverPublishesAnObsoleteThumbnail() = runTest {
+        val bitmap = mockk<Bitmap> {
+            every { isRecycled } returns false
+            every { width } returns 320
+            every { height } returns 180
+        }
+        val source = mockk<SeekrTrack>()
+        val track = SeekrPreviewTrack(source, SeekrThumbnail(bitmap, 0L, 10_000L))
+        var cancellationObserved = false
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            currentCoroutineContext().cancel()
+            try {
+                track.thumbnailFor(500L)
+            } catch (_: CancellationException) {
+                cancellationObserved = true
+            }
+        }.join()
+        assertTrue(cancellationObserved)
+        assertFalse(track.diagnostic.fromCache)
+        coVerify(exactly = 0) { source.thumbnailFor(any()) }
     }
 
     @Test fun episodeIdentityKeepsTheShowSeasonAndEpisode() {

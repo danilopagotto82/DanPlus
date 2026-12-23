@@ -7,11 +7,13 @@ import com.nuvio.tv.domain.model.DebridStreamResolution as Resolution
 import com.nuvio.tv.domain.model.DebridStreamVisualTag as Visual
 import com.nuvio.tv.ui.screens.player.AudioCapabilityReport
 
-enum class AssessmentSourceField { RESOLUTION, VIDEO_FORMAT, VIDEO_CODEC, AUDIO_FORMAT }
+enum class AssessmentSourceField { RESOLUTION, VIDEO_FORMAT, VIDEO_CODEC, AUDIO_FORMAT, RESOLUTION_LIMIT, QUALITY, CACHE }
 
 data class AssessmentSourcePlan internal constructor(
     internal val before: DebridStreamPreferences,
-    internal val recommended: DebridStreamPreferences
+    internal val recommended: DebridStreamPreferences,
+    val evaluatedFields: Set<AssessmentSourceField> = emptySet(),
+    internal val evaluatedResolution: Resolution? = null
 ) {
     val fields: Set<AssessmentSourceField>
         get() = AssessmentSourceField.entries.filterTo(linkedSetOf()) { order(before, it) != order(recommended, it) }
@@ -29,6 +31,10 @@ data class AssessmentSourcePlan internal constructor(
         AssessmentSourceField.VIDEO_FORMAT -> prefs.preferredVisualTags.map { it.label }
         AssessmentSourceField.VIDEO_CODEC -> prefs.preferredEncodes.map { it.label }
         AssessmentSourceField.AUDIO_FORMAT -> prefs.preferredAudioTags.map { it.label }
+        AssessmentSourceField.RESOLUTION_LIMIT -> prefs.requiredResolutions.map { it.name }
+        AssessmentSourceField.QUALITY -> prefs.preferredQualities.map { "prefer:${it.name}" } +
+            prefs.excludedQualities.map { "exclude:${it.name}" }
+        AssessmentSourceField.CACHE -> listOf(prefs.preferConfirmedCache.toString())
     }
 
     private fun merge(
@@ -41,7 +47,15 @@ data class AssessmentSourcePlan internal constructor(
         preferredEncodes = values.preferredEncodes.takeIf { AssessmentSourceField.VIDEO_CODEC in fields }
             ?: current.preferredEncodes,
         preferredAudioTags = values.preferredAudioTags.takeIf { AssessmentSourceField.AUDIO_FORMAT in fields }
-            ?: current.preferredAudioTags
+            ?: current.preferredAudioTags,
+        requiredResolutions = values.requiredResolutions.takeIf { AssessmentSourceField.RESOLUTION_LIMIT in fields }
+            ?: current.requiredResolutions,
+        preferredQualities = values.preferredQualities.takeIf { AssessmentSourceField.QUALITY in fields }
+            ?: current.preferredQualities,
+        excludedQualities = values.excludedQualities.takeIf { AssessmentSourceField.QUALITY in fields }
+            ?: current.excludedQualities,
+        preferConfirmedCache = values.preferConfirmedCache.takeIf { AssessmentSourceField.CACHE in fields }
+            ?: current.preferConfirmedCache
     )
 }
 
@@ -58,7 +72,9 @@ internal enum class AssessmentSourceHeadroom { ENOUGH, LIMITED, UNKNOWN }
 internal fun assessSourcePreferences(
     base: DebridStreamPreferences,
     capabilities: AssessmentSourceCapabilities,
-    ultraHdHeadroom: AssessmentSourceHeadroom
+    ultraHdHeadroom: AssessmentSourceHeadroom,
+    preferStereoPcm: Boolean = false,
+    promoteGenericAtmos: Boolean = false
 ): AssessmentSourcePlan {
     val fullHdAvailable = capabilities.fullHdCodecs.any { (codec, supported) ->
         supported == true && codec !in base.excludedEncodes &&
@@ -85,8 +101,9 @@ internal fun assessSourcePreferences(
         else -> emptyMap()
     }
     val audio = capabilities.hdmiAudio
-    val supportedAudio = buildSet {
+    val supportedAudio = if (preferStereoPcm) setOf(Audio.AAC, Audio.DD, Audio.DD_PLUS) else buildSet {
         if (audio?.trueHd == true) add(Audio.TRUEHD)
+        if (promoteGenericAtmos && audio?.trueHd == true && audio.eac3) add(Audio.ATMOS)
         if (audio?.dtsHd == true) addAll(listOf(Audio.DTS_HD_MA, Audio.DTS_HD))
         if (audio?.dts == true) add(Audio.DTS)
         if (audio?.eac3 == true) add(Audio.DD_PLUS)
@@ -108,7 +125,23 @@ internal fun assessSourcePreferences(
                 (base.requiredAudioTags.isEmpty() || it in base.requiredAudioTags)
         }
     )
-    return AssessmentSourcePlan(base, preferred)
+    val evaluated = buildSet {
+        if (resolution != null && resolution in base.preferredResolutions) add(AssessmentSourceField.RESOLUTION)
+        if (base.preferredVisualTags.any {
+                it in visualFormats && it !in base.excludedVisualTags &&
+                    (base.requiredVisualTags.isEmpty() || it in base.requiredVisualTags)
+            }) add(AssessmentSourceField.VIDEO_FORMAT)
+        if (base.preferredEncodes.any {
+                supportedCodecs[it] == true && it !in base.excludedEncodes &&
+                    (base.requiredEncodes.isEmpty() || it in base.requiredEncodes)
+            }) add(AssessmentSourceField.VIDEO_CODEC)
+        if (base.preferredAudioTags.any {
+                it in supportedAudio && it !in base.excludedAudioTags &&
+                    (base.requiredAudioTags.isEmpty() || it in base.requiredAudioTags)
+            }) add(AssessmentSourceField.AUDIO_FORMAT)
+    }
+    return AssessmentSourcePlan(base, preferred, evaluated,
+        resolution.takeIf { AssessmentSourceField.RESOLUTION in evaluated })
 }
 
 private fun <T> List<T>.promote(matches: (T) -> Boolean): List<T> {

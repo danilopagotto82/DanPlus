@@ -157,6 +157,13 @@ interface WatchProgressRepository {
     )
 
     /**
+     * An explicit profile-owned movie removal. Unsupported implementations fail closed.
+     * The caller supplies the admission revision and history generation.
+     */
+    suspend fun removeMovieFromHistoryOwned(contentId: String, videoId: String?,
+        profileId: Int, revision: Long, generation: Long): Boolean = false
+
+    /**
      * Mark content as completed
      */
     suspend fun markAsCompleted(progress: WatchProgress, broadcastTrackingHistory: Boolean = true)

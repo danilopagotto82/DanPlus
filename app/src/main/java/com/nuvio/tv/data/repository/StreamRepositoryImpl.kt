@@ -259,22 +259,64 @@ class StreamRepositoryImpl @Inject constructor(
         }
     }
 
-    override fun getStreamsForPrefetch(
-        type: String, videoId: String, season: Int?, episode: Int?
-    ): Flow<NetworkResult<List<AddonStreams>>> = flow {
+    private fun prefetchToken(config: StreamSourceConfigurationSnapshot, type: String, videoId: String,
+                              season: Int?, episode: Int?, rules: Map<FormatFamily, StreamAction>): String =
+        (buildStreamSearchRequestKey(config, type, videoId, season, episode).sourceConfiguration + "|" +
+            rules.entries.sortedBy { it.key.toString() }.joinToString("|") { it.key.toString() + ":" + it.value.toString() }).sha256()
+
+    override suspend fun prefetchConfigurationToken(type: String, videoId: String, season: Int?, episode: Int?): String? {
+        val revision = profileManager.profileSelectionRevision.value
         val config = captureSourceConfiguration()
+        val token = prefetchToken(config,type,videoId,season,episode,hiddenFormatRules())
+        return token.takeIf { profileManager.activeProfileReady.value && config.profileId == profileManager.activeProfileId.value &&
+            revision == profileManager.profileSelectionRevision.value }
+    }
+
+    override fun getStreamsForPrefetch(
+        type: String, videoId: String, season: Int?, episode: Int?, expectedConfiguration: String?
+    ): Flow<NetworkResult<List<AddonStreams>>> = flow {
+        val revision = profileManager.profileSelectionRevision.value
+        val config = captureSourceConfiguration()
+        val rules = hiddenFormatRules()
+        if (!profileManager.activeProfileReady.value || config.profileId != profileManager.activeProfileId.value ||
+            revision != profileManager.profileSelectionRevision.value ||
+            expectedConfiguration != null && expectedConfiguration != prefetchToken(config,type,videoId,season,episode,rules)) {
+            emit(NetworkResult.Error("Preview configuration changed"))
+            return@flow
+        }
         val isNativeServerRequest = serverStreams.isNativeRequest(videoId)
         emitAll(fetchStreamsFromAllSources(
             type, videoId, season, episode,
             if (isNativeServerRequest) emptyList() else config.addons,
             config.debridSettings,
-            !isNativeServerRequest && config.pluginsEnabled && config.enabledScrapers.any { it.supportsType(type) },
-            serverStreams.sources(type, videoId, season, episode),
+            hasCompatiblePlugins = false,
+            serverSources = emptyList(),
             priorityBingeGroup = null,
             preferredPluginOnly = false,
-            continuePluginOnly = false
-        ))
-    }.withoutHiddenFormats()
+            continuePluginOnly = false,
+            metadataOnly = true
+        ).map { result ->
+            if (result is NetworkResult.Success && StreamAction.HIDE in rules.values)
+                NetworkResult.Success(FormatCheckStreamRules.withoutHidden(result.data, rules)) else result
+        })
+    }
+
+    override suspend fun canReusePrefetch(
+        type: String, videoId: String, season: Int?, episode: Int?, groups: List<AddonStreams>
+    ): Boolean {
+        val config = captureSourceConfiguration()
+        val needsPlugins = !serverStreams.isNativeRequest(videoId) && config.pluginsEnabled &&
+            config.enabledScrapers.any { it.supportsType(type) }
+        // Empty/failed add-ons do not emit a group. Duplicate labels cannot prove identity.
+        // A preview without full coverage is useful for classification, never a final Play search.
+        val expected = config.addons.filter { it.supportsStreamResource(type, videoId) }.map { it.displayName }
+        val actual = groups.map { it.addonName }
+        return !serverStreams.isNativeRequest(videoId) && !needsPlugins &&
+            expected.isNotEmpty() && expected.size == expected.toSet().size &&
+            actual.size == expected.size && actual.toSet() == expected.toSet() &&
+            serverStreams.sources(type, videoId, season, episode).isEmpty() &&
+            !localDebridAvailabilityService.needsAvailabilityCheck(groups)
+    }
 
     override suspend fun getCachedStreamsFromAllAddons(
         type: String,
@@ -362,16 +404,17 @@ class StreamRepositoryImpl @Inject constructor(
         serverSources: List<ServerStreamSource>,
         priorityBingeGroup: String?,
         preferredPluginOnly: Boolean,
-        continuePluginOnly: Boolean
+        continuePluginOnly: Boolean,
+        metadataOnly: Boolean = false
     ): Flow<NetworkResult<List<AddonStreams>>> = flow {
         emit(NetworkResult.Loading)
         // Timing: whole-scrape wall time. Grep anchor: SCRAPE_TOTAL.
         val scrapeT0 = android.os.SystemClock.elapsedRealtime()
-        serverStreams.logSkippedSources(type, videoId, season, episode)
+        if (!metadataOnly) serverStreams.logSkippedSources(type, videoId, season, episode)
 
         val addonTimeoutMs = addonStreamTimeoutMs()
         val searchKey = pluginSearchKey(type, videoId, season, episode)
-        sourcesAnsweredExceptPlugins -= searchKey
+        if (!metadataOnly) sourcesAnsweredExceptPlugins -= searchKey
 
         try {
             // A series started from a plugin keeps the next episode on that plugin.
@@ -425,7 +468,7 @@ class StreamRepositoryImpl @Inject constructor(
                         var addonStreamCount = 0
                         try {
                           withTimeout(addonTimeoutMs) {
-                            val streamsResult = fetchStreamsFromAddon(addon, type, videoId, addonTimeoutMs)
+                            val streamsResult = fetchStreamsFromAddon(addon, type, videoId, addonTimeoutMs, metadataOnly)
                             when (streamsResult) {
                                 is NetworkResult.Success -> {
                                     if (streamsResult.data.isNotEmpty()) {
@@ -445,7 +488,7 @@ class StreamRepositoryImpl @Inject constructor(
                                         // Stream endpoint returned empty - try inline
                                         // streams from meta response as fallback.
                                         val inlineStreams = fetchInlineStreamsFromMeta(
-                                            addon, type, videoId
+                                            addon, type, videoId, metadataOnly
                                         )
                                         if (inlineStreams.isNotEmpty()) {
                                             addonOutcome = "ok_inline"
@@ -489,7 +532,7 @@ class StreamRepositoryImpl @Inject constructor(
                                 throw e
                             }
                             addonOutcome = "timeout"
-                            Log.w(TAG, "Addon ${addon.name} exceeded ${addonTimeoutMs}ms - abandoning")
+                            if (!metadataOnly) Log.w(TAG, "Addon ${addon.name} exceeded ${addonTimeoutMs}ms - abandoning")
                             attemptedFailures += StreamAttemptFailure(
                                 addonName = addon.displayName,
                                 kind = StreamFailureKind.REQUEST_FAILED,
@@ -498,7 +541,7 @@ class StreamRepositoryImpl @Inject constructor(
                         } catch (e: Exception) {
                             if (e is CancellationException) throw e
                             addonOutcome = "error"
-                            Log.e(TAG, "Addon ${addon.name} failed: ${e.message?.redactLinksForLog()}")
+                            if (!metadataOnly) Log.e(TAG, "Addon ${addon.name} failed: ${e.message?.redactLinksForLog()}")
                             attemptedFailures += StreamAttemptFailure(
                                 addonName = addon.displayName,
                                 kind = StreamFailureKind.REQUEST_FAILED,
@@ -506,13 +549,13 @@ class StreamRepositoryImpl @Inject constructor(
                             )
                         } finally {
                             val addonMs = android.os.SystemClock.elapsedRealtime() - addonT0
-                            Log.i(
+                            if (!metadataOnly) Log.i(
                                 TAG,
                                 "ADDON_MS name=${addon.displayName} " +
                                     "ms=$addonMs " +
                                     "streams=$addonStreamCount outcome=$addonOutcome"
                             )
-                            recordAddonHealth(addon.baseUrl, addonOutcome, addonMs)
+                            if (!metadataOnly) recordAddonHealth(addon.baseUrl, addonOutcome, addonMs)
                             finishJob(otherSource = true)
                         }
                     }
@@ -652,7 +695,7 @@ class StreamRepositoryImpl @Inject constructor(
                         batch += more
                     }
                     val othersDone = batch.removeAll { it === OTHER_SOURCES_DONE }
-                    if (othersDone) sourcesAnsweredExceptPlugins += searchKey
+                    if (othersDone && !metadataOnly) sourcesAnsweredExceptPlugins += searchKey
                     if (batch.isEmpty()) {
                         if (othersDone && accumulatedResults.isNotEmpty()) {
                             emit(NetworkResult.Success(accumulatedResults.toList()))
@@ -664,21 +707,23 @@ class StreamRepositoryImpl @Inject constructor(
                     // its cost is inside every scrape figure. Grep anchor:
                     // CACHECHECK_MS. Memoised hashes make repeat batches cheap;
                     // this line shows the real cost per batch either way.
-                    val checkT0 = android.os.SystemClock.elapsedRealtime()
-                    val checkingBatch = localDebridAvailabilityService.markChecking(batch)
-                    val checkedBatch = localDebridAvailabilityService.annotateCachedAvailability(checkingBatch)
-                    Log.i(
-                        TAG,
-                        "CACHECHECK_MS ms=${android.os.SystemClock.elapsedRealtime() - checkT0} " +
-                            "batch_groups=${batch.size} " +
-                            "batch_streams=${batch.sumOf { it.streams.size }}"
-                    )
-                    val finalBatch = if (checkedBatch.size == batch.size) checkedBatch else batch
+                    val finalBatch = if (metadataOnly) batch else {
+                        val checkT0 = android.os.SystemClock.elapsedRealtime()
+                        val checkingBatch = localDebridAvailabilityService.markChecking(batch)
+                        val checkedBatch = localDebridAvailabilityService.annotateCachedAvailability(checkingBatch)
+                        Log.i(
+                            TAG,
+                            "CACHECHECK_MS ms=${android.os.SystemClock.elapsedRealtime() - checkT0} " +
+                                "batch_groups=${batch.size} " +
+                                "batch_streams=${batch.sumOf { it.streams.size }}"
+                        )
+                        if (checkedBatch.size == batch.size) checkedBatch else batch
+                    }
                     finalBatch.forEach { checkedResult ->
                         mergePresentedResult(accumulatedResults, checkedResult, debridSettings)
                     }
                     emit(NetworkResult.Success(accumulatedResults.toList()))
-                    Log.d(TAG, "Emitted ${accumulatedResults.size} addon(s), latest batch of ${finalBatch.size}: ${finalBatch.joinToString { "${it.addonName}(${it.streams.size})" }}")
+                    if (!metadataOnly) Log.d(TAG, "Emitted ${accumulatedResults.size} addon(s), latest batch of ${finalBatch.size}: ${finalBatch.joinToString { "${it.addonName}(${it.streams.size})" }}")
                 }
             }
 
@@ -705,10 +750,11 @@ class StreamRepositoryImpl @Inject constructor(
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            Log.e(TAG, "Failed to fetch streams: ${e.message}", e)
+            if (metadataOnly) Log.w(TAG, "PREFETCH metadata failed")
+            else Log.e(TAG, "Failed to fetch streams: ${e.message}", e)
             emit(NetworkResult.Error(e.message ?: context.getString(com.nuvio.tv.R.string.stream_error_fetch_failed)))
         } finally {
-            sourcesAnsweredExceptPlugins -= searchKey
+            if (!metadataOnly) sourcesAnsweredExceptPlugins -= searchKey
         }
     }
 
@@ -1047,7 +1093,8 @@ class StreamRepositoryImpl @Inject constructor(
         addon: Addon,
         type: String,
         videoId: String,
-        timeoutMs: Long
+        timeoutMs: Long,
+        metadataOnly: Boolean = false
     ): NetworkResult<List<Stream>> {
         val cleanBaseUrl = addon.baseUrl.trimEnd('/')
         val queryStart = cleanBaseUrl.indexOf('?')
@@ -1056,7 +1103,7 @@ class StreamRepositoryImpl @Inject constructor(
         val encodedType = encodePathSegment(type)
         val encodedVideoId = encodePathSegment(videoId)
         val streamUrl = "$basePath/stream/$encodedType/$encodedVideoId.json$baseQuery"
-        Log.d(TAG, "Fetching streams type=$type videoId=$videoId url=${streamUrl.redactLinksForLog()}")
+        if (!metadataOnly) Log.d(TAG, "Fetching streams type=$type videoId=$videoId url=${streamUrl.redactLinksForLog()}")
 
         // Display info comes from the installed addon the caller already holds. Calling
         // addonRepository.fetchAddon() here caused an unconditional manifest GET ahead of every
@@ -1070,15 +1117,11 @@ class StreamRepositoryImpl @Inject constructor(
                 val streams = result.data.streams?.map { 
                     it.toDomain(resolvedAddonName, addonLogo) 
                 } ?: emptyList()
-                Log.d(TAG, "Streams success addon=$resolvedAddonName count=${streams.size} url=${streamUrl.redactLinksForLog()}")
+                if (!metadataOnly) Log.d(TAG, "Streams success addon=$resolvedAddonName count=${streams.size} url=${streamUrl.redactLinksForLog()}")
                 NetworkResult.Success(streams)
             }
             is NetworkResult.Error -> {
-                Log.w(
-                    TAG,
-                    "Streams failed addon=$resolvedAddonName code=${result.code} message=${result.message} url=$streamUrl"
-                        .redactLinksForLog()
-                )
+                if (!metadataOnly) Log.w(TAG, "Stream source listing failed code=${result.code}")
                 result
             }
             NetworkResult.Loading -> NetworkResult.Loading
@@ -1093,7 +1136,8 @@ class StreamRepositoryImpl @Inject constructor(
     private suspend fun fetchInlineStreamsFromMeta(
         addon: Addon,
         type: String,
-        videoId: String
+        videoId: String,
+        metadataOnly: Boolean = false
     ): List<Stream> {
         // For inline streams the meta is fetched using the content-level ID
         // (everything before the video-specific suffix).  For "other" type
@@ -1127,7 +1171,7 @@ class StreamRepositoryImpl @Inject constructor(
         val encodedType = encodePathSegment(type)
         val encodedMetaId = encodePathSegment(metaId)
         val metaUrl = "$basePath/meta/$encodedType/$encodedMetaId.json$baseQuery"
-        Log.d(TAG, "Fetching inline streams via meta type=$type metaId=$metaId videoId=$videoId url=${metaUrl.redactLinksForLog()}")
+        if (!metadataOnly) Log.d(TAG, "Fetching inline streams via meta type=$type metaId=$metaId videoId=$videoId url=${metaUrl.redactLinksForLog()}")
         return try {
             when (val result = safeAddonApiCall(context) { api.getMeta(metaUrl) }) {
                 is NetworkResult.Success -> {

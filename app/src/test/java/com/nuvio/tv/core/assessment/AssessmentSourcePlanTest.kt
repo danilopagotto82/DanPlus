@@ -24,6 +24,7 @@ class AssessmentSourcePlanTest {
         val original = base.copy(preferredResolutions = listOf(Resolution.P1080, Resolution.P2160))
         val plan = assessSourcePreferences(original, caps(Resolution.P2160, true, true), AssessmentSourceHeadroom.ENOUGH)
         assertEquals(Resolution.P2160, plan.recommended.preferredResolutions.first())
+        assertEquals(Resolution.P2160, plan.evaluatedResolution)
     }
 
     @Test fun limited4kUsesKnownFullHd() {
@@ -35,6 +36,7 @@ class AssessmentSourcePlanTest {
         val plan = assessSourcePreferences(base, caps(null), AssessmentSourceHeadroom.UNKNOWN)
         assertEquals(base, plan.recommended)
         assertTrue(plan.fields.isEmpty())
+        assertNull(plan.evaluatedResolution)
     }
 
     @Test fun restorePreservesUnrelatedEditsAndSelectionCanBeDeclined() {
@@ -42,5 +44,14 @@ class AssessmentSourcePlanTest {
         val edited = plan.recommended.copy(preferredReleaseGroups = listOf("new-group"))
         assertEquals(base.copy(preferredReleaseGroups = listOf("new-group")), plan.restore(edited))
         assertEquals(base, plan.select(emptySet()).recommended)
+    }
+
+    @Test fun alreadyPreferredResolutionIsEvaluatedWithoutMutation() {
+        val original = base.copy(preferredResolutions = listOf(Resolution.P1080, Resolution.P2160))
+        val plan = assessSourcePreferences(original, caps(Resolution.P1080), AssessmentSourceHeadroom.UNKNOWN)
+        assertTrue(AssessmentSourceField.RESOLUTION in plan.evaluatedFields)
+        assertEquals(Resolution.P1080, plan.evaluatedResolution)
+        assertFalse(AssessmentSourceField.RESOLUTION in plan.fields)
+        assertFalse(AssessmentSourceField.AUDIO_FORMAT in plan.evaluatedFields)
     }
 }

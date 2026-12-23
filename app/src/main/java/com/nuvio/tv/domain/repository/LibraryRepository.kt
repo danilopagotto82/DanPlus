@@ -1,5 +1,8 @@
 package com.nuvio.tv.domain.repository
 
+import com.nuvio.tv.core.tracking.LibraryMembershipLookup
+import com.nuvio.tv.core.tracking.libraryMembershipLookupOf
+import kotlinx.coroutines.flow.map
 import com.nuvio.tv.domain.model.LibraryEntry
 import com.nuvio.tv.domain.model.LibraryEntryInput
 import com.nuvio.tv.domain.model.LibraryListTab
@@ -11,15 +14,30 @@ import com.nuvio.tv.core.tracking.TrackingMembershipApplyResult
 import com.nuvio.tv.core.tracking.TrackingProviderId
 import kotlinx.coroutines.flow.Flow
 
+data class ConfirmedDetailList(
+    val key: String,
+    val title: String,
+    val entries: List<LibraryEntry>
+)
+
 interface LibraryRepository {
+    fun confirmedDetailLists(itemId: String, itemType: String): Flow<List<ConfirmedDetailList>> =
+        kotlinx.coroutines.flow.flowOf(emptyList())
+
     val sourceMode: Flow<LibrarySourceMode>
     val isSyncing: Flow<Boolean>
     val libraryItems: Flow<List<LibraryEntry>>
+    val membershipLookup: Flow<LibraryMembershipLookup>
+        get() = libraryItems.map(::libraryMembershipLookupOf)
     val listTabs: Flow<List<LibraryListTab>>
     val membershipListTabs: Flow<List<LibraryListTab>>
 
     fun isInLibrary(itemId: String, itemType: String): Flow<Boolean>
     fun isInWatchlist(itemId: String, itemType: String): Flow<Boolean>
+
+    /** Passive read. An unsupported provider contributes no badges. */
+    fun confirmedListNames(itemId: String, itemType: String): Flow<List<String>> =
+        kotlinx.coroutines.flow.flowOf(emptyList())
 
     suspend fun toggleDefault(
         item: LibraryEntryInput,

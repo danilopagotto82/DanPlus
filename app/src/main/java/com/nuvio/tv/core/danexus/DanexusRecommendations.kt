@@ -73,6 +73,7 @@ class DanexusRecommendations(context: Context) {
         serverIds: Map<Int, String?> = emptyMap(),
         syncEnabled: Boolean = false
     ): Int = synchronized(lock) {
+        if (!ProfileRecommendationRules.isSupportedType(meta.apiType)) return@synchronized 0
         val targets = recipients.distinct().filter { it != from }
         if (targets.isEmpty()) return@synchronized 0
         val createdAt = System.currentTimeMillis()

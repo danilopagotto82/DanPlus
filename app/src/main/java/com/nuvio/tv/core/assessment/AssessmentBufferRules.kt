@@ -9,6 +9,7 @@ import com.nuvio.tv.core.network.StreamSweepEngine
  */
 internal object AssessmentBufferRules {
     private const val GB = 1024L * 1024L * 1024L
+    private const val MIB = 1024L * 1024L
     private const val MAX_BUFFER_FLOOR_S = 10
     private const val MAX_BUFFER_CAP_S = 120
 
@@ -28,6 +29,17 @@ internal object AssessmentBufferRules {
     /** Seconds the automatic size holds at the title's bitrate, or null without a bitrate. */
     fun capacitySeconds(autoBufferMb: Int, bitrateMbps: Double?): Int? =
         bitrateMbps?.takeIf { it > 0 }?.let { (autoBufferMb * 8.0 / it).toInt() }
+
+    /** Bytes-first usable buffer budget after safety/chunk overhead (CI-AURA-03). */
+    fun usableBufferBytes(autoBufferMiB: Int, overheadBytes: Long = 0L): Long =
+        (autoBufferMiB.coerceAtLeast(0).toLong() * MIB - overheadBytes.coerceAtLeast(0L)).coerceAtLeast(0L)
+
+    /** Binary-unit capacity in seconds derived from actual usable bytes and total bitrate in Mbps (CI-AURA-03). */
+    fun capacitySecondsBinary(usableBytes: Long, totalBitrateMbps: Double?): Int? {
+        if (usableBytes <= 0L) return null
+        val bitrate = totalBitrateMbps?.takeIf { it.isFinite() && it > 0.0 } ?: return null
+        return ((usableBytes * 8.0) / (bitrate * 1_000_000.0)).toInt()
+    }
 
     fun recommendedMaxBufferSeconds(capacitySeconds: Int?): Int =
         (capacitySeconds ?: MAX_BUFFER_CAP_S).coerceIn(MAX_BUFFER_FLOOR_S, MAX_BUFFER_CAP_S)

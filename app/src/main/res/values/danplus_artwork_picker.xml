@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="danplus_artwork_title">Art Selector</string>
+    <string name="danplus_artwork_poster">Poster</string>
+    <string name="danplus_artwork_backdrop">Backdrop</string>
+    <string name="danplus_artwork_logo">Logo</string>
+    <string name="danplus_artwork_language">Language</string>
+    <string name="danplus_artwork_all">All</string>
+    <string name="danplus_artwork_untagged">Unspecified</string>
+    <string name="danplus_artwork_loading">Loading artwork…</string>
+    <string name="danplus_artwork_unavailable">Artwork unavailable. Saved choices can still be restored.</string>
+    <string name="danplus_artwork_empty">No artwork for this filter.</string>
+    <string name="danplus_artwork_failed">Could not save or load. Reopen and try again.</string>
+    <string name="danplus_artwork_reset_one">Reset this art</string>
+    <string name="danplus_artwork_reset_all">Reset all</string>
+    <string name="danplus_artwork_save">Save choices</string>
+</resources>

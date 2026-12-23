@@ -18,6 +18,17 @@ internal object ProfileRecommendationRules {
                 (row.contentId == meta.id || row.contentId == meta.imdbId)
         }
 
+    /** Read-only presentation; use the already authorized rows and stable server profile IDs. */
+    fun titleRows(rows: List<ProfileRecommendation>, viewerId: String, contentId: String,
+                  imdbId: String?, type: String): List<ProfileRecommendation> =
+        rows.filter { row ->
+            viewerId.isNotBlank() && (row.fromServerId == viewerId || row.toServerId == viewerId) &&
+                isSupportedType(row.type) && isSupportedType(type) &&
+                isSeries(row.type) == isSeries(type) &&
+                (row.contentId == contentId || (!imdbId.isNullOrBlank() && row.contentId == imdbId)) &&
+                row.remoteChange != "dismiss"
+        }
+
     fun recipients(active: Int, requested: Collection<Int>, available: Set<Int>): Set<Int> =
         requested.filterTo(linkedSetOf()) { it != active && it in available }
 
@@ -37,10 +48,11 @@ internal object ProfileRecommendationRules {
         }.toList()
 
     fun deliver(rows: List<ProfileRecommendation>, item: ProfileRecommendation): List<ProfileRecommendation> {
-        if (item.from == item.to) return rows
+        if (item.from == item.to || !isSupportedType(item.type)) return rows
         return listOf(item) + rows.filterNot {
             !it.remote && it.from == item.from && it.to == item.to &&
-                it.contentId == item.contentId && isSeries(it.type) == isSeries(item.type)
+                it.contentId == item.contentId && isSupportedType(it.type) &&
+                isSeries(it.type) == isSeries(item.type)
         }
     }
 
@@ -62,8 +74,10 @@ internal object ProfileRecommendationRules {
         type: String,
         episodeKeys: Set<String>
     ): Boolean {
+        if (!isSupportedType(type)) return false
         val contentItems = items.filter {
-            it.contentId == contentId && isSeries(it.contentType) == isSeries(type)
+            it.contentId == contentId && isSupportedType(it.contentType) &&
+                isSeries(it.contentType) == isSeries(type)
         }
         if (!isSeries(type)) return contentItems.any { it.season == null && it.episode == null }
         if (episodeKeys.isEmpty()) return false

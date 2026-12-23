@@ -31,7 +31,9 @@ internal data class PlaybackTransferSnapshot(
     val networkBytes: Long,
     val readBytes: Long,
     val endpoint: PlaybackEndpoint?,
-    val contentLength: Long?
+    val contentLength: Long?,
+    val endpointRevision: Long = 0L,
+    val endpointVerified: Boolean = true
 )
 
 /** Each factory retains its owner. Late callbacks can only update their old owner. */
@@ -43,6 +45,8 @@ internal class PlaybackTransferSession(
     private var network = 0L
     private var read = 0L
     private var endpoint: PlaybackEndpoint? = null
+    private var endpointRevision = 0L
+    private var endpointVerified = false
     private var contentLength: Long? = null
 
     @Synchronized fun recordBytes(bytes: Int, isNetwork: Boolean) {
@@ -53,7 +57,12 @@ internal class PlaybackTransferSession(
     }
 
     @Synchronized fun recordEndpoint(url: String?) {
-        if (coverage.available) PlaybackEndpoint.from(url)?.let { endpoint = it }
+        if (!coverage.available) return
+        val next = PlaybackEndpoint.from(url)
+        val verified = next != null
+        if (verified != endpointVerified || (next != null && next != endpoint)) endpointRevision++
+        endpointVerified = verified
+        if (next != null) endpoint = next // Keep last display endpoint; never learn from an unverified one.
     }
 
     /** Returns true the first time a total length is known for this source. */
@@ -67,7 +76,7 @@ internal class PlaybackTransferSession(
 
     /** Read the clock inside the lock so the counters and time form one sample. */
     @Synchronized fun snapshot(clockMs: () -> Long): PlaybackTransferSnapshot = PlaybackTransferSnapshot(
-        id, clockMs(), coverage, network, read, endpoint, contentLength)
+        id, clockMs(), coverage, network, read, endpoint, contentLength, endpointRevision, endpointVerified)
 
     companion object { private val nextId = AtomicLong() }
 }

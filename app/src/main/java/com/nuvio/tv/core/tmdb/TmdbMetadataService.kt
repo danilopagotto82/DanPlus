@@ -12,6 +12,7 @@ import com.nuvio.tv.data.remote.api.TmdbEpisode
 import com.nuvio.tv.data.remote.api.TmdbImage
 import com.nuvio.tv.data.remote.api.TmdbPersonCreditCast
 import com.nuvio.tv.data.remote.api.TmdbPersonCreditCrew
+import com.nuvio.tv.data.remote.api.TmdbPersonSearchResponse
 import com.nuvio.tv.data.remote.api.TmdbPersonCreditsResponse
 import com.nuvio.tv.data.remote.api.TmdbRecommendationResult
 import com.nuvio.tv.data.remote.api.TmdbVideoResult
@@ -119,7 +120,7 @@ class TmdbMetadataService(
                         description = details.overview?.takeIf(String::isNotBlank),
                         genres = details.genres.orEmpty().map { it.name }.filter(String::isNotBlank),
                         backdrop = buildImageUrl(details.backdropPath, "original"),
-                        logo = buildImageUrl(images.await()?.logos?.let { selectBestLocalizedImagePath(it, normalized) }, "original"),
+                        logo = buildImageUrl(images.await()?.logos?.let { focusDockLogoPath(it, details.originalLanguage, normalized) }, "original"),
                         poster = buildImageUrl(details.posterPath, "w500"),
                         directorMembers = emptyList(), writerMembers = emptyList(), castMembers = emptyList(),
                         releaseInfo = (if (tv) details.firstAirDate else details.releaseDate).yearPart(),
@@ -273,7 +274,7 @@ class TmdbMetadataService(
                     onHeroReady?.invoke(TmdbHeroContent(
                         backdrop = buildImageUrl(heroDetails?.backdropPath, TmdbImageSizes.backdrop),
                         logo = buildImageUrl(heroImages?.logos?.let {
-                            selectBestLocalizedImagePath(it, normalizedLanguage)
+                            focusDockLogoPath(it, heroDetails?.originalLanguage, normalizedLanguage)
                         }, "original"),
                         description = heroDetails?.overview?.takeIf { it.isNotBlank() },
                         genres = heroDetails?.genres?.mapNotNull { it.name.trim().takeIf(String::isNotBlank) }.orEmpty(),
@@ -436,7 +437,7 @@ class TmdbMetadataService(
                 val collectionName = details?.belongsToCollection?.name
 
                 val logoPath = images?.logos?.let {
-                    selectBestLocalizedImagePath(it, normalizedLanguage)
+                    focusDockLogoPath(it, language, normalizedLanguage)
                 }
 
                 val logo = buildImageUrl(logoPath, size = "original")
@@ -801,6 +802,36 @@ class TmdbMetadataService(
                 focusDockLogoInFlight.remove(key, pending)
             }
         }
+
+    /** Called only when the user opens the art picker; never part of Home enrichment. */
+    internal suspend fun fetchArtworkCandidates(
+        tmdbId: String,
+        type: ContentType,
+        preferredLanguage: String,
+        originalLanguage: String?
+    ): ArtworkCandidateSet? = withContext(ioDispatcher) {
+        val identity = ArtworkTitleIdentity.create(tmdbId, type) ?: return@withContext null
+        val languages = ArtworkCandidatePolicy.requestLanguages(preferredLanguage, originalLanguage)
+        try {
+            val response = if (identity.tv) tmdbApi.getTvImages(identity.id, TMDB_API_KEY, languages)
+                else tmdbApi.getMovieImages(identity.id, TMDB_API_KEY, languages)
+            val images = response.body()?.takeIf { response.isSuccessful } ?: return@withContext null
+            fun List<TmdbImage>?.candidates(kind: ArtworkKind): List<ArtworkCandidate> =
+                ArtworkCandidatePolicy.select(kind, orEmpty().map {
+                    ArtworkRawImage(it.filePath, it.iso6391, it.iso31661)
+                }, preferredLanguage, originalLanguage)
+            ArtworkCandidateSet(
+                identity = identity,
+                posters = images.posters.candidates(ArtworkKind.POSTER),
+                backdrops = images.backdrops.candidates(ArtworkKind.BACKDROP),
+                logos = images.logos.candidates(ArtworkKind.LOGO)
+            )
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     private suspend fun fetchTmdbTrailers(
         tmdbId: Int,
@@ -1412,7 +1443,8 @@ class TmdbMetadataService(
         result: TmdbDiscoverResult,
         mediaType: TmdbEntityMediaType,
         preferredLanguage: String,
-        englishTitlesById: Map<Int, String>
+        englishTitlesById: Map<Int, String>,
+        allowMissingPoster: Boolean = false
     ): MetaPreview? {
         val title = resolveDisplayLabel(
             localized = result.title ?: result.name,
@@ -1423,7 +1455,7 @@ class TmdbMetadataService(
 
         val poster = buildImageUrl(result.posterPath, size = "w500")
             ?: buildImageUrl(result.backdropPath, size = "w780")
-            ?: return null
+        if (poster == null && !allowMissingPoster) return null
         val background = buildImageUrl(result.backdropPath, size = TmdbImageSizes.backdrop)
         val releaseInfo = when (mediaType) {
             TmdbEntityMediaType.MOVIE -> result.releaseDate?.take(4)
@@ -1574,6 +1606,62 @@ class TmdbMetadataService(
                     )
                 } ?: emptyList()
             }
+        )
+    }
+
+    /** Native title results are untrusted until filtered by the active profile policy. */
+    suspend fun searchTitlePage(
+        query: String,
+        mediaType: TmdbEntityMediaType,
+        page: Int = 1,
+        language: String = "pt-BR"
+    ): TmdbEntityRailPageResult = withContext(ioDispatcher) {
+        require(page > 0) { "Page must be positive" }
+        val term = query.trim()
+        if (term.length < 2) return@withContext TmdbEntityRailPageResult(emptyList(), false)
+        val lang = normalizeTmdbLanguage(language)
+        val response = when (mediaType) {
+            TmdbEntityMediaType.MOVIE -> tmdbApi.searchMovies(TMDB_API_KEY, term, lang, false, page)
+            TmdbEntityMediaType.TV -> tmdbApi.searchTv(TMDB_API_KEY, term, lang, false, page)
+        }
+        if (!response.isSuccessful) throw retrofit2.HttpException(response)
+        val body = checkNotNull(response.body()) { "Missing title search response" }
+        check(body.page == null || body.page == page) { "Unexpected title search page" }
+        TmdbEntityRailPageResult(
+            items = body.results.orEmpty().filter { it.id > 0 }.mapNotNull { result ->
+                mapEntityDiscoverResult(result, mediaType, lang, emptyMap(), allowMissingPoster = true)
+            }.distinctBy { it.id },
+            hasMore = page < (body.totalPages ?: page)
+        )
+    }
+
+    /** Search through the existing TMDB client; no adult or unknown-adult entries are exposed.
+     * The caller must separately enforce the active profile policy before publishing results.
+     * HTTP failures and cancellation are not disguised as an empty successful page.
+     */
+    suspend fun searchPeoplePage(
+        query: String,
+        page: Int = 1,
+        language: String = "pt-BR"
+    ): TmdbPersonSearchResponse = withContext(ioDispatcher) {
+        require(page > 0) { "Page must be positive" }
+        val term = query.trim()
+        if (term.length < 2) return@withContext TmdbPersonSearchResponse(page = page, results = emptyList())
+        val response = tmdbApi.searchPeople(TMDB_API_KEY, term, normalizeTmdbLanguage(language), false, page)
+        if (!response.isSuccessful) throw retrofit2.HttpException(response)
+        val body = checkNotNull(response.body()) { "Missing person search response" }
+        check(body.page == null || body.page == page) { "Unexpected person search page" }
+        body.copy(
+            page = page,
+            results = body.results.orEmpty()
+                .filter { it.id > 0 && it.adult == false }
+                .mapNotNull { person ->
+                    val label = person.name?.trim()?.takeIf(String::isNotBlank)
+                        ?: person.originalName?.trim()?.takeIf(String::isNotBlank)
+                        ?: return@mapNotNull null
+                    person.copy(name = label)
+                }
+                .distinctBy { it.id }
         )
     }
 
@@ -1962,7 +2050,7 @@ internal fun isTalkShowGuestCredit(genres: List<Int>, character: String?): Boole
 
 internal fun focusDockLogoPath(logos: List<TmdbImage>, original: String?, language: String = "pt-BR"): String? {
     val tagged = logos.mapNotNull { image ->
-        val path = image.filePath?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+        val path = ArtworkCandidatePolicy.validPath(image.filePath) ?: return@mapNotNull null
         val language = focusLogoTag(image.iso6391) ?: return@mapNotNull null
         val region = image.iso31661?.trim()?.lowercase(Locale.ROOT)
         val tag = if ('-' in language || region.isNullOrEmpty()) language else "$language-$region"

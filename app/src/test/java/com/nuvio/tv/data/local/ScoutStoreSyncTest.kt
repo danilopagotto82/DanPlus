@@ -28,6 +28,35 @@ class ScoutStoreSyncTest {
             mutex.withLock { transform(data.value).also { data.value = it } }
     }
 
+    @Test fun mosaicRejectsConcurrentDraftUnknownThemeAndReusedProfileSlot() = runBlocking {
+        val revision = MutableStateFlow(0L)
+        val ready = MutableStateFlow(true)
+        val manager = mockk<ProfileManager> {
+            every { activeProfileId } returns MutableStateFlow(1)
+            every { activeProfileReady } returns ready
+            every { profileSelectionRevision } returns revision
+        }
+        val storage = MemoryStore()
+        val factory = mockk<ProfileDataStoreFactory>()
+        every { factory.get(1, "scout") } returns storage
+        val scout = ScoutStore(factory, manager)
+        val owner = com.nuvio.tv.core.scout.ScoutSelection(1, 0L)
+        val original = scout.openMosaicDraft(owner)
+        val competing = scout.openMosaicDraft(owner)
+        val reduced = original.ids.drop(1)
+        assertTrue(scout.saveMosaicDraft(original.copy(ids = reduced)))
+        assertTrue(runCatching { scout.saveMosaicDraft(competing) }.exceptionOrNull() is IllegalStateException)
+        val current = scout.openMosaicDraft(owner)
+        assertEquals(reduced, current.ids)
+        assertTrue(runCatching { scout.saveMosaicDraft(current.copy(ids = listOf("unknown-407"))) }.isFailure)
+        ready.value = false
+        assertTrue(runCatching { scout.saveMosaicDraft(current, reset = true) }.isFailure)
+        revision.value++
+        ready.value = true
+        assertTrue(runCatching { scout.saveMosaicDraft(current, reset = true) }.isFailure)
+        assertEquals(reduced, scout.openMosaicDraft(owner.copy(revision = 1L)).ids)
+    }
+
     private val memory = MemoryStore()
     private val store = ScoutStore(
         mockk<ProfileDataStoreFactory>().also { every { it.get(1, "scout") } returns memory },

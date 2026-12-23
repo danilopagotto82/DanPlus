@@ -99,7 +99,7 @@ class ProfileDataStoreFactory @Inject constructor(
     private val lifecycleMutex = Mutex()
     private val historyGenerations = kotlinx.coroutines.flow.MutableStateFlow(0L)
     internal val historyGenerationChanges: kotlinx.coroutines.flow.StateFlow<Long> get() = historyGenerations
-    private val generationOwnedFeatures = setOf("watched_items_preferences", WATCH_PROGRESS_METADATA_FEATURE, WATCH_PROGRESS_RECENT_FEATURE, WATCH_PROGRESS_ARCHIVE_FEATURE)
+    private val generationOwnedFeatures = setOf("watched_items_preferences", WATCH_PROGRESS_METADATA_FEATURE, WATCH_PROGRESS_RECENT_FEATURE, WATCH_PROGRESS_ARCHIVE_FEATURE, PLAYBACK_DIAGNOSTICS_FEATURE, REPLAY_EVENT_STORE, FAMILY_CONSENT_STORE, REPLAY_RECOVERY_STORE)
     private var resetting = false
     private val retiringProfiles = mutableSetOf<Int>()
 
@@ -222,9 +222,17 @@ class ProfileDataStoreFactory @Inject constructor(
         if (!targetFile.exists()) {
             try { targetFile.createNewFile() } catch (_: Exception) { }
         }
+        val diagnosticOnly = fileName == PLAYBACK_DIAGNOSTICS_FEATURE ||
+            fileName.startsWith(PLAYBACK_DIAGNOSTICS_FEATURE + "_p")
+        // These records must not silently reset or recover from a stale shadow.
+        val strictLocal = listOf(REPLAY_EVENT_STORE, FAMILY_CONSENT_STORE, REPLAY_RECOVERY_STORE).any {
+            fileName == it || fileName.startsWith(it + "_p")
+        }
         val store = PreferenceDataStoreFactory.create(
             corruptionHandler = androidx.datastore.core.handlers.ReplaceFileCorruptionHandler { ex ->
-                if (OnlineRestoreWindow.protecting) throw ex
+                if (strictLocal || OnlineRestoreWindow.protecting) throw ex
+                // Transient diagnostic corruption must not reset or quarantine actual settings.
+                if (diagnosticOnly) return@ReplaceFileCorruptionHandler emptyPreferences()
                 Log.e("ProfileDataStoreFactory", "DataStore corrupted ($fileName): ${ex.message} — attempting shadow copy recovery")
                 val recovered = recoverFromShadowCopy(fileName)
                 if (recovered != null) {
@@ -244,7 +252,7 @@ class ProfileDataStoreFactory @Inject constructor(
         // Wrap store to persist a shadow copy after each successful read.
         // The shadow copy is written once on first data emission (app start),
         // ensuring a consistent backup exists before any corruption can occur.
-        val wrappedStore = ShadowCopyDataStore(store, fileName, scope, this)
+        val wrappedStore = if (diagnosticOnly || strictLocal) store else ShadowCopyDataStore(store, fileName, scope, this)
 
         val owned = generationOwnedFeatures.any { feature -> fileName == feature || fileName.startsWith("${feature}_p") }
         val scoped = ScopedDataStore(if (owned) ProfileStoreLifetime(wrappedStore, historyGenerations) else wrappedStore, scope, job)

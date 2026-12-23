@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "contract": "oc-editorial-compact",
+  "fixtureOnly": true,
+  "distributionApproved": false,
+  "sourceVersion": "synthetic-fixture-20261212",
+  "version": "0f77f0c06662ddf5074bd47ec976f5368d6ef99e0b86abec94a17d06f3548d89",
+  "sha256": "0f77f0c06662ddf5074bd47ec976f5368d6ef99e0b86abec94a17d06f3548d89",
+  "byteLength": 5609,
+  "counts": {
+    "universes": 2,
+    "journeys": 3,
+    "positions": 7
+  },
+  "snapshotFile": "FIXTURE_SNAPSHOT.json",
+  "attribution": "Synthetic fixture only; no external TMDB assets or data."
+}

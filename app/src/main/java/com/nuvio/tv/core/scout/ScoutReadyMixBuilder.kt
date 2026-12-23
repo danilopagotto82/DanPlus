@@ -32,7 +32,7 @@ internal const val SCOUT_READY_SHOWS = 15
 internal const val SCOUT_READY_FEWEST = 8
 internal const val SCOUT_READY_TOO_FEW = 4
 /** Raise when the way mixes are filled changes, so kept mixes are filled again at once rather than on Monday. */
-internal const val SCOUT_READY_RULES = 2
+internal const val SCOUT_READY_RULES = 3
 /** An occasion needs this many good episodes before its tile shows. */
 internal const val SCOUT_OCCASION_FEWEST = 15
 private const val PAGES = 3
@@ -65,25 +65,26 @@ data class ScoutOccasionEpisode(
     val backdrop: String?
 )
 
-/** Ratings that count as fine for the whole family, where a show has one for that country. */
-private val FAMILY_RATINGS = mapOf(
-    "US" to setOf("TV-Y", "TV-Y7", "TV-Y7-FV", "TV-G", "TV-PG"),
-    "AU" to setOf("P", "C", "G", "PG"),
-    "GB" to setOf("U", "PG"),
-    "DE" to setOf("0", "6"),
-    "NL" to setOf("AL", "6", "9"),
-    "IE" to setOf("G", "PG")
-)
-
-internal fun ScoutOccasionEpisode.suitsFamily(): Boolean =
-    ratings.isNotEmpty() && ratings.all { (country, rating) -> FAMILY_RATINGS[country]?.contains(rating) ?: true }
+internal fun ScoutOccasionEpisode.suitsFamily(): Boolean = ScoutFamilyOccasionPolicy.allows(ratings)
 
 /** At most a few episodes of any one show, chosen afresh each week, so no single show takes over. */
 internal fun scoutOccasionChoice(episodes: List<ScoutOccasionEpisode>, family: Boolean, seed: Long): Map<String, List<ScoutOccasionEpisode>> {
     val random = Random(seed)
-    return episodes.filter { !family || it.suitsFamily() }
-        .groupBy { it.imdb }
-        .mapValues { (_, list) -> list.distinctBy { it.season to it.episode }.shuffled(random).take(EPISODES_PER_SHOW) }
+    // A duplicated episode with contradictory classification is not family-safe.
+    return episodes.filter { it.imdb.matches(Regex("tt[0-9]+")) && it.season >= 0 && it.episode > 0 && it.name.isNotBlank() }
+        .groupBy { Triple(it.imdb, it.season, it.episode) }
+        .values.mapNotNull { copies ->
+            if (family && !copies.all { it.suitsFamily() }) null else copies.first()
+        }.groupBy { it.imdb }
+        .mapValues { (_, list) -> list.shuffled(random).take(EPISODES_PER_SHOW) }
+}
+
+/** Count the actual distinct, capped selection, not the unfiltered input. */
+internal fun scoutOccasionSelection(occasion: ScoutOccasion, episodes: List<ScoutOccasionEpisode>,
+    family: Boolean, seed: Long): Map<String, List<ScoutOccasionEpisode>>? {
+    val chosen = scoutOccasionChoice(episodes, family, seed)
+    val minimum = if (occasion == ScoutOccasion.EASTER) 6 else SCOUT_OCCASION_FEWEST
+    return chosen.takeIf { it.size >= 3 && it.values.sumOf { list -> list.size } >= minimum }
 }
 
 /** Taste first, popular first, or the less obvious ones further down the list. */
@@ -209,15 +210,16 @@ class ScoutReadyMixBuilder @Inject constructor(
             else saved.copy(shows = gate.keepFitting(limit, saved.shows) { (it.imdbId ?: it.id) to it.type })
         }
         val wantFamily = family ?: kept?.let { readyFamily(it) } ?: false
-        if (kept != null && scoutReadyFresh(kept.builtAt) && kept.rules >= SCOUT_READY_RULES && readyFamily(kept) == wantFamily && kept.shows.isNotEmpty()) return@withLock kept
         val ready = ScoutReadyMixes.byId(id)
+        // Rebuild occasion lists against the current eligible inventory; do not replay a stale family selection.
+        if (ready?.occasion == null && kept != null && scoutReadyFresh(kept.builtAt) && kept.rules >= SCOUT_READY_RULES && readyFamily(kept) == wantFamily && kept.shows.isNotEmpty()) return@withLock kept
         val built = withTimeoutOrNull(BUILD_TIMEOUT_MS) {
             when {
                 ready?.occasion != null -> occasionMix(id, ready.occasion, wantFamily)
                 ready?.recipe != null -> recipeMix(id, local().getString(ready.nameRes), ready.recipe.copy(family = wantFamily), ready.years)
                 else -> ScoutMixRecipe.decode(kept?.recipe)?.let { recipeMix(id, name ?: kept?.name.orEmpty(), it.copy(family = wantFamily), null) }
             }
-        } ?: return@withLock kept
+        } ?: return@withLock kept?.takeIf { ready?.occasion == null && readyFamily(it) == wantFamily && it.shows.isNotEmpty() }
         val mix = kept?.let { built.copy(unwatchedOnly = it.unwatchedOnly, keepPlaying = it.keepPlaying) } ?: built
         if (store.profileId() != profileId) return@withLock null
         store.putReady(mix)
@@ -268,9 +270,7 @@ class ScoutReadyMixBuilder @Inject constructor(
     private suspend fun occasionMix(id: String, occasion: ScoutOccasion, family: Boolean): ScoutMix? = withContext(Dispatchers.Default) { occasionMixNow(id, occasion, family) }
 
     private suspend fun occasionMixNow(id: String, occasion: ScoutOccasion, family: Boolean): ScoutMix? {
-        val all = occasionEpisodes(occasion).filter { !family || it.suitsFamily() }
-        if (all.size < SCOUT_OCCASION_FEWEST) return null
-        val chosen = scoutOccasionChoice(all, family, scoutReadyWeekSeed())
+        val chosen = scoutOccasionSelection(occasion, occasionEpisodes(occasion), family, scoutReadyWeekSeed()) ?: return null
         val shows = chosen.values.map { list ->
             val first = list.first()
             ScoutMixShow(id = first.imdb, name = first.name, poster = first.poster, backdrop = first.backdrop, type = "series", imdbId = first.imdb)

@@ -451,14 +451,19 @@ internal fun EpisodeOptionsOverlay(
                             }
                         }
 
-                        Text(
-                            text = title,
-                            modifier = Modifier.align(title.contentTextDirection().toAbsoluteAlignment()),
-                            style = if (isNoneStyle) MaterialTheme.typography.displayLarge else titleStyle,
-                            color = textColor,
-                            maxLines = if (isNoneStyle) 3 else Int.MAX_VALUE,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        if (isNoneStyle) {
+                            com.nuvio.tv.ui.components.AutoScrollingText(
+                                text = title,
+                                modifier = Modifier.align(title.contentTextDirection().toAbsoluteAlignment()),
+                                style = MaterialTheme.typography.displayLarge,
+                                color = textColor,
+                                maxLines = 3,
+                                autoScrollEnabled = true
+                            )
+                        } else {
+                            Text(text = title, modifier = Modifier.align(title.contentTextDirection().toAbsoluteAlignment()),
+                                style = titleStyle, color = textColor)
+                        }
 
                         if (description.isNotBlank()) {
                             com.nuvio.tv.ui.components.AutoScrollingText(
@@ -470,7 +475,7 @@ internal fun EpisodeOptionsOverlay(
                                 }).copy(textDirection = description.contentTextDirection()),
                                 color = mutedTextColor,
                                 maxLines = if (isNoneStyle) 8 else Int.MAX_VALUE,
-                                autoScrollEnabled = true
+                                autoScrollEnabled = isNoneStyle
                             )
                         }
                     }

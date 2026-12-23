@@ -7,9 +7,44 @@ import com.nuvio.tv.core.util.parseEpisodeReleaseLocalDate
 import com.nuvio.tv.domain.model.Video
 import java.time.Clock
 import java.time.LocalDate
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
 
 object PlayerNextEpisodeRules {
+    internal fun ownsActiveEpisodeSearch(active: Boolean, activeKey: String?, requestedKey: String): Boolean =
+        active && activeKey != null && activeKey == requestedKey
+
+    // A press promotes the existing collector. If it has no usable answer yet,
+    // keep its original deadline and wait for that same collector to settle.
+    internal suspend fun awaitEpisodeSearch(
+        settled: Deferred<Unit>, advance: Deferred<Unit>, timeoutMs: Long,
+        promote: suspend () -> Unit
+    ) {
+        withTimeoutOrNull(timeoutMs) {
+            val pressed = select<Boolean> {
+                settled.onAwait { false }
+                advance.onAwait { true }
+            }
+            if (pressed && !settled.isCompleted) promote()
+            settled.await()
+        }
+    }
+
+    internal suspend fun countEpisodeDown(
+        advance: Deferred<Unit>, current: () -> Boolean, show: (Int) -> Unit
+    ) {
+        for (remaining in 3 downTo 1) {
+            if (!current() || advance.isCompleted) return
+            show(remaining)
+            withTimeoutOrNull(1_000L) { advance.await() }
+        }
+    }
+
+    internal fun reusableEpisodePayload(hasStreams: Boolean, error: String?, loading: Boolean) =
+        hasStreams && error == null && !loading
+
     enum class MixCardStep { KEEP, STOP_COUNTING, HIDE }
 
     /** Leaving the window hides the card until playback is back in it; rewinding inside the window only stops the count. */
@@ -69,10 +104,16 @@ object PlayerNextEpisodeRules {
         thresholdPercent: Float,
         thresholdMinutesBeforeEnd: Float
     ): Boolean {
-        // A duration below the current position is not a valid end-of-video signal.
-        if (durationMs > 0L && positionMs > durationMs + END_OF_VIDEO_EPSILON_MS) return false
+        // Invalid position, duration or threshold cannot authorize auto-advance.
+        if (durationMs <= 0L || positionMs < 0L ||
+            (positionMs > durationMs && positionMs - durationMs > END_OF_VIDEO_EPSILON_MS)) return false
+        if (thresholdMode == NextEpisodeThresholdMode.PERCENTAGE && !thresholdPercent.isFinite()) return false
+        if (thresholdMode == NextEpisodeThresholdMode.MINUTES_BEFORE_END && !thresholdMinutesBeforeEnd.isFinite()) return false
 
         val outroSegments = skipIntervals.filter { it.type in OUTRO_SEGMENT_TYPES }
+        if (outroSegments.any { !it.startTime.isFinite() || !it.endTime.isFinite() ||
+                it.startTime < 0.0 || it.endTime <= it.startTime ||
+                it.startTime * 1_000.0 >= durationMs || it.endTime * 1_000.0 > durationMs + END_OF_VIDEO_EPSILON_MS.toDouble() }) return false
 
         if (outroSegments.isNotEmpty()) {
             if (durationMs <= 0L) return false

@@ -43,6 +43,15 @@ class TrailerLinkExpiryTest {
 
     private val start = Instant.ofEpochSecond(1_800_000_000L)
 
+    @Test fun earliestExpiryWinsAcrossPathAndRepeatedQueryParameters() {
+        val url = "https://example.test/expire/1800000100/video?expire=1800000300&Expires=1800000200"
+        assertEquals(Instant.ofEpochSecond(1800000100), trailerUrlExpiresAt(url))
+        assertEquals(Instant.ofEpochSecond(1800000200),
+            trailerUrlExpiresAt("https://example.test/video?expire=1800000300&expires=1800000200"))
+        assertNull(trailerUrlExpiresAt("https://example.test/video#expire=1800000000"))
+        assertNull(trailerUrlExpiresAt("https://example.test/video?expire=1800000000junk"))
+    }
+
     @Before
     fun setUp() {
         mockkStatic(Log::class)

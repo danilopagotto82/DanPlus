@@ -22,6 +22,7 @@ internal fun AmbientModeSettingsRows(
     val settings = uiState.settings
     var showTimeoutDialog by remember { mutableStateOf(false) }
     var showCatalogsDialog by remember { mutableStateOf(false) }
+    var showVolumeDialog by remember { mutableStateOf(false) }
     val selectedCatalogs = settings.catalogKeys.filter { key -> uiState.catalogs.any { it.key == key } }
 
     SettingsToggleRow(
@@ -31,6 +32,20 @@ internal fun AmbientModeSettingsRows(
         onToggle = { viewModel.setEnabled(!settings.enabled) }
     )
     if (settings.enabled) {
+        SettingsToggleRow(
+            title = stringResource(R.string.danplus_ambient_trailers),
+            subtitle = stringResource(R.string.danplus_ambient_trailers_subtitle),
+            checked = settings.trailersEnabled,
+            onToggle = { viewModel.setTrailersEnabled(!settings.trailersEnabled) }
+        )
+        if (settings.trailersEnabled) {
+            SettingsActionRow(
+                title = stringResource(R.string.danplus_ambient_volume),
+                subtitle = stringResource(R.string.danplus_ambient_volume_subtitle),
+                value = stringResource(R.string.danplus_ambient_volume_percent, settings.trailerVolumePercent),
+                onClick = { showVolumeDialog = true }
+            )
+        }
         SettingsActionRow(
             title = stringResource(R.string.ambient_mode_timeout),
             subtitle = stringResource(R.string.ambient_mode_timeout_subtitle),
@@ -51,6 +66,23 @@ internal fun AmbientModeSettingsRows(
             },
             enabled = uiState.catalogs.isNotEmpty(),
             onClick = { showCatalogsDialog = true }
+        )
+    }
+
+    if (showVolumeDialog) {
+        SettingsSingleChoiceDialog(
+            title = stringResource(R.string.danplus_ambient_volume),
+            subtitle = stringResource(R.string.danplus_ambient_volume_subtitle),
+            options = AmbientModeSettings.TRAILER_VOLUME_OPTIONS.map { percent ->
+                SettingsPickerOption(percent, stringResource(R.string.danplus_ambient_volume_percent, percent))
+            },
+            selectedValue = settings.trailerVolumePercent,
+            onOptionSelected = { percent ->
+                viewModel.setTrailerVolume(percent)
+                showVolumeDialog = false
+            },
+            onDismiss = { showVolumeDialog = false },
+            maxHeight = 360.dp
         )
     }
 

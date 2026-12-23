@@ -123,8 +123,8 @@
     <string name="scout_family_suitable">Suitable for everyone</string>
     <string name="scout_for_you">For you</string>
     <string name="scout_details">Details</string>
-    <string name="scout_taste_titles">Titles</string>
-    <string name="scout_taste_shaping_short">Shaping your picks</string>
+    <string name="scout_taste_titles">Movies / Series</string>
+    <string name="scout_taste_shaping_short">What really shapes your picks</string>
     <string name="scout_mixes_coming_up">Coming up</string>
     <string name="scout_time_short">Short</string>
     <string name="scout_time_long">Long</string>
@@ -196,4 +196,10 @@
     <string name="scout_watched_yes">Yes</string>
     <string name="scout_watched_no">No</string>
     <string name="scout_watched_hidden_empty">Watched titles are hidden.</string>
+    <string name="scout_signature_history_title">My Profile</string>
+    <string name="scout_signature_history_sub">Your cinema profile</string>
+    <string name="scout_signature_ask">Ask AI</string>
+    <string name="scout_signature_genre_options">Genre options</string>
+    <string name="scout_signature_no_evidence">No identifiable titles yet.</string>
+    <string name="scout_signature_learn_empty">Rate a title from your recommendations when available.</string>
 </resources>

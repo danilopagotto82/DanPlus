@@ -25,6 +25,14 @@ class SkipIntroVisibilityRulesTest {
 
     private val intervals = listOf(intro)
 
+    @Test fun malformedRemoteIntervalsCannotAuthorizeSkip() {
+        val bad = listOf(intro.copy(startTime = -1.0), intro.copy(endTime = Double.POSITIVE_INFINITY),
+            intro.copy(startTime = Double.NaN), intro.copy(endTime = 5.0))
+        for (interval in bad) assertNull(findActiveSkipInterval(listOf(interval), 20_000L))
+        assertNull(findActiveSkipInterval(intervals, -1L))
+        assertEquals(intro, findActiveSkipInterval(bad + intro, 20_000L))
+    }
+
     // ── Interval matching (ViewModel) ──────────────────────────────────────
 
     @Test

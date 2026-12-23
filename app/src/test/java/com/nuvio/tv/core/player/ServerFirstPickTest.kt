@@ -28,6 +28,14 @@ class ServerFirstPickTest {
     }
 
     @Test
+    fun `restricted selection never substitutes the first rejected copy`() {
+        assertNull(serverFirstPick(listOf(big, homeHd), setOf("Home"), requireSelection = true) { null })
+        assertEquals(nas, serverFirstPick(listOf(homeHd, nas), linkedSetOf("Home", "NAS"), requireSelection = true) {
+            it.firstOrNull { candidate -> candidate.addonName == "NAS" }
+        })
+    }
+
+    @Test
     fun `servers are tried in list order and a server without the title is skipped`() {
         assertEquals(nas, serverFirstPick(listOf(big, nas), setOf("Home", "NAS")) { it.first() })
     }

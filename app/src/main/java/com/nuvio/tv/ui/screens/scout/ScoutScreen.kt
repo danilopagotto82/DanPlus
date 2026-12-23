@@ -64,7 +64,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -91,6 +95,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -100,6 +105,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -200,7 +206,9 @@ fun ScoutScreen(
     onOpenPerson: (id: Int, name: String, crew: Boolean) -> Unit,
     onOpenSlice: (sliceId: String) -> Unit,
     onAsk: (() -> Unit)?,
+    askHasKey: Boolean = false,
     startOnTaste: Boolean = false,
+    startOnHistory: Boolean = false,
     startOnMixes: Boolean = false,
     onPlayMix: (id: String) -> Unit = {},
     onOpenMix: (id: String) -> Unit = {},
@@ -230,11 +238,13 @@ fun ScoutScreen(
     val listEmojis = scoutProfile.profileId == activeId && scoutProfile.settings.listEmojis
     val requesters = remember { HashMap<String, FocusRequester>() }
     var choosing by rememberSaveable { mutableStateOf<String?>(null) }
-    var showThumbs by rememberSaveable { mutableStateOf(false) }
+    var showThumbs by rememberSaveable(activeId) { mutableStateOf(false) }
+    var tasteRatingFilter by remember(activeId) { mutableStateOf<ScoutRating?>(null) }
     var chosenGenre by rememberSaveable { mutableStateOf<String?>(null) }
     var confirmFresh by rememberSaveable { mutableStateOf(false) }
     var rating by remember { mutableStateOf<ScoutPick?>(null) }
     var discovery by remember { mutableStateOf<ScoutAudience?>(null) }
+    var tasteSection by rememberSaveable(activeId) { mutableStateOf(if (startOnHistory) "taste_history" else TAB_TASTE) }
     var mixesOpen by rememberSaveable { mutableStateOf(startOnMixes) }
     var mixesOpened by remember { mutableStateOf(false) }
     if (mixesOpen) mixesOpened = true
@@ -253,17 +263,23 @@ fun ScoutScreen(
 
     LaunchedEffect(Unit) {
         if (startOnTaste) {
-            viewModel.focusKey = TAB_TASTE
+            viewModel.focusKey = tasteSection
             viewModel.focusTab(ScoutTab.Taste)
         }
     }
     BackHandler(enabled = !showThumbs && !startOnTaste && state.tab == ScoutTab.Taste && !state.surprise && state.moreLike == null && !state.asking) { viewModel.leaveTaste() }
     LaunchedEffect(state.surprise, state.moreLike != null, state.asking, state.pinFor, showThumbs, state.tab == ScoutTab.Taste, mixesOpen) {
         if (state.pinFor != null || showThumbs || state.asking || mixesOpen) return@LaunchedEffect
-        val first = if (state.surprise) SCOUT_FOCUS_THREE_MORE else SCOUT_FOCUS_FOR_YOU
+        val profilePage = state.tab == ScoutTab.Taste && !state.surprise && state.moreLike == null
+        val first = when {
+            profilePage -> if (tasteSection == TAB_TASTE) TAB_TASTE else "taste_history"
+            state.surprise -> SCOUT_FOCUS_THREE_MORE
+            else -> SCOUT_FOCUS_FOR_YOU
+        }
         repeat(FOCUS_TRIES) {
             val target = requesters[viewModel.focusPending ?: viewModel.focusKey] ?: requesters[first]
-            if (target?.requestFocusAfterFrames() == true) {
+            if (target?.requestFocusAfterFrames() == true ||
+                (profilePage && target != requesters[first] && requesters[first]?.requestFocusAfterFrames() == true)) {
                 viewModel.focusPending = null
                 return@LaunchedEffect
             }
@@ -277,8 +293,10 @@ fun ScoutScreen(
     val tasteModel = if (tasteOpened) hiltViewModel<ScoutTasteViewModel>() else null
     val taste = tasteModel?.state?.collectAsStateWithLifecycle()?.value
 
-    if (showThumbs && taste != null && tasteModel != null) {
-        LaunchedEffect(taste.thumbs) { if (taste.thumbs == 0) showThumbs = false }
+    if (showThumbs && taste != null && tasteModel != null && taste.profile.profileId == activeId) {
+        LaunchedEffect(taste.profile.ratings, tasteRatingFilter) {
+            if (taste.profile.ratings.values.none { tasteRatingFilter == null || it.rating == tasteRatingFilter }) showThumbs = false
+        }
         Box(
             Modifier
                 .fillMaxSize()
@@ -286,7 +304,7 @@ fun ScoutScreen(
                 .padding(horizontal = NuvioTheme.spacing.screen.overscanHorizontal, vertical = NuvioTheme.spacing.screen.overscanVertical)
         ) {
             ScoutThumbsPage(
-                entries = taste.profile.ratings.values.sortedByDescending { it.ratedAt },
+                entries = taste.profile.ratings.values.filter { tasteRatingFilter == null || it.rating == tasteRatingFilter }.sortedByDescending { it.ratedAt },
                 onRate = { entry, chosen -> tasteModel.setRating(entry.title, chosen) }
             )
         }
@@ -332,14 +350,53 @@ fun ScoutScreen(
                 onLength = { choosing = CHOOSING_LENGTH },
                 onWho = { choosing = CHOOSING_WHO },
                 onTaste = onTaste,
+                tasteSection = tasteSection,
+                onSection = { tasteSection = it },
                 onOpenTaste = {
                     mixesOpen = false
+                    tasteSection = TAB_TASTE
                     if (onTaste) viewModel.leaveTaste() else viewModel.focusTab(ScoutTab.Taste)
                 },
                 mixesOn = mixesOpen,
                 onMixes = { mixesOpen = true }
             )
-            if (mixesOpen && readyState != null && readyModel != null) {
+            if (onTaste) {
+                BackHandler(enabled = tasteSection != TAB_TASTE && !startOnHistory) {
+                    tasteSection = TAB_TASTE
+                }
+            }
+            if (onTaste && tasteSection != TAB_TASTE) {
+                key(activeId) {
+                    com.nuvio.tv.ui.screens.settings.TasteHistory(
+                        summary = tasteSection == "taste_summary",
+                        onOpenTitle = onOpenTitle,
+                        modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = FOCUS_ROOM, vertical = 12.dp)
+                    )
+                }
+            } else if (onTaste && taste != null && tasteModel != null) {
+                androidx.compose.foundation.lazy.LazyColumn(
+                    Modifier.weight(1f).fillMaxWidth().padding(horizontal = FOCUS_ROOM),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    item {
+                        ScoutTasteHero(taste, ::focus, onStat = { rating ->
+                            if (tasteModel.canOpenTasteSnapshot(taste)) {
+                                if (rating == null) tasteSection = "taste_history"
+                                else { tasteRatingFilter = rating; showThumbs = true }
+                            }
+                        }, onGenre = { chosenGenre = it }, onOpenEvidence = { id, type ->
+                            if (tasteModel.canOpenTasteSnapshot(taste)) onOpenTitle(id, type)
+                        })
+                    }
+                    item {
+                        ScoutTasteBottom(taste, tasteModel, tasteTileHeight, tasteSlot, ::focus,
+                            onOpenTitle = { id, type -> if (tasteModel.canOpenTasteSnapshot(taste)) onOpenTitle(id, type) },
+                            onOpenPerson = { id, name, crew -> if (tasteModel.canOpenTasteSnapshot(taste)) onOpenPerson(id, name, crew) },
+                            onThumbs = { tasteRatingFilter = null; showThumbs = true },
+                            onStartFresh = { confirmFresh = true })
+                    }
+                }
+            } else if (mixesOpen && readyState != null && readyModel != null) {
                 val entry = { key: String -> requesters.getOrPut(key) { FocusRequester() } }
                 val play = { id: String -> readyModel.prepare(id) { onPlayMix(id) } }
                 val open = { id: String -> readyModel.prepare(id) { onOpenMix(id) } }
@@ -373,7 +430,6 @@ fun ScoutScreen(
                 contentAlignment = BiasAlignment(-1f, if (onTaste) TASTE_BLOCK_BIAS else HERO_BLOCK_BIAS)
             ) {
                 when {
-                    onTaste && taste != null -> ScoutTasteHero(taste, ::focus) { chosenGenre = it }
                     state.askBusy -> Text(stringResource(R.string.scout_question_thinking, stringResource(R.string.scout_title)), style = MaterialTheme.typography.titleLarge, color = NuvioTheme.colors.TextPrimary)
                     state.askFailure != null -> Text(stringResource(failureText(state.askFailure!!)), style = MaterialTheme.typography.titleLarge, color = NuvioTheme.colors.TextPrimary)
                     state.nothing -> Column(verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xxs)) {
@@ -422,7 +478,8 @@ fun ScoutScreen(
                     onToggleWatched = { viewModel.toggleShowWatched(watchDisplay) },
                     onSurprise = viewModel::surprise,
                     onAdvanced = { discovery = viewModel.discoveryAudience() },
-                    onAsk = onAsk?.let { { viewModel.openAsk() } },
+                    onAsk = onAsk?.let { open -> { if (askHasKey) viewModel.openAsk() else open() } },
+                    onOpenAsk = onAsk,
                     focus = ::focus
                 )
             }
@@ -449,25 +506,9 @@ fun ScoutScreen(
                     }
                 )
             }
-            if (onTaste && taste != null && tasteModel != null) {
-                Box(Modifier.height(tileHeight + NuvioTheme.spacing.md)) {
-                    ScoutTasteBottom(
-                        state = taste,
-                        viewModel = tasteModel,
-                        height = tasteTileHeight,
-                        slot = tasteSlot,
-                        focus = ::focus,
-                        onOpenTitle = onOpenTitle,
-                        onOpenPerson = onOpenPerson,
-                        onThumbs = { showThumbs = true },
-                        onStartFresh = { confirmFresh = true }
-                    )
-                }
-            } else {
                 ScoutPickRow(state, shownRow, watchDisplay.takeIf { appliesWatchFilter }, saved, tileHeight, ::focus, viewModel, onOpenTitle) { pick ->
                     posterOptions.controller.show(pick.toPreview(), null)
                 }
-            }
             }
             Spacer(Modifier.height(NuvioTheme.spacing.sm))
         }
@@ -492,7 +533,11 @@ fun ScoutScreen(
             viewModel.pressTime(it)
             choosing = null
         }, onDismiss = { choosing = null })
-        CHOOSING_WHO -> ScoutWhoDialog(state, profiles, pictures, activeId, viewModel, onDismiss = { choosing = null })
+        CHOOSING_WHO -> if (com.nuvio.tv.core.scout.FAMILY_MATCH_HOMOLOGATED) {
+            ScoutWhoDialog(state, profiles, pictures, activeId, viewModel, onDismiss = { choosing = null })
+        } else {
+            LaunchedEffect(Unit) { choosing = null }
+        }
     }
 
     rating?.takeIf { state.row.any { visible -> visible.key == it.key } }?.let { pick ->
@@ -609,10 +654,33 @@ private fun ScoutTopWords(
     onLength: () -> Unit,
     onWho: () -> Unit,
     onTaste: Boolean,
+    tasteSection: String,
+    onSection: (String) -> Unit,
     onOpenTaste: () -> Unit,
     mixesOn: Boolean,
     onMixes: () -> Unit
 ) {
+    if (onTaste) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically) {
+            ScoutProfileSectionBadge(
+                label = stringResource(R.string.scout_your_taste),
+                icon = Icons.Default.FavoriteBorder,
+                selected = tasteSection == TAB_TASTE,
+                modifier = focus(TAB_TASTE),
+                onClick = { onSection(TAB_TASTE) }
+            )
+            ScoutProfileSectionBadge(
+                label = stringResource(R.string.dp401_history),
+                icon = Icons.Default.History,
+                selected = tasteSection != TAB_TASTE,
+                modifier = focus("taste_history"),
+                onClick = { onSection("taste_history") }
+            )
+        }
+        return
+    }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         ScoutWatch.entries.forEach { watch ->
             ScoutWord(
@@ -625,26 +693,112 @@ private fun ScoutTopWords(
         if (com.nuvio.tv.domain.model.ScoutMixes.available) {
             ScoutWord(stringResource(R.string.scout_premix_word), onMixes, focus(WORD_MIXES), on = mixesOn)
         }
-        Spacer(Modifier.weight(1f))
         ScoutWord(stringResource(answers.time.labelRes), onLength, focus("word_length"), on = answers.time != ScoutTime.ANY)
-        ScoutWord(stringResource(R.string.scout_your_taste), onOpenTaste, focus(TAB_TASTE), on = onTaste)
-        val joined = profiles.filter { it.id in others }
-        val active = profiles.firstOrNull { it.id == activeId }
-        ScoutWord(
-            label = when {
-                joined.isEmpty() -> stringResource(R.string.scout_just_me)
-                joined.size == 1 -> stringResource(R.string.scout_who_and, joined.first().name)
-                else -> stringResource(R.string.scout_who_count, joined.size + 1)
-            },
-            onClick = onWho,
-            modifier = focus("word_who").padding(end = FOCUS_ROOM - NuvioTheme.spacing.md),
-            on = joined.isNotEmpty() || answers.family,
-            leading = {
-                (listOfNotNull(active) + joined).take(AVATARS_SHOWN).forEach { profile ->
-                    NuvioAvatar(AvatarModel(profile.id.toString(), profile.name, profile.avatarColorHex, pictures[profile.id]), NuvioTheme.spacing.xl)
+        Spacer(Modifier.weight(1f))
+        ScoutHistoryAccess(onClick = onOpenTaste, modifier = focus(TAB_TASTE))
+        if (com.nuvio.tv.core.scout.FAMILY_MATCH_HOMOLOGATED) {
+            val joined = profiles.filter { it.id in others }
+            val active = profiles.firstOrNull { it.id == activeId }
+            ScoutWord(
+                label = when {
+                    joined.isEmpty() -> stringResource(R.string.scout_just_me)
+                    joined.size == 1 -> stringResource(R.string.scout_who_and, joined.first().name)
+                    else -> stringResource(R.string.scout_who_count, joined.size + 1)
+                },
+                onClick = onWho,
+                modifier = focus("word_who").padding(end = FOCUS_ROOM - NuvioTheme.spacing.md),
+                on = joined.isNotEmpty() || answers.family,
+                leading = {
+                    (listOfNotNull(active) + joined).take(AVATARS_SHOWN).forEach { profile ->
+                        NuvioAvatar(AvatarModel(profile.id.toString(), profile.name, profile.avatarColorHex, pictures[profile.id]), NuvioTheme.spacing.xl)
+                    }
                 }
+            )
+        }
+    }
+}
+
+/** Personal profile navigation is independent of the recommendation filters. */
+@Composable
+internal fun ScoutProfileSectionBadge(
+    label: String,
+    icon: ImageVector,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val gold = Color(0xFFD4AF37)
+    val champagne = Color(0xFFF3E5AB)
+    val shape = RoundedCornerShape(12.dp)
+    val isSelected = selected
+    val surface = if (selected) Color(0xFF302A20) else Color(0xFF151D2E)
+    Card(
+        onClick = onClick,
+        modifier = modifier.widthIn(min = 144.dp)
+            .semantics { this.selected = isSelected },
+        shape = CardDefaults.shape(shape = shape),
+        colors = CardDefaults.colors(containerColor = surface, focusedContainerColor = Color(0xFF26334B)),
+        border = CardDefaults.border(
+            border = Border(androidx.compose.foundation.BorderStroke(1.dp,
+                if (selected) gold else Color(0xFF455164)), shape = shape),
+            focusedBorder = Border(androidx.compose.foundation.BorderStroke(2.dp, champagne), shape = shape)
+        ),
+        scale = CardDefaults.scale(focusedScale = 1f, pressedScale = 1f)
+    ) {
+        Row(Modifier.heightIn(min = 40.dp).padding(horizontal = 14.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, Modifier.size(18.dp), tint = if (selected) gold else champagne)
+            Text(label, style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold, color = if (selected) champagne else Color(0xFFE5E7EB),
+                maxLines = 1)
+        }
+    }
+}
+
+/** Signature shortcut: same Taste destination, compact gold clock and two-line label. */
+@Composable
+private fun ScoutHistoryAccess(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val gold = Color(0xFFD4AF37)
+    val champagne = Color(0xFFF3E5AB)
+    val shape = RoundedCornerShape(12.dp)
+    var focused by remember { mutableStateOf(false) }
+    Card(
+        onClick = onClick,
+        modifier = modifier.padding(start = 6.dp, end = 4.dp)
+            .onFocusChanged { focused = it.isFocused },
+        shape = CardDefaults.shape(shape = shape),
+        colors = CardDefaults.colors(
+            containerColor = Color(0xFF151D2E),
+            focusedContainerColor = Color(0xFF302A20)
+        ),
+        border = CardDefaults.border(
+            border = Border(androidx.compose.foundation.BorderStroke(1.dp, gold), shape = shape),
+            focusedBorder = Border(androidx.compose.foundation.BorderStroke(2.dp, champagne), shape = shape)
+        ),
+        scale = CardDefaults.scale(focusedScale = 1f, pressedScale = 1f)
+    ) {
+        Row(
+            modifier = Modifier
+                .background(Brush.horizontalGradient(
+                    listOf(Color(0xFF342D20), Color(0xFF151D2E))
+                ), shape)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Default.History, null, Modifier.size(24.dp),
+                tint = if (focused) champagne else gold)
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(stringResource(R.string.scout_signature_history_title),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold, color = champagne, maxLines = 1)
+                Text(stringResource(R.string.scout_signature_history_sub),
+                    style = MaterialTheme.typography.labelSmall, color = Color(0xFFCAC6BE),
+                    maxLines = 1)
             }
-        )
+            Icon(Icons.Default.KeyboardArrowRight, null, Modifier.size(16.dp), tint = gold)
+        }
     }
 }
 
@@ -799,6 +953,7 @@ private fun ScoutMoodLine(
     onSurprise: () -> Unit,
     onAdvanced: () -> Unit,
     onAsk: (() -> Unit)?,
+    onOpenAsk: (() -> Unit)?,
     focus: (String) -> Modifier
 ) {
     val otherTitle = when {
@@ -861,6 +1016,15 @@ private fun ScoutMoodLine(
                         modifier = focus("ask"),
                         compact = true,
                         icon = { Icon(Icons.Default.Mic, null, Modifier.size(18.dp)) }
+                    )
+                }
+                if (onOpenAsk != null) {
+                    ScoutChip(
+                        label = stringResource(R.string.scout_signature_ask),
+                        onClick = onOpenAsk,
+                        modifier = focus("ask_full"),
+                        compact = true,
+                        icon = { Icon(Icons.Default.QuestionAnswer, null, Modifier.size(18.dp)) }
                     )
                 }
                 ScoutChip(

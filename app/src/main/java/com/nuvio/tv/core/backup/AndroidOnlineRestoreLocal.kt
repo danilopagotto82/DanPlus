@@ -44,9 +44,18 @@ internal class AndroidOnlineRestoreLocal @Inject constructor(
         rolledBack
     }
 
-    suspend fun apply(binding: RestoreBinding, entries: List<BackupEntry>, current: () -> Unit) {
+    suspend fun apply(binding: RestoreBinding, entries: List<BackupEntry>, current: () -> Unit,
+                      expectedVisual: List<BackupEntry> = emptyList()) {
+        require(entries.all(BackupCatalog::newRestoreAllowed))
         val changes = entries.mapNotNull { incoming ->
             val before = read(incoming)
+            if (incoming.kind == BackupStoreKind.PROFILE_STORE && incoming.store == "collections" &&
+                "collections_json" in incoming.values) {
+                requireCollectionBackupCompatible(before.values["collections_json"], incoming.values["collections_json"])
+            }
+            expectedVisual.singleOrNull {
+                it.kind == incoming.kind && it.store == incoming.store && it.profileId == incoming.profileId
+            }?.let { check(before == it) { "Visual settings changed before transfer" } }
             require(incoming.kind != BackupStoreKind.PREFS || incoming.values.values.none { it is BackupValue.Precise })
             val after = when (incoming.kind) {
                 BackupStoreKind.PROTECTED -> {
@@ -77,6 +86,7 @@ internal class AndroidOnlineRestoreLocal @Inject constructor(
                 OnlineRestoreWindow.quarantine()
                 throw OnlineBackupRollbackFailed()
             }
+            if (error is kotlinx.coroutines.CancellationException) throw error
             if (error is OnlineBackupDenied || error is OnlineBackupExistingSession || error is OnlineBackupTooLarge) throw error
             throw OnlineBackupRestoreFailed()
         }
@@ -152,10 +162,16 @@ internal class AndroidOnlineRestoreLocal @Inject constructor(
                             OnlineBackupDocument.isRealDebridSession(live["real_debrid_api_key"])) {
                             throw OnlineBackupExistingSession()
                         }
+                        val collectionKey = stringPreferencesKey("collections_json")
+                        val collectionChange = desired.kind == BackupStoreKind.PROFILE_STORE && desired.store == "collections"
+                        val oldCollections = if (collectionChange) prefs[collectionKey] else null
                         for (key in keys) {
                             val value = desired.values[key]
                             if (value == null) prefs.remove(stringPreferencesKey(key))
                             else prefs.putBackupValue(key, value)
+                        }
+                        if (collectionChange && oldCollections != prefs[collectionKey]) {
+                            com.nuvio.tv.data.local.CollectionLocalVersioning.advance(prefs)
                         }
                     }
                 }

@@ -37,6 +37,13 @@ class FocusDockLanguageTest {
         assertNull(focusDockLogoPath(logos.dropLast(1), "pt-BR"))
     }
 
+    @Test fun rejectsUnsafeLocalizedLogoAndUsesOriginal() {
+        val logos = listOf(TmdbImage("https://invalid.example/logo.png", "pt", "BR"),
+            TmdbImage("/../bad.png", "pt", "BR"), TmdbImage("/original.png", "ja"))
+        assertEquals("/original.png", focusDockLogoPath(logos, "ja"))
+        assertNull(focusDockLogoPath(logos, "en"))
+    }
+
     @Test fun talkShowsOnlyExcludeExplicitGuestCredits() {
         assertTrue(isTalkShowGuestCredit(listOf(10767), "Self - Guest"))
         assertFalse(isTalkShowGuestCredit(listOf(10767), "Host"))

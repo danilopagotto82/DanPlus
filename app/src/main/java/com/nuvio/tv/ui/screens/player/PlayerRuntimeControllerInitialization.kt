@@ -352,6 +352,7 @@ private fun PlayerRuntimeController.startPlaybackThroughAfrGates(
     callPlay: Boolean
 ) {
     if (!setPlayWhenReady && !callPlay) return
+    if (!restrictedTracksMatch(player.currentTracks)) return
     if (afrTrackSwitchInFlight) return
     // Every start stands down during the settle wait, also the READY that follows an early first frame;
     // the settle job starts playback when it ends.
@@ -406,6 +407,7 @@ internal fun PlayerRuntimeController.initializePlayer(
     startPaused: Boolean = false,
     startPositionMs: Long? = null
 ) {
+    if (!permitsRestrictedPlayback(url, headers)) return
     if (url.isEmpty()) {
         _uiState.update { it.copy(error = context.getString(R.string.player_error_no_stream_url), showLoadingOverlay = false) }
         return
@@ -425,7 +427,8 @@ internal fun PlayerRuntimeController.initializePlayer(
     scope.launch {
         if (initializationGeneration != playbackRecoveryGate.generation) return@launch
         try {
-            val discSource = BlurayPlaylistResolver.locate(url)?.let { location ->
+            val discLocation = if (hasRestrictedFilmCut) null else BlurayPlaylistResolver.locate(url)
+            val discSource = discLocation?.let { location ->
                 prepareDiscPlayback(location, url, headers, initializationGeneration, startPaused, startPositionMs)
                     ?: return@launch
             }
@@ -509,8 +512,18 @@ internal fun PlayerRuntimeController.initializePlayer(
                 Log.i(PlayerRuntimeController.TAG, "TUNNEL_AV_SYNC: saved dead-clock memo expired for $expiredTunnelStalls")
             }
             val playerSettings = effectivePlayerSettings()
+            if (hasRestrictedFilmCut && (playerSettings.playerPreference != com.nuvio.tv.data.local.PlayerPreference.INTERNAL ||
+                    playerSettings.internalPlayerEngine != InternalPlayerEngine.EXOPLAYER ||
+                    (overrideInternalPlayerEngine != null && overrideInternalPlayerEngine != InternalPlayerEngine.EXOPLAYER))) {
+                _uiState.update { it.copy(error = context.getString(R.string.film_cut_source_unavailable), showLoadingOverlay = false) }
+                return@launch
+            }
+            if (hasCinemaRoute && !playbackProfileCurrent()) {
+                _uiState.update { it.copy(error = context.getString(R.string.cinema_preset_stale), showLoadingOverlay = false) }
+                return@launch
+            }
             if (initializationGeneration != playbackRecoveryGate.generation ||
-                (languageChoice.usesSessionTracks && !playbackProfileCurrent())
+                ((languageChoice.usesSessionTracks || hasRestrictedFilmCut) && !playbackProfileCurrent())
             ) return@launch
             currentPlayerSettingsForReport = playerSettings
             com.nuvio.tv.core.report.PlaybackRecorder.begin(context, playerSettings.reportRecorderEnabled)
@@ -601,7 +614,10 @@ internal fun PlayerRuntimeController.initializePlayer(
                 message = context.getString(R.string.player_loading_detecting_format)
             )
 
-            if (discSource == null) {
+            if (hasRestrictedFilmCut) {
+                // The pinned progressive source sniffs the container without a redirecting MIME probe.
+                currentStreamMimeType = null
+            } else if (discSource == null) {
                 resolveCurrentStreamMimeType(url, headers)
             } else {
                 currentStreamMimeType = MimeTypes.VIDEO_MP2T
@@ -1878,7 +1894,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                         "vodCache=${mediaSourceFactory.vodCacheEnabled} tunneling=$isTunnelingActiveForCurrentPlayback"
                 playbackAnalyticsDiagnostics.recordRawEventLine(playerInitLine)
                 TtffTrace.mirror(playerInitLine)
-                if (discSource == null) {
+                if (discSource == null && !hasRestrictedFilmCut) {
                     noteSpeedupHint(url)
                     armStartCushion(url)
                 }
@@ -1908,9 +1924,11 @@ internal fun PlayerRuntimeController.initializePlayer(
                     mimeTypeOverride = currentStreamMimeType,
                     audioDelayUsProvider = audioDelayUs::get,
                     mediaMetadata = buildMediaSessionMetadata(),
-                    cacheKey = currentStreamCacheKey
+                    cacheKey = currentStreamCacheKey,
+                    restrictedFilmCut = hasRestrictedFilmCut
                 )
 
+                if (!permitsRestrictedPlayback(url, headers)) return@launch
                 if (initialResumePosition > 0L || startPositionMs != null || carriedOver != null) {
                     setMediaSource(initialMediaSource, initialResumePosition)
                     clearPendingInitialResumePosition()
@@ -1924,7 +1942,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                     message = context.getString(R.string.player_loading_starting)
                 )
                 // The thumbnails screen comes up from an index read early: the film opens when it ends.
-                val deferOpen = discSource == null && partyBridge?.inParty != true &&
+                val deferOpen = !hasRestrictedFilmCut && discSource == null && partyBridge?.inParty != true &&
                     com.nuvio.tv.core.player.thumbnail.SeekThumbnails.takeDeferredOpen()
                 if (!deferOpen) scheduleStartupWatchdog()
                 val isTunneledPlayback = isTunnelingActiveForCurrentPlayback
@@ -1964,6 +1982,13 @@ internal fun PlayerRuntimeController.initializePlayer(
                         newPosition: Player.PositionInfo,
                         reason: Int
                     ) {
+                        if (_exoPlayer === this@apply && currentExoPlayerListener === this) {
+                            replayObservation?.takeIf { it.player === this@apply }?.evidence?.let { evidence ->
+                                if (reason == Player.DISCONTINUITY_REASON_SEEK ||
+                                    reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) evidence.discontinuity()
+                                else evidence.unexpectedDiscontinuity()
+                            }
+                        }
                         if (isReleasingPlayer || isStaleDiscCallback() || reason != Player.DISCONTINUITY_REASON_SEEK) return
                         com.nuvio.tv.core.report.PlaybackRecorder.seek(oldPosition.positionMs, newPosition.positionMs)
                         // Holding the seek button emits a discontinuity per step, and reading the
@@ -1986,7 +2011,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                     }
 
                     override fun onPlaybackStateChanged(playbackState: Int) {
-                        if (isReleasingPlayer || isStaleDiscCallback()) return
+                        if (isReleasingPlayer || currentExoPlayerListener !== this || isStaleDiscCallback()) return
                         if (playbackState == Player.STATE_ENDED && returnToDiscFeature(discSource?.extraTicket)) return
                         logScrobbleDiagnostic(
                             "exo_playback_state",
@@ -2093,6 +2118,11 @@ internal fun PlayerRuntimeController.initializePlayer(
                         }
 
                         if (playbackState == Player.STATE_READY) {
+                            if (!restrictedTracksMatch(currentTracks)) {
+                                this@apply.stop()
+                                _uiState.update { it.copy(error = context.getString(R.string.film_cut_source_unavailable), showLoadingOverlay = false) }
+                                return
+                            }
                             // The placeholder byte floor acts here -- content-length is stable at
                             // READY. The duration backstop is deferred to the progress tick
                             // (see rejectPlaceholderStream). Returning skips autoplay for a
@@ -2168,16 +2198,19 @@ internal fun PlayerRuntimeController.initializePlayer(
                                         callPlay = action.callPlay
                                     )
                                     afrSettleHoldPending = false
-                                    finishLoadingDiagnostics("first_frame_ready")
-                                    currentDiagnostics = recordFirstFrameDiagnostics(this@apply, currentDiagnostics, playerSettings)
-                                    _uiState.update {
-                                        it.copy(
-                                            showLoadingOverlay = false,
-                                            loadingMessage = null,
-                                            sourceFailoverNotice = null,
-                                            loadingProgress = if (it.loadingProgress != null) 1f else null,
-                                            showPlayerEngineSwitchInfo = false
-                                        )
+                                    // During failover a tunneled READY still needs actual playback progress.
+                                    if (sourceFailoverWindow == null) {
+                                        finishLoadingDiagnostics("first_frame_ready")
+                                        currentDiagnostics = recordFirstFrameDiagnostics(this@apply, currentDiagnostics, playerSettings)
+                                        _uiState.update {
+                                            it.copy(
+                                                showLoadingOverlay = false,
+                                                loadingMessage = null,
+                                                sourceFailoverNotice = null,
+                                                loadingProgress = if (it.loadingProgress != null) 1f else null,
+                                                showPlayerEngineSwitchInfo = false
+                                            )
+                                        }
                                     }
                                 }
                                 is PlayerStartupPlaybackPolicy.ReadyAction.ColdStartPrime -> {
@@ -2237,9 +2270,13 @@ internal fun PlayerRuntimeController.initializePlayer(
                                 val endDiagnostics = currentDiagnostics
                                 lastPlaybackDiagnosticsForReport = endDiagnostics
                                 scope.launch {
-                                    runCatching { playerSettingsDataStore.setLastPlaybackDiagnostics(endDiagnostics) }
+                                    runCatching { persistPlaybackDiagnostics(endDiagnostics) }
                                 }
                             }
+                            // The replay log is independent of legacy progress and trackers.
+                            if (_exoPlayer === this@apply && currentExoPlayerListener === this &&
+                                initializationGeneration == playbackRecoveryGate.generation)
+                                finishReplayExo(this@apply)
                             // Marks watched + auto-play next only for real episode finishes;
                             // short debrid/error placeholders are ignored (see #2819).
                             handleNaturalPlaybackEnded()
@@ -2296,6 +2333,11 @@ internal fun PlayerRuntimeController.initializePlayer(
 
                     override fun onTracksChanged(tracks: Tracks) {
                         if (isStaleDiscCallback()) return
+                        if (hasRestrictedFilmCut && isPlaying && !restrictedTracksMatch(tracks)) {
+                            this@apply.stop()
+                            _uiState.update { it.copy(error = context.getString(R.string.film_cut_source_unavailable), showLoadingOverlay = false) }
+                            return
+                        }
                         updateAvailableTracks(tracks)
                     }
 
@@ -2322,9 +2364,21 @@ internal fun PlayerRuntimeController.initializePlayer(
                     }
 
                     override fun onRenderedFirstFrame() {
-                        if (isReleasingPlayer || _exoPlayer !== this@apply || isStaleDiscCallback()) return
+                        if (isReleasingPlayer || currentExoPlayerListener !== this || _exoPlayer !== this@apply || isStaleDiscCallback()) return
+                        if (placeholderRejectedForCurrentStream || (sourceFailoverWindow != null && !feedbackOwnerCurrent())) return
+                        if (discSource == null && !com.nuvio.tv.core.formatcheck.FormatCheckSession.active &&
+                            isFilmOrEpisode(contentType, currentSeason, currentEpisode)) {
+                            val decoded = PlaceholderStreamPolicy.evaluate(null, this@apply.duration,
+                                expectedRuntimeMinutes?.let { it * 60_000L })
+                            if (decoded is PlaceholderStreamPolicy.Verdict.Reject) {
+                                rejectPlaceholderStream(decoded)
+                                return
+                            }
+                        }
                         tunneledFirstFrameAssumed = false
-                        if (discSource?.extraTicket == null) {
+                        val recoveryAccepted = discSource != null || !isFilmOrEpisode(contentType, currentSeason, currentEpisode) ||
+                            PlayerStartupPlaybackPolicy.acceptsRecoveryFrame(true, false, isPlaceholderPlayback(), this@apply.duration, false)
+                        if (discSource?.extraTicket == null && recoveryAccepted) {
                             sourceSwitchStartPositionMs = null
                             finishSourceFailover()
                         }
@@ -2370,6 +2424,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                         }
                         refreshStableProgressResetGate()
                         cancelFirstFrameWatchdog()
+                        if (!recoveryAccepted && sourceFailoverWindow != null) return
                         _uiState.update {
                             it.copy(
                                 showLoadingOverlay = false,
@@ -2749,7 +2804,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                         )
                         scope.launch {
                             runCatching {
-                                playerSettingsDataStore.setLastPlaybackDiagnostics(errorDiagnostics)
+                                persistPlaybackDiagnostics(errorDiagnostics)
                             }
                         }
 
@@ -2787,6 +2842,8 @@ internal fun PlayerRuntimeController.initializePlayer(
                     }
                 }
                 currentExoPlayerListener = exoPlayerListenerForStream
+                if (discSource == null) beginReplayExo(this@apply, initializationGeneration)
+                else replayObservation = null
                 addListener(exoPlayerListenerForStream)
 
                 currentExoAnalyticsListener?.let { staleListener -> removeAnalyticsListener(staleListener) }
@@ -3256,7 +3313,7 @@ internal fun PlayerRuntimeController.initializePlayer(
                 httpStatus = null
             )
             scope.launch {
-                runCatching { playerSettingsDataStore.setLastPlaybackDiagnostics(diagnostics) }
+                runCatching { persistPlaybackDiagnostics(diagnostics) }
             }
             _uiState.update {
                 it.copy(
@@ -4681,7 +4738,7 @@ private fun PlayerRuntimeController.recordFirstFrameDiagnostics(
     lastPlaybackDiagnosticsForReport = finalDiagnostics
     scope.launch {
         runCatching {
-            playerSettingsDataStore.setLastPlaybackDiagnostics(finalDiagnostics)
+            persistPlaybackDiagnostics(finalDiagnostics)
         }
     }
     return finalDiagnostics

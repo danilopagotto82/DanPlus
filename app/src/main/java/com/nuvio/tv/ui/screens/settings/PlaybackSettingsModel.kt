@@ -43,6 +43,16 @@ internal fun visiblePlaybackSections(settings: PlayerSettings): List<PlaybackSec
         section != PlaybackSection.BUFFER_NETWORK || settings.usesExoPlayerEngine
     }
 
+/** Visual presentation order only. Keep the canonical engine eligibility filter untouched. */
+internal fun signaturePlaybackSections(settings: PlayerSettings): List<PlaybackSection> {
+    val visible = visiblePlaybackSections(settings)
+    return listOf(PlaybackSection.PLAYER, PlaybackSection.STREAM_SELECTION,
+        PlaybackSection.UP_NEXT, PlaybackSection.SKIP_SEGMENTS,
+        PlaybackSection.AUDIO, PlaybackSection.SUBTITLES, PlaybackSection.VIDEO,
+        PlaybackSection.PLAYER_INTERFACE, PlaybackSection.REMOTE_BUTTONS,
+        PlaybackSection.BUFFER_NETWORK, PlaybackSection.P2P).filter { it in visible }
+}
+
 internal val PlayerSettings.usesExoPlayerEngine: Boolean
     get() = internalPlayerEngine == InternalPlayerEngine.EXOPLAYER ||
         internalPlayerEngine == InternalPlayerEngine.AUTO

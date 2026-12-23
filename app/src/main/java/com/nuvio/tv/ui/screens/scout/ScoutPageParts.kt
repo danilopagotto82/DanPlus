@@ -316,12 +316,11 @@ internal fun ScoutWideTile(
             }
             corner?.invoke(this)
             Column(Modifier.align(Alignment.BottomStart).padding(NuvioTheme.spacing.md)) {
-                Text(
+                com.nuvio.tv.ui.components.FocusMarqueeText(
                     text = title,
+                    focused = focused,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = NuvioTheme.colors.TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    color = NuvioTheme.colors.TextPrimary
                 )
                 if (!line.isNullOrBlank()) {
                     Text(
@@ -372,12 +371,11 @@ internal fun ScoutOptionRow(
             horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
         ) {
             leading?.invoke()
-            Text(
+            com.nuvio.tv.ui.components.FocusMarqueeText(
                 text = label,
+                focused = focused,
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (!v2 && focused) NuvioTheme.colors.OnSecondary else NuvioTheme.colors.TextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
             note?.let {

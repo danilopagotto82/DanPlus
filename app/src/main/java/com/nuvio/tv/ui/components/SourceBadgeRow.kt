@@ -9,6 +9,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -27,6 +28,10 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Icon
@@ -35,6 +40,9 @@ import com.nuvio.tv.R
 import com.nuvio.tv.core.debrid.DirectDebridStreamFilter
 import com.nuvio.tv.core.stream.SourcePrefetchPhase
 import com.nuvio.tv.core.stream.SourcePrefetchSignal
+import com.nuvio.tv.core.stream.SourcePrefetchPriority
+import com.nuvio.tv.data.local.StreamAutoPlayMode
+import java.util.Locale
 import com.nuvio.tv.core.stream.showsReadyTick
 import com.nuvio.tv.ui.theme.NuvioTheme
 import com.nuvio.tv.domain.model.DebridStreamAudioChannel
@@ -43,57 +51,108 @@ import com.nuvio.tv.domain.model.DebridStreamQuality
 import com.nuvio.tv.domain.model.DebridStreamResolution
 import com.nuvio.tv.domain.model.DebridStreamVisualTag
 
-/**
- * The details-page source line (fork feature): parsed badges for the
- * locally ranked auto-play winner, a spinner while searching,
- * and a green tick once the link is usable, or once the source is picked with
- * the badges hidden. Renders nothing when [signal] is
- * null (MANUAL mode, or no target).
- *
- * Badge order per the signed row rules: resolution, source, one video-tech
- * badge (DV wins), audio codec, Atmos, channels, then the release-group chip.
- */
+private val SignatureGold = Color(0xFFE0C183)
+
 @Composable
 fun SourceBadgeRow(
     signal: SourcePrefetchSignal?,
     modifier: Modifier = Modifier,
     badgeHeight: androidx.compose.ui.unit.Dp = 22.dp
 ) {
-    if (signal == null || signal.phase == SourcePrefetchPhase.EMPTY) return
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(9.dp)
-    ) {
-        when (signal.phase) {
-            SourcePrefetchPhase.SEARCHING -> {
-                SourceLineSpinner()
-                Text(
-                    text = stringResource(R.string.details_source_line_searching),
-                    fontSize = 13.sp,
-                    color = Color.White.copy(alpha = 0.55f)
-                )
-            }
-            SourcePrefetchPhase.RANKED, SourcePrefetchPhase.READY -> {
-                if (signal.showsReadyTick) {
-                    Icon(
-                        imageVector = Icons.Default.CheckCircle,
-                        contentDescription = null,
-                        tint = NuvioTheme.colors.Success,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    if (signal.badgesHidden) {
-                        Text(
-                            text = stringResource(R.string.details_source_line_ready),
-                            fontSize = 13.sp,
-                            color = Color.White.copy(alpha = 0.55f)
-                        )
-                    }
+    if (signal == null) return
+    val phaseLabel = when (signal.phase) {
+        SourcePrefetchPhase.SEARCHING -> R.string.details_source_line_searching
+        SourcePrefetchPhase.AWAITING_LANGUAGE -> R.string.details_source_signature_language
+        SourcePrefetchPhase.RANKED -> R.string.details_source_signature_ranked
+        SourcePrefetchPhase.READY -> R.string.details_source_line_ready
+        SourcePrefetchPhase.EMPTY -> R.string.details_source_signature_empty
+        SourcePrefetchPhase.UNAVAILABLE -> R.string.details_source_signature_unavailable
+        SourcePrefetchPhase.TIMED_OUT -> R.string.details_source_signature_timeout
+    }
+    val showDetails = !signal.badgesHidden &&
+        (signal.phase == SourcePrefetchPhase.RANKED || signal.phase == SourcePrefetchPhase.READY)
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.padding(start = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Image(
+                painterResource(R.drawable.danplus_brand_mark),
+                contentDescription = null,
+                modifier = Modifier.size(21.dp).padding(1.dp),
+                contentScale = ContentScale.Fit
+            )
+            Text(stringResource(R.string.details_source_signature), color = SignatureGold, fontSize = 13.sp)
+        }
+        if (!signal.badgesHidden) {
+            signal.priority?.let { priority ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(stringResource(R.string.details_source_signature_choice), color = Color(0xFF8BCBFA), fontSize = 12.sp, maxLines = 1)
+                    Text(priorityText(priority), modifier = Modifier.weight(1f, fill = false),
+                        color = Color.White.copy(alpha = .88f), fontSize = 12.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                SourceBadges(signal.facts, signal.badges, badgeHeight, signal.fileSizeBytes)
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            when {
+                signal.phase == SourcePrefetchPhase.SEARCHING -> SourceLineSpinner()
+                signal.showsReadyTick -> Icon(Icons.Default.CheckCircle, contentDescription = null,
+                    tint = NuvioTheme.colors.Success, modifier = Modifier.size(14.dp))
+            }
+            Text(
+                text = if (showDetails) stringResource(R.string.details_source_signature_selected) else stringResource(phaseLabel),
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                fontSize = 12.sp,
+                color = if (showDetails) Color(0xFF83DFA2) else Color.White.copy(alpha = .85f),
+                maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+            if (showDetails && (signal.facts != null || signal.badges.isNotEmpty() || signal.fileSizeBytes != null)) {
+                SourceBadges(signal.facts, signal.badges, minOf(badgeHeight, 19.dp), signal.fileSizeBytes, signal.confirmedCache)
             }
         }
     }
+}
+
+@Composable
+private fun priorityText(priority: SourcePrefetchPriority): String {
+    val mode = stringResource(when (priority.mode) {
+        StreamAutoPlayMode.MANUAL -> R.string.details_source_signature_manual
+        StreamAutoPlayMode.FIRST_STREAM -> R.string.details_source_signature_first
+        StreamAutoPlayMode.REGEX_MATCH -> R.string.details_source_signature_regex
+        StreamAutoPlayMode.QUALITY_RANK -> R.string.details_source_signature_quality
+    })
+    val values = mutableListOf(mode)
+    if (priority.prefersCache) values += stringResource(R.string.details_source_signature_cache)
+    val preferences = priority.preferences.takeIf { priority.mode == StreamAutoPlayMode.QUALITY_RANK }
+    val sourceAudio = preferences?.preferredLanguages?.firstOrNull()?.code
+    val sourceSubtitles = preferences?.preferredSubtitleLanguages?.firstOrNull()
+    if (preferences != null) {
+        preferences.preferredResolutions.firstOrNull {
+            it !in preferences.excludedResolutions && it != DebridStreamResolution.UNKNOWN &&
+                (preferences.requiredResolutions.isEmpty() || it in preferences.requiredResolutions)
+        }?.let { values += it.label }
+        preferences.preferredQualities.firstOrNull {
+            it !in preferences.excludedQualities && it != DebridStreamQuality.UNKNOWN &&
+                (preferences.requiredQualities.isEmpty() || it in preferences.requiredQualities)
+        }?.let { values += it.label }
+    }
+    (sourceAudio ?: priority.audioLanguage)?.let(::sourceLanguageLabel)?.let {
+        values += stringResource(R.string.details_source_signature_audio, it)
+    }
+    (sourceSubtitles ?: priority.subtitleLanguage)?.let(::sourceLanguageLabel)?.let {
+        values += stringResource(R.string.details_source_signature_subtitles, it)
+    }
+    return values.joinToString(" \u00b7 ")
+}
+
+private val sourceLanguageCode = Regex("[a-z]{2,3}(?:-[a-z]{2,4})?(?:-[a-z]{2})?")
+
+internal fun sourceLanguageLabel(value: String): String? {
+    val tag = value.lowercase(Locale.ROOT).replace('_', '-')
+    if (tag in setOf("off", "none", "und", "auto") || !sourceLanguageCode.matches(tag)) return null
+    return Locale.forLanguageTag(tag).toLanguageTag().takeUnless { it == "und" }?.uppercase(Locale.ROOT)
 }
 
 @Composable
@@ -101,25 +160,27 @@ private fun SourceBadges(
     facts: DirectDebridStreamFilter.StreamFacts?,
     fusionBadges: List<com.nuvio.tv.domain.model.StreamBadge>,
     badgeHeight: androidx.compose.ui.unit.Dp,
-    fileSizeBytes: Long?
+    fileSizeBytes: Long?,
+    confirmedCache: Boolean
 ) {
-    val useFusion = fusionBadges.isNotEmpty()
+    val importedLabels = fusionBadges.mapNotNull { sourceBadgeLabel(it.name, confirmedCache) }
+    val useFusion = importedLabels.isNotEmpty()
     val resources = if (useFusion) emptyList() else facts?.let(::sourceBadgeResources).orEmpty()
-    val group = facts?.releaseGroup.orEmpty()
+    val group = facts?.releaseGroup?.let { sourceBadgeLabel(it) }.orEmpty()
     val hasChip = group.isNotBlank()
     val size = fileSizeBytes?.takeIf { it > 0 }
     val tailCount = (if (hasChip) 1 else 0) + (if (size != null) 1 else 0)
     Layout(
         content = {
             if (useFusion) {
-                for (badge in fusionBadges) {
-                    StreamImportedBadgeChip(badge = badge)
+                for (label in importedLabels) {
+                    SourceMetadataChip(label)
                 }
             } else {
                 for (res in resources) {
                     Image(
                         painter = painterResource(id = res),
-                        contentDescription = null,
+                        contentDescription = technicalBadgeLabel(res),
                         modifier = Modifier.height(badgeHeight),
                         contentScale = ContentScale.FillHeight
                     )
@@ -138,10 +199,16 @@ private fun SourceBadges(
         // width keeps everything.
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
         val placeables = measurables.map { it.measure(loose) }
-        val tail = placeables.takeLast(tailCount)
         val badges = placeables.dropLast(tailCount)
         val spacingPx = 9.dp.roundToPx()
         val budget = if (constraints.hasBoundedWidth) constraints.maxWidth else Int.MAX_VALUE
+        val tail = placeables.takeLast(tailCount).let {
+            if (it.sumOf { item -> item.width.toLong() } + spacingPx * (it.size - 1).coerceAtLeast(0) <= budget) {
+                it
+            } else {
+                it.takeLast(1)
+            }
+        }
         val kept = mutableListOf<Placeable>()
         var used = tail.sumOf { it.width } + spacingPx * (tail.size - 1).coerceAtLeast(0)
         for (badge in badges) {
@@ -166,6 +233,16 @@ private fun SourceBadges(
         }
     }
 }
+
+private val safeSourceBadge = Regex("[\\p{L}\\p{N}][\\p{L}\\p{N} ._+()&\u00b7-]{0,31}")
+
+private val cacheClaim = Regex("\\bcach(?:e|ed|eado|eada)\\b", RegexOption.IGNORE_CASE)
+
+internal fun sourceBadgeLabel(value: String, confirmedCache: Boolean = false): String? =
+    value.trim().takeIf {
+        safeSourceBadge.matches(it) && !it.contains("www.", ignoreCase = true) &&
+            (confirmedCache || !cacheClaim.containsMatchIn(it))
+    }
 
 @Composable
 internal fun SourceMetadataChip(label: String) {
@@ -222,6 +299,34 @@ internal fun sourceBadgeResources(facts: DirectDebridStreamFilter.StreamFacts): 
     return out
 }
 
+private fun technicalBadgeLabel(res: Int): String? = when (res) {
+    R.drawable.badge_res_2160 -> "2160p"
+    R.drawable.badge_res_1080 -> "1080p"
+    R.drawable.badge_res_720 -> "720p"
+    R.drawable.badge_res_480 -> "480p"
+    R.drawable.badge_remux -> "REMUX"
+    R.drawable.badge_bluray -> "Blu-ray"
+    R.drawable.badge_webdl -> "WEB-DL"
+    R.drawable.badge_webrip -> "WEBRip"
+    R.drawable.badge_hdtv -> "HDTV"
+    R.drawable.badge_dvdrip -> "DVDRip"
+    R.drawable.badge_dv -> "Dolby Vision"
+    R.drawable.badge_hdr10_plus -> "HDR10+"
+    R.drawable.badge_hdr10 -> "HDR10"
+    R.drawable.badge_hdr -> "HDR"
+    R.drawable.badge_truehd -> "TrueHD"
+    R.drawable.badge_dts_hd_ma -> "DTS-HD MA"
+    R.drawable.badge_dts_x -> "DTS:X"
+    R.drawable.badge_dts_hd -> "DTS-HD"
+    R.drawable.badge_ddp -> "Dolby Digital Plus"
+    R.drawable.badge_dts -> "DTS"
+    R.drawable.badge_dd -> "Dolby Digital"
+    R.drawable.badge_atmos -> "Dolby Atmos"
+    R.drawable.badge_ch_7_1 -> "7.1"
+    R.drawable.badge_ch_5_1 -> "5.1"
+    else -> null
+}
+
 @Composable
 private fun SourceLineSpinner() {
     val transition = rememberInfiniteTransition(label = "sourceLineSpinner")
@@ -240,7 +345,7 @@ private fun SourceLineSpinner() {
             style = Stroke(width = 2.dp.toPx())
         )
         drawArc(
-            color = Color.White.copy(alpha = 0.85f),
+            color = SignatureGold,
             startAngle = angle,
             sweepAngle = 90f,
             useCenter = false,

@@ -41,6 +41,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
@@ -76,7 +77,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -191,6 +191,7 @@ private enum class PeopleSectionTab {
     MORE_LIKE_THIS,
     WHERE_TO_WATCH,
     TRAILER,
+    EXTRAS,
     COLLECTION
 }
 
@@ -510,10 +511,17 @@ fun MetaDetailsScreen(
     var settledBackdropUrl by remember(viewModel) { mutableStateOf<String?>(null) }
     // The ViewModel identifies this navigation entry even if an alias ID is
     // canonicalized during enrichment. Never borrow another title's backdrop.
-    var detailBackdrop by remember(viewModel) { mutableStateOf(DetailBackdropSelection()) }
-    val selectedBackdrop = detailBackdrop.select(heroBackdropUrl, uiState.meta?.backdropUrl, uiState.meta?.poster)
+    val personalArt = com.nuvio.tv.ui.components.rememberPersonalArtwork(uiState.meta?.id, uiState.meta?.type, uiState.meta?.imdbId)
+    val personalBackdrop = personalArt.fullBackdrop(null, com.nuvio.tv.core.tmdb.TmdbImageSizes.backdrop)
+    val personalLogo = personalArt.preview(com.nuvio.tv.core.tmdb.ArtworkKind.LOGO, null)
+    var detailBackdrop by remember(viewModel, personalBackdrop) { mutableStateOf(DetailBackdropSelection()) }
+    val selectedBackdrop = detailBackdrop.select(personalBackdrop, heroBackdropUrl, uiState.meta?.backdropUrl, uiState.meta?.poster)
     if (selectedBackdrop != detailBackdrop) detailBackdrop = selectedBackdrop
-    val onBackdropFailed: (String?) -> Unit = { url -> detailBackdrop = detailBackdrop.failed(url) }
+    var focusedTrailerBackdrop by remember(viewModel, uiState.meta?.id, uiState.meta?.apiType) { mutableStateOf<String?>(null) }
+    val onBackdropFailed: (String?) -> Unit = { url ->
+        if (url != null && url == focusedTrailerBackdrop) focusedTrailerBackdrop = null
+        else if (url == detailBackdrop.url) detailBackdrop = detailBackdrop.failed(url)
+    }
     val heroSourceSignal = viewModel.heroSourceSignal.collectAsStateWithLifecycle()
     val heroSourceLineEnabled by viewModel.heroSourceLineEnabled.collectAsStateWithLifecycle()
     val posterCardCornerRadiusDp by viewModel.posterCardCornerRadiusDp.collectAsStateWithLifecycle()
@@ -530,6 +538,21 @@ fun MetaDetailsScreen(
     var commentOverlayDirection by remember { mutableIntStateOf(0) }
     var restorePlayFocusAfterTrailerBackToken by rememberSaveable { mutableIntStateOf(0) }
     var restoreSharedTrailerFocusToken by rememberSaveable { mutableIntStateOf(0) }
+    var officialSharedFocusId by remember(viewModel) { mutableStateOf<String?>(null) }
+    var restoreExtraFocusToken by rememberSaveable { mutableIntStateOf(0) }
+    val launchOfficialTrailer = detailOfficialTrailerLauncher(
+        viewModel, uiState.meta, childOverlayVisible || selectedComment != null
+    ) { selected, extra ->
+        if (extra != null || (selected != null &&
+                com.nuvio.tv.data.trailer.simplifiedExtraReferences(listOf(selected), true).isNotEmpty())) {
+            restoreExtraFocusToken += 1
+        }
+        else if (selected == null) restorePlayFocusAfterTrailerBackToken += 1
+        else {
+            officialSharedFocusId = selected.ytId
+            restoreSharedTrailerFocusToken += 1
+        }
+    }
     var isTrailerPaused by remember { mutableStateOf(false) }
     val playOnLoadConsumed = rememberSaveable { mutableStateOf(false) }
     val playOnLoadHandoffDispatched = rememberSaveable { mutableStateOf(false) }
@@ -724,7 +747,8 @@ fun MetaDetailsScreen(
             }
     ) {
         PersistentDetailBackdrop(
-            url = detailBackdrop.url,
+            url = focusedTrailerBackdrop ?: detailBackdrop.url,
+            previewSelected = focusedTrailerBackdrop != null,
             owner = uiState.meta?.let { "${it.apiType}:${it.id}" },
             hidden = (uiState.isTrailerPlaying && isBackgroundTrailerRendered) || isBackgroundTrailerShowing(
                 uiState.isBackgroundTrailerPlaying,
@@ -734,7 +758,7 @@ fun MetaDetailsScreen(
             ),
             contentAlpha = { if (suppressInitialPlayOnLoadContent) 0f else playOnLoadReturnContentAlpha },
             scrolledPastHero = scrolledPastHero,
-            onLoaded = { settledBackdropUrl = it },
+            onLoaded = { if (it == detailBackdrop.url) settledBackdropUrl = it },
             onFailed = onBackdropFailed
         )
         when {
@@ -916,10 +940,16 @@ fun MetaDetailsScreen(
                     commentState = commentState,
                     ratingState = ratingState,
                     peopleState = peopleState,
+                    confirmedLists = viewModel.confirmedLists.collectAsStateWithLifecycle(initialValue = emptyList()),
+                    revalidateDetailList = viewModel::revalidateDetailList,
+                    detailWatchedDate = viewModel.detailWatchedDate.collectAsStateWithLifecycle(initialValue = null),
+                    confirmedPersonalCollections = viewModel.confirmedPersonalCollections.collectAsStateWithLifecycle(initialValue = emptyList()),
+                    resolvePersonalCollection = viewModel::openConfirmedPersonalCollection,
                     parentalGuideState = parentalGuideState,
                     parentalGuidePendingState = parentalGuidePendingState,
                     meta = meta,
                     heroLogoUrl = heroLogoUrl,
+                    personalLogoUrl = personalLogo,
                     detailReturnEpisodeFocusRequest = DetailReturnEpisodeFocusRequest(
                         season = returnFocusSeason,
                         episode = returnFocusEpisode
@@ -1046,6 +1076,14 @@ fun MetaDetailsScreen(
                     showTrailerControls = uiState.showTrailerControls,
                     hideLogoDuringTrailer = uiState.hideLogoDuringTrailer,
                     trailerButtonEnabled = uiState.trailerButtonEnabled,
+                    hasTrailerCandidate = uiState.hasTrailerCandidate || launchOfficialTrailer != null,
+                    onOfficialExtraSelected = launchOfficialTrailer?.play,
+                    onSearchOfficialExtra = launchOfficialTrailer?.extras,
+                    officialCatalogKey = launchOfficialTrailer?.catalogKey,
+                    onLoadOfficialCatalog = launchOfficialTrailer?.loadCatalog,
+                    onOfficialCatalogSelected = launchOfficialTrailer?.playCatalog,
+                    restoreExtraFocusToken = restoreExtraFocusToken,
+                    onTrailerPreviewChanged = { focusedTrailerBackdrop = it },
                     isSharedTrailerOverlayVisible = uiState.isSharedTrailerOverlayVisible,
                     isSharedTrailerLoading = uiState.isSharedTrailerLoading,
                     sharedTrailerUrl = uiState.sharedTrailerUrl,
@@ -1116,8 +1154,15 @@ fun MetaDetailsScreen(
                         isTrailerPaused = false
                         viewModel.onEvent(MetaDetailsEvent.OnTrailerEnded)
                     },
-                    onTrailerButtonClick = { viewModel.onEvent(MetaDetailsEvent.OnTrailerButtonClick) },
-                    onSharedTrailerSelected = { viewModel.onEvent(MetaDetailsEvent.OnSharedTrailerSelected(it)) },
+                    onTrailerButtonClick = {
+                        if (launchOfficialTrailer == null || viewModel.currentLegacyTrailerAvailable(brazilianOnly = true))
+                            viewModel.onEvent(MetaDetailsEvent.OnTrailerButtonClick)
+                        else launchOfficialTrailer.play(null)
+                    },
+                    onSharedTrailerSelected = {
+                        officialSharedFocusId = null
+                        viewModel.onEvent(MetaDetailsEvent.OnSharedTrailerSelected(it))
+                    },
                     onDismissSharedTrailer = { viewModel.onEvent(MetaDetailsEvent.OnDismissSharedTrailer) },
                     onRetrySharedTrailer = { viewModel.onEvent(MetaDetailsEvent.OnRetrySharedTrailer) },
                     onLoadMoreComments = { viewModel.onEvent(MetaDetailsEvent.OnLoadMoreComments) },
@@ -1140,7 +1185,11 @@ fun MetaDetailsScreen(
                     commentOverlayDirection = commentOverlayDirection,
                     restorePlayFocusAfterTrailerBackToken = restorePlayFocusAfterTrailerBackToken,
                     restoreSharedTrailerFocusToken = restoreSharedTrailerFocusToken,
-                    onSharedTrailerFocusRestored = { restoreSharedTrailerFocusToken = 0 },
+                    officialSharedFocusId = officialSharedFocusId,
+                    onSharedTrailerFocusRestored = {
+                        restoreSharedTrailerFocusToken = 0
+                        officialSharedFocusId = null
+                    },
                     onNavigateToCastDetail = onNavigateToCastDetail,
                     onNavigateToTmdbEntityBrowse = onNavigateToTmdbEntityBrowse,
                     onNavigateToDetail = onNavigateToDetail,
@@ -1264,10 +1313,16 @@ private fun MetaDetailsContent(
     commentState: State<DetailCommentState>,
     ratingState: State<DetailRatingState>,
     peopleState: State<DetailPeopleState>,
+    confirmedLists: State<List<com.nuvio.tv.domain.repository.ConfirmedDetailList>>,
+    revalidateDetailList: suspend (String) -> com.nuvio.tv.domain.repository.ConfirmedDetailList?,
+    detailWatchedDate: State<Long?>,
+    confirmedPersonalCollections: State<List<com.nuvio.tv.ui.screens.collection.ConfirmedPersonalCollectionBadge>>,
+    resolvePersonalCollection: suspend (com.nuvio.tv.ui.screens.collection.ConfirmedPersonalCollectionBadge) -> com.nuvio.tv.ui.screens.collection.PersonalCollectionLocation?,
     parentalGuideState: State<List<com.nuvio.tv.data.repository.ParentalGuideEntry>>,
     parentalGuidePendingState: State<Boolean>,
     meta: Meta,
     heroLogoUrl: String? = null,
+    personalLogoUrl: String? = null,
     detailReturnEpisodeFocusRequest: DetailReturnEpisodeFocusRequest? = null,
     onDetailReturnEpisodeFocusConsumed: () -> Unit,
     lastFocusedEpisodeIdBySeason: MutableMap<Int, String>,
@@ -1337,6 +1392,14 @@ private fun MetaDetailsContent(
     showTrailerControls: Boolean,
     hideLogoDuringTrailer: Boolean,
     trailerButtonEnabled: Boolean,
+    hasTrailerCandidate: Boolean,
+    onOfficialExtraSelected: ((MetaTrailer?) -> Unit)?,
+    onSearchOfficialExtra: ((com.nuvio.tv.data.trailer.OfficialTrailerDiscovery.Query) -> Unit)?,
+    officialCatalogKey: Any?,
+    onLoadOfficialCatalog: (suspend (com.nuvio.tv.data.trailer.OfficialTrailerDiscovery.Query) -> List<MetaTrailer>?)?,
+    onOfficialCatalogSelected: ((MetaTrailer) -> Boolean)?,
+    restoreExtraFocusToken: Int,
+    onTrailerPreviewChanged: (String?) -> Unit,
     isSharedTrailerOverlayVisible: Boolean,
     isSharedTrailerLoading: Boolean,
     sharedTrailerUrl: String?,
@@ -1360,6 +1423,7 @@ private fun MetaDetailsContent(
     commentOverlayDirection: Int,
     restorePlayFocusAfterTrailerBackToken: Int,
     restoreSharedTrailerFocusToken: Int,
+    officialSharedFocusId: String?,
     onSharedTrailerFocusRestored: () -> Unit,
     onNavigateToCastDetail: (personId: Int, personName: String, preferCrew: Boolean) -> Unit = { _, _, _ -> },
     onNavigateToTmdbEntityBrowse: (entityKind: String, entityId: Int, entityName: String, sourceType: String) -> Unit = { _, _, _, _ -> },
@@ -1396,6 +1460,8 @@ private fun MetaDetailsContent(
     val castRowListState = rememberLazyListState(prefetchStrategy = nestedPrefetchStrategy)
     val moreLikeThisListState = rememberLazyListState(prefetchStrategy = nestedPrefetchStrategy)
     val trailerListState = rememberLazyListState(prefetchStrategy = nestedPrefetchStrategy)
+    val extrasListState = rememberLazyListState(prefetchStrategy = nestedPrefetchStrategy)
+    var lastFocusedExtraId by rememberSaveable(meta.id) { mutableStateOf<String?>(null) }
     val collectionListState = rememberLazyListState(prefetchStrategy = nestedPrefetchStrategy)
     val commentsListState = rememberLazyListState(prefetchStrategy = nestedPrefetchStrategy)
     val networkLogosListState = rememberLazyListState(prefetchStrategy = nestedPrefetchStrategy)
@@ -1421,13 +1487,24 @@ private fun MetaDetailsContent(
         }
     }
     val selectedSeasonFocusRequester = remember { FocusRequester() }
+    var focusedOcEpisode by remember(meta.id, selectedSeason) { mutableStateOf<Pair<Int, Int>?>(null) }
     val heroPlayButtonFocusRequester = remember { FocusRequester() }
     var synopsisTruncated by remember(meta.id, meta.description) { mutableStateOf(false) }
+    var inlineSynopsisExpanded by remember(meta.id, meta.description) { mutableStateOf(false) }
+    val inlineSynopsisScrollState = remember(meta.id, meta.description) { androidx.compose.foundation.ScrollState(0) }
+    LaunchedEffect(inlineSynopsisExpanded, isTrailerPlaying) {
+        if (isTrailerPlaying) inlineSynopsisExpanded = false
+        if (!inlineSynopsisExpanded) inlineSynopsisScrollState.scrollTo(0)
+    }
+    BackHandler(enabled = inlineSynopsisExpanded && !isTrailerPlaying) {
+        inlineSynopsisExpanded = false
+    }
     val heroPlayFocusRequester = if (synopsisTruncated) null else heroPlayButtonFocusRequester
     val randomEpisodeFocusRequester = remember { FocusRequester() }
     val castTabFocusRequester = remember { FocusRequester() }
     val moreLikeTabFocusRequester = remember { FocusRequester() }
     val trailerTabFocusRequester = remember { FocusRequester() }
+    val extrasTabFocusRequester = remember { FocusRequester() }
     val watchTabFocusRequester = remember { FocusRequester() }
     val watchSectionFocusRequester = remember { FocusRequester() }
     val collectionTabFocusRequester = remember { FocusRequester() }
@@ -1437,6 +1514,7 @@ private fun MetaDetailsContent(
     val castSectionFocusRequester = remember { FocusRequester() }
     val moreLikeSectionFocusRequester = remember { FocusRequester() }
     val trailerSectionFocusRequester = remember { FocusRequester() }
+    val extrasSectionFocusRequester = remember { FocusRequester() }
     val collectionSectionFocusRequester = remember { FocusRequester() }
     val commentsRowEntryFocusRequester = remember { FocusRequester() }
     val networkSectionFocusRequester = remember { FocusRequester() }
@@ -1952,7 +2030,41 @@ private fun MetaDetailsContent(
     val brazilianTrailers = remember(meta.trailers) {
         meta.trailers.filter { !it.ytId.isNullOrBlank() && it.lang.equals("pt-BR", true) }
     }
-    val hasTrailerSection = brazilianTrailers.isNotEmpty()
+    val knownExtraReferences = remember(meta.trailers, onOfficialExtraSelected != null) {
+        com.nuvio.tv.data.trailer.groupedOfficialExtras(meta.trailers, onOfficialExtraSelected != null)
+    }
+    val knownExtraIds = remember(knownExtraReferences) { knownExtraReferences.mapNotNull { it.ytId }.toSet() }
+    val knownTrailers = remember(brazilianTrailers, knownExtraIds) {
+        brazilianTrailers.filterNot { it.ytId in knownExtraIds }
+    }
+    var catalogTrailers by remember(meta.id, meta.apiType, officialCatalogKey) { mutableStateOf<List<MetaTrailer>>(emptyList()) }
+    var catalogExtras by remember(meta.id, meta.apiType, officialCatalogKey) { mutableStateOf<List<MetaTrailer>>(emptyList()) }
+    var catalogAttempts by remember(meta.id, meta.apiType, officialCatalogKey) {
+        mutableStateOf<Set<com.nuvio.tv.data.trailer.OfficialTrailerDiscovery.Query>>(emptySet())
+    }
+    var catalogFailures by remember(meta.id, meta.apiType, officialCatalogKey) {
+        mutableStateOf<Set<com.nuvio.tv.data.trailer.OfficialTrailerDiscovery.Query>>(emptySet())
+    }
+    val catalogExtraQueries = remember(knownExtraReferences) {
+        val existing = knownExtraReferences.map { com.nuvio.tv.data.trailer.officialExtraCategory(it) }.toSet()
+        listOf(
+            com.nuvio.tv.data.trailer.OfficialTrailerDiscovery.Query.BEHIND_SCENES to com.nuvio.tv.data.trailer.OfficialExtraCategory.BEHIND_SCENES,
+            com.nuvio.tv.data.trailer.OfficialTrailerDiscovery.Query.TEASER to com.nuvio.tv.data.trailer.OfficialExtraCategory.TEASER,
+            com.nuvio.tv.data.trailer.OfficialTrailerDiscovery.Query.INTERVIEW to com.nuvio.tv.data.trailer.OfficialExtraCategory.INTERVIEW,
+            com.nuvio.tv.data.trailer.OfficialTrailerDiscovery.Query.MAKING_OF to com.nuvio.tv.data.trailer.OfficialExtraCategory.MAKING_OF,
+            com.nuvio.tv.data.trailer.OfficialTrailerDiscovery.Query.EXTRA to com.nuvio.tv.data.trailer.OfficialExtraCategory.OTHER
+        ).filterNot { it.second in existing }.map { it.first }
+    }
+    val visibleTrailers = remember(knownTrailers, catalogTrailers) {
+        com.nuvio.tv.data.trailer.mergeOfficialTrailerCatalog(knownTrailers, catalogTrailers)
+    }
+    val extraReferences = remember(knownExtraReferences, catalogExtras, visibleTrailers) {
+        val trailerIds = visibleTrailers.mapNotNull { it.ytId }.toSet()
+        (knownExtraReferences + catalogExtras).distinctBy { it.ytId }.filterNot { it.ytId in trailerIds }
+            .sortedBy { com.nuvio.tv.data.trailer.officialExtraCategory(it).ordinal }
+    }
+    val hasTrailerSection = visibleTrailers.isNotEmpty() || onOfficialExtraSelected != null
+    val hasExtrasSection = onSearchOfficialExtra != null
     val showEpisodeImdbRatings = detailImdbRatingsVisibility.showEpisodeRatings
     LaunchedEffect(meta.id, meta.apiType, secondaryReady, showEpisodeImdbRatings, selectedSeason, episodesForSeason.isNotEmpty()) {
         if (secondaryReady && showEpisodeImdbRatings && episodesForSeason.isNotEmpty()) {
@@ -1981,6 +2093,7 @@ private fun MetaDetailsContent(
     val hasWatchSection = com.nuvio.tv.core.tmdb.TmdbApiKey.value.isNotBlank() &&
         (meta.apiType.equals("movie", ignoreCase = true) || isTvShow)
     val strTabTrailer = stringResource(R.string.detail_tab_trailer)
+    val strTabExtras = stringResource(R.string.detail_tab_extras)
     val strTabCollection = stringResource(R.string.tmdb_collections_title)
     val moreLikeThisSourceLabel = when (moreLikeThisSource) {
         MoreLikeThisSource.TMDB -> stringResource(R.string.detail_more_like_this_powered_by_tmdb)
@@ -1993,6 +2106,9 @@ private fun MetaDetailsContent(
         hasCastSection,
         hasMoreLikeThisSection,
         hasTrailerSection,
+        hasExtrasSection,
+        strTabTrailer,
+        strTabExtras,
         hasRatingsSection,
         hasWatchSection,
         strTabWatch,
@@ -2002,6 +2118,7 @@ private fun MetaDetailsContent(
         ratingsTabFocusRequester,
         moreLikeTabFocusRequester,
         trailerTabFocusRequester,
+        extrasTabFocusRequester,
         collectionTabFocusRequester,
         collectionName
     ) {
@@ -2045,6 +2162,9 @@ private fun MetaDetailsContent(
                     )
                 )
             }
+            if (hasExtrasSection) {
+                add(PeopleTabItem(PeopleSectionTab.EXTRAS, strTabExtras, extrasTabFocusRequester))
+            }
             if (collection.isNotEmpty()) {
                 add(
                     PeopleTabItem(
@@ -2069,6 +2189,38 @@ private fun MetaDetailsContent(
         else -> PeopleSectionTab.RATINGS
     }
     var activePeopleTab by rememberSaveable(meta.id) { mutableStateOf(initialPeopleTab) }
+    val latestCatalogLoader by rememberUpdatedState(onLoadOfficialCatalog)
+    var previousCatalogTab by remember(meta.id, meta.apiType, officialCatalogKey) { mutableStateOf<PeopleSectionTab?>(null) }
+    // No request while browsing other sections. Reuse per-lease cache and quota; load
+    // missing extras groups; the Trailer tab explicitly collects both providers.
+    LaunchedEffect(meta.id, meta.apiType, officialCatalogKey, activePeopleTab,
+        catalogExtraQueries, secondaryReady, onLoadOfficialCatalog != null) {
+        if (officialCatalogKey == null || !secondaryReady || onLoadOfficialCatalog == null) return@LaunchedEffect
+        val queries = when (activePeopleTab) {
+            PeopleSectionTab.TRAILER -> listOf(com.nuvio.tv.data.trailer.OfficialTrailerDiscovery.Query.TRAILER)
+            PeopleSectionTab.EXTRAS -> catalogExtraQueries
+            else -> emptyList()
+        }
+        if (previousCatalogTab != activePeopleTab) {
+            previousCatalogTab = activePeopleTab
+            // Reopening a tab is a new explicit interaction. Retry failed groups only;
+            // completed groups and Google/local cooldowns remain untouched.
+            val retry = catalogFailures.intersect(queries.toSet())
+            catalogAttempts = catalogAttempts - retry
+            catalogFailures = catalogFailures - retry
+        }
+        for (query in queries) {
+            if (query in catalogAttempts) continue
+            val loader = latestCatalogLoader ?: return@LaunchedEffect
+            val loaded = loader(query)
+            if (latestCatalogLoader == null) return@LaunchedEffect
+            catalogAttempts = catalogAttempts + query
+            if (loaded == null) catalogFailures = catalogFailures + query
+            else if (query == com.nuvio.tv.data.trailer.OfficialTrailerDiscovery.Query.TRAILER)
+                catalogTrailers = loaded
+            else catalogExtras = (catalogExtras + loaded).distinctBy { it.ytId }
+        }
+    }
     var peopleTabInteracted by rememberSaveable(meta.id) { mutableStateOf(false) }
     var seasonOptionsDialogSeason by remember { mutableStateOf<Int?>(null) }
     // Tracks whether the initial auto-scroll to the "next to play" episode has fired.
@@ -2125,9 +2277,12 @@ private fun MetaDetailsContent(
         PeopleSectionTab.MORE_LIKE_THIS -> moreLikeSectionFocusRequester
         PeopleSectionTab.WHERE_TO_WATCH -> watchSectionFocusRequester
         PeopleSectionTab.TRAILER -> trailerSectionFocusRequester
+        PeopleSectionTab.EXTRAS -> extrasSectionFocusRequester
         PeopleSectionTab.COLLECTION -> collectionSectionFocusRequester
         PeopleSectionTab.RATINGS -> ratingsGridFocusRequester
     }
+    val ocDetailNavigationActive = com.nuvio.tv.core.ordemcerta.ORDEM_CERTA_NATIVE_HOMOLOGATED &&
+        com.nuvio.tv.ui.screens.ordemcerta.LocalOcProtectedSession.current?.authorizedNow() == true
     val commentsUpFocusRequester = when {
         splitCollectionVisible -> collectionSectionFocusRequester
         hasVisiblePeopleSection -> activePeopleSectionRequester
@@ -2245,6 +2400,7 @@ private fun MetaDetailsContent(
             PeopleSectionTab.MORE_LIKE_THIS -> moreLikeSectionFocusRequester
             PeopleSectionTab.WHERE_TO_WATCH -> watchSectionFocusRequester
             PeopleSectionTab.TRAILER -> trailerSectionFocusRequester
+            PeopleSectionTab.EXTRAS -> extrasSectionFocusRequester
             PeopleSectionTab.COLLECTION -> collectionSectionFocusRequester
             PeopleSectionTab.RATINGS -> ratingsContentFocusRequester
         }
@@ -2446,6 +2602,21 @@ private fun MetaDetailsContent(
                 .fadeBelowHero(listState, belowHeroAlpha)
                 .onPreviewKeyEvent { event ->
                     val native = event.nativeKeyEvent
+                    if (inlineSynopsisExpanded &&
+                        (native.keyCode == KeyEvent.KEYCODE_DPAD_UP || native.keyCode == KeyEvent.KEYCODE_DPAD_DOWN)
+                    ) {
+                        if (native.action == KeyEvent.ACTION_DOWN) {
+                            val direction = if (native.keyCode == KeyEvent.KEYCODE_DPAD_DOWN) 1 else -1
+                            val delta = com.nuvio.tv.ui.components.inlineSynopsisScrollDelta(
+                                inlineSynopsisScrollState.value,
+                                inlineSynopsisScrollState.maxValue,
+                                direction,
+                                with(localDensity) { 48.dp.roundToPx() }
+                            )
+                            if (delta != 0) inlineSynopsisScrollState.dispatchRawDelta(delta.toFloat())
+                        }
+                        return@onPreviewKeyEvent true
+                    }
                     if (native.action == KeyEvent.ACTION_DOWN) {
                         when (native.keyCode) {
                             KeyEvent.KEYCODE_DPAD_UP,
@@ -2554,6 +2725,7 @@ private fun MetaDetailsContent(
                                     PeopleSectionTab.MORE_LIKE_THIS -> moreLikeSectionFocusRequester
                                     PeopleSectionTab.WHERE_TO_WATCH -> watchSectionFocusRequester
                                     PeopleSectionTab.TRAILER -> trailerSectionFocusRequester
+                                    PeopleSectionTab.EXTRAS -> extrasSectionFocusRequester
                                     PeopleSectionTab.COLLECTION -> collectionSectionFocusRequester
                                     PeopleSectionTab.RATINGS -> ratingsContentFocusRequester
                                 }
@@ -2603,6 +2775,7 @@ private fun MetaDetailsContent(
                     HeroContentSection(
                         meta = meta,
                         heroLogoUrl = heroLogoUrl,
+                        personalLogoUrl = personalLogoUrl,
                         nextEpisode = nextEpisode,
                         nextToWatch = nextToWatch,
                         onPlayClick = { if (shufflePoolEmpty) showRandomEpisodeOverlay = true else heroPlayClick() },
@@ -2626,7 +2799,8 @@ private fun MetaDetailsContent(
                         hideMetaInfoImdb = !showStandardOverallRatings,
                         tmdbRating = ratings.tmdb.takeIf { showStandardOverallRatings },
                         showFullReleaseDate = showFullReleaseDate,
-                        trailerAvailable = trailerButtonEnabled && !trailerUrl.isNullOrBlank(),
+                        detailWatchedAt = detailWatchedDate.value,
+                        trailerAvailable = trailerButtonEnabled && (hasTrailerCandidate || !trailerUrl.isNullOrBlank()),
                         onTrailerClick = onTrailerButtonClick,
                         showRandomEpisodeButton = showRandomEpisodeButton,
                         onRandomEpisodeClick = {
@@ -2681,7 +2855,14 @@ private fun MetaDetailsContent(
                             clearPendingRestore()
                         },
                         onShowFullDescription = { showSynopsisOverlay = true },
-                        onTruncationChanged = { synopsisTruncated = it }
+                        onTruncationChanged = { synopsisTruncated = it },
+                        inlineSynopsisExpanded = inlineSynopsisExpanded,
+                        inlineSynopsisScrollState = inlineSynopsisScrollState,
+                        onInlineSynopsisExpandedChange = { expanded ->
+                            pendingDown = false
+                            tapScroll.rapidDown = false
+                            inlineSynopsisExpanded = expanded
+                        }
                     )
                 }
             }
@@ -2771,6 +2952,10 @@ private fun MetaDetailsContent(
                                 },
                                 onEpisodeFocused = { focusedEpisode ->
                                     lastFocusedEpisodeIdBySeason[selectedSeason] = focusedEpisode.id
+                                    val ocSeason = focusedEpisode.season
+                                    val ocEpisode = focusedEpisode.episode
+                                    focusedOcEpisode = if (ocSeason != null && ocEpisode != null && ocSeason > 0 && ocEpisode > 0)
+                                        ocSeason to ocEpisode else null
                                     onEpisodeFocusedForPrefetch(focusedEpisode)
                                     if (lastDetailDpadKey == KeyEvent.KEYCODE_DPAD_UP) {
                                         val episodeListItemIndex = 1 + if (showSeasonTabs) 1 else 0
@@ -2812,6 +2997,13 @@ private fun MetaDetailsContent(
                     }
                 }
 
+                if (secondaryReady && (confirmedLists.value.isNotEmpty() || confirmedPersonalCollections.value.isNotEmpty())) {
+                    detailSection(key = "confirmed_lists", contentType = "confirmed_lists", immediate = revealSecondaryImmediately) {
+                        ConfirmedListBadges(confirmedLists.value, confirmedPersonalCollections.value, resolvePersonalCollection,
+                            revalidateDetailList, onNavigateToDetail)
+                    }
+                }
+
                 if (showParentalGuide) {
                     detailSection(key = "parental_guide", contentType = "parental_guide", immediate = revealSecondaryImmediately) {
                         ParentalGuideSlot(entries = parentalGuide)
@@ -2832,6 +3024,7 @@ private fun MetaDetailsContent(
                                     PeopleSectionTab.MORE_LIKE_THIS -> moreLikeSectionFocusRequester
                                     PeopleSectionTab.WHERE_TO_WATCH -> watchSectionFocusRequester
                                     PeopleSectionTab.TRAILER -> trailerSectionFocusRequester
+                                    PeopleSectionTab.EXTRAS -> extrasSectionFocusRequester
                                     PeopleSectionTab.COLLECTION -> collectionSectionFocusRequester
                                     PeopleSectionTab.RATINGS -> ratingsContentFocusRequester
                                 },
@@ -2941,23 +3134,122 @@ private fun MetaDetailsContent(
                                 }
 
                                 PeopleSectionTab.TRAILER -> {
-                                    TrailerSection(
-                                        trailers = brazilianTrailers,
-                                        listState = trailerListState,
-                                        posterCardCornerRadius = posterCardCornerRadiusDp.dp,
-                                        upFocusRequester = if (hasVisiblePeopleTabs) trailerTabFocusRequester else seasonDownFocusRequester ?: heroPlayFocusRequester,
-                                        downFocusRequester = peopleDownFocusRequester,
-                                        sectionFocusRequester = trailerSectionFocusRequester,
-                                        restoreTrailerId = if (restoreSharedTrailerFocusToken > 0) selectedSharedTrailer?.ytId else null,
-                                        restoreFocusToken = restoreSharedTrailerFocusToken,
-                                        lastFocusedTrailerId = lastFocusedTrailerId,
-                                        onLastFocusedTrailerIdChange = { lastFocusedTrailerId = it },
-                                        onRestoreFocusHandled = onSharedTrailerFocusRestored,
-                                        windowResetKey = meta.id,
-                                        onTrailerClick = { trailer ->
-                                            onSharedTrailerSelected(trailer)
+                                    if (visibleTrailers.isEmpty() && officialCatalogKey != null) {
+                                        val query = com.nuvio.tv.data.trailer.OfficialTrailerDiscovery.Query.TRAILER
+                                        DetailCatalogStatus(
+                                            label = stringResource(when {
+                                                query !in catalogAttempts -> R.string.official_trailer_loading
+                                                query in catalogFailures -> R.string.official_youtube_search_failed
+                                                else -> R.string.official_youtube_empty
+                                            }),
+                                            sectionFocusRequester = trailerSectionFocusRequester,
+                                            up = trailerTabFocusRequester,
+                                            down = peopleDownFocusRequester
+                                        )
+                                    } else if (visibleTrailers.isEmpty() && onOfficialExtraSelected != null) {
+                                        androidx.tv.material3.Button(onClick = { onOfficialExtraSelected(null) },
+                                            modifier = Modifier.focusRequester(trailerSectionFocusRequester)) {
+                                            androidx.tv.material3.Text(stringResource(R.string.official_trailer_allow_search))
                                         }
+                                    } else {
+                                        TrailerSection(
+                                            trailers = visibleTrailers,
+                                            metadataOnlyIds = emptySet(),
+                                            listState = trailerListState,
+                                            posterCardCornerRadius = posterCardCornerRadiusDp.dp,
+                                            upFocusRequester = if (hasVisiblePeopleTabs) trailerTabFocusRequester else seasonDownFocusRequester ?: heroPlayFocusRequester,
+                                            downFocusRequester = peopleDownFocusRequester,
+                                            sectionFocusRequester = trailerSectionFocusRequester,
+                                            restoreTrailerId = if (restoreSharedTrailerFocusToken > 0)
+                                                officialSharedFocusId ?: selectedSharedTrailer?.ytId else null,
+                                            restoreFocusToken = restoreSharedTrailerFocusToken,
+                                            lastFocusedTrailerId = lastFocusedTrailerId,
+                                            onLastFocusedTrailerIdChange = { lastFocusedTrailerId = it },
+                                            onRestoreFocusHandled = onSharedTrailerFocusRestored,
+                                            windowResetKey = meta.id,
+                                            onPreviewChanged = onTrailerPreviewChanged,
+                                            onTrailerClick = { trailer ->
+                                                if (onOfficialCatalogSelected?.invoke(trailer) == true) Unit
+                                                else if (onOfficialExtraSelected != null) onOfficialExtraSelected(trailer)
+                                                else onSharedTrailerSelected(trailer)
+                                            }
+                                        )
+                                    }
+                                }
+
+                                PeopleSectionTab.EXTRAS -> {
+                                    if (extraReferences.isNotEmpty()) {
+                                        val categoryLabels = mapOf(
+                                            com.nuvio.tv.data.trailer.OfficialExtraCategory.BEHIND_SCENES to stringResource(R.string.official_youtube_behind_scenes),
+                                            com.nuvio.tv.data.trailer.OfficialExtraCategory.TEASER to stringResource(R.string.official_youtube_teasers),
+                                            com.nuvio.tv.data.trailer.OfficialExtraCategory.INTERVIEW to stringResource(R.string.official_youtube_interviews),
+                                            com.nuvio.tv.data.trailer.OfficialExtraCategory.MAKING_OF to stringResource(R.string.official_youtube_making_of),
+                                            com.nuvio.tv.data.trailer.OfficialExtraCategory.OTHER to stringResource(R.string.detail_tab_extras)
+                                        )
+                                        val labels = extraReferences.associate { it.ytId.orEmpty() to
+                                            categoryLabels.getValue(com.nuvio.tv.data.trailer.officialExtraCategory(it)) }
+                                        TrailerSection(
+                                            trailers = extraReferences, listState = extrasListState,
+                                            posterCardCornerRadius = posterCardCornerRadiusDp.dp,
+                                            upFocusRequester = if (hasVisiblePeopleTabs) extrasTabFocusRequester else seasonDownFocusRequester ?: heroPlayFocusRequester,
+                                            downFocusRequester = peopleDownFocusRequester,
+                                            sectionFocusRequester = extrasSectionFocusRequester,
+                                            restoreTrailerId = if (restoreExtraFocusToken > 0) lastFocusedExtraId else null,
+                                            restoreFocusToken = restoreExtraFocusToken,
+                                            lastFocusedTrailerId = lastFocusedExtraId,
+                                            onLastFocusedTrailerIdChange = { lastFocusedExtraId = it },
+                                            windowResetKey = meta.id,
+                                            groupLabels = labels,
+                                            onPreviewChanged = onTrailerPreviewChanged,
+                                            onTrailerClick = {
+                                                if (onOfficialCatalogSelected?.invoke(it) != true)
+                                                    onOfficialExtraSelected?.invoke(it)
+                                            }
+                                        )
+                                    } else if (officialCatalogKey != null) {
+                                        DetailCatalogStatus(
+                                            label = stringResource(when {
+                                                catalogExtraQueries.any { it !in catalogAttempts } -> R.string.official_trailer_loading
+                                                catalogExtraQueries.any { it in catalogFailures } -> R.string.official_youtube_search_failed
+                                                else -> R.string.official_youtube_empty
+                                            }),
+                                            sectionFocusRequester = extrasSectionFocusRequester,
+                                            up = extrasTabFocusRequester,
+                                            down = peopleDownFocusRequester
+                                        )
+                                    } else {
+                                    // No implicit search without the already approved general consent.
+                                    val categories = listOf(
+                                        com.nuvio.tv.data.trailer.OfficialTrailerDiscovery.Query.TEASER to R.string.official_youtube_teasers,
+                                        com.nuvio.tv.data.trailer.OfficialTrailerDiscovery.Query.MAKING_OF to R.string.official_youtube_making_of,
+                                        com.nuvio.tv.data.trailer.OfficialTrailerDiscovery.Query.INTERVIEW to R.string.official_youtube_interviews,
+                                        com.nuvio.tv.data.trailer.OfficialTrailerDiscovery.Query.BEHIND_SCENES to R.string.official_youtube_behind_scenes,
+                                        com.nuvio.tv.data.trailer.OfficialTrailerDiscovery.Query.EXTRA to R.string.detail_tab_extras
                                     )
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        androidx.tv.material3.Text(stringResource(R.string.official_youtube_extras_title),
+                                            color = NuvioTheme.colors.TextPrimary,
+                                            modifier = Modifier.padding(start = detailStartInset))
+                                        LazyRow(contentPadding = PaddingValues(start = detailStartInset, end = NuvioTheme.spacing.xxxl),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            items(categories.size) { index ->
+                                                val (query, label) = categories[index]
+                                                androidx.tv.material3.Button(onClick = { onSearchOfficialExtra?.invoke(query) },
+                                                    modifier = (if (index == 0) Modifier.focusRequester(extrasSectionFocusRequester) else Modifier)
+                                                        .focusProperties {
+                                                            up = (if (hasVisiblePeopleTabs) extrasTabFocusRequester else seasonDownFocusRequester ?: heroPlayFocusRequester)
+                                                                ?: FocusRequester.Default
+                                                            down = peopleDownFocusRequester ?: FocusRequester.Default
+                                                        }) {
+                                                    androidx.tv.material3.Text(stringResource(label))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    LaunchedEffect(restoreExtraFocusToken) {
+                                        if (restoreExtraFocusToken > 0) runCatching { extrasSectionFocusRequester.requestFocus() }
+                                    }
+                                    }
                                 }
 
                                 PeopleSectionTab.COLLECTION -> {
@@ -3038,7 +3330,7 @@ private fun MetaDetailsContent(
                         immediate = revealSecondaryImmediately,
                         modifier = Modifier.focusAdjacentDetailSection(
                             listState, coroutineScope, "collection_section", Key.DirectionUp, activePeopleSectionRequester
-                        ).then(if (shouldShowCommentsSection) Modifier.focusAdjacentDetailSection(
+                        ).then(if (shouldShowCommentsSection && !ocDetailNavigationActive) Modifier.focusAdjacentDetailSection(
                             listState, coroutineScope, "collection_section", Key.DirectionDown, commentsRowEntryFocusRequester
                         ) else Modifier)
                     ) {
@@ -3072,12 +3364,22 @@ private fun MetaDetailsContent(
                     }
                 }
 
+                if (com.nuvio.tv.core.ordemcerta.ORDEM_CERTA_NATIVE_HOMOLOGATED) {
+                    detailSection(key = "ordem_certa_protected", contentType = "horizontal_row", immediate = revealSecondaryImmediately) {
+                        com.nuvio.tv.ui.screens.ordemcerta.OcProtectedEntryCard("detail",meta.id,meta.apiType,
+                            modifier = Modifier.padding(start = detailStartInset))
+                        focusedOcEpisode?.let { (season, episode) ->
+                            com.nuvio.tv.ui.screens.ordemcerta.OcProtectedEntryCard("detail",meta.id,"episode:$season:$episode",
+                                modifier = Modifier.padding(start = detailStartInset))
+                        }
+                    }
+                }
                 if (shouldShowCommentsSection) {
                     detailSection(
                         key = "tmdb_comments",
                         contentType = "horizontal_row",
                         immediate = revealSecondaryImmediately,
-                        modifier = if (splitCollectionVisible) Modifier.focusAdjacentDetailSection(
+                        modifier = if (splitCollectionVisible && !ocDetailNavigationActive) Modifier.focusAdjacentDetailSection(
                             listState, coroutineScope, "tmdb_comments", Key.DirectionUp, collectionSectionFocusRequester
                         ) else Modifier
                     ) {
@@ -3086,7 +3388,7 @@ private fun MetaDetailsContent(
                             comments = comments.comments,
                             isLoadingMore = comments.loadingMore,
                             canLoadMore = comments.canLoadMore,
-                            upFocusRequester = commentsUpFocusRequester,
+                            upFocusRequester = if (ocDetailNavigationActive) null else commentsUpFocusRequester,
                             onLoadMore = onLoadMoreComments,
                             onCommentClick = onCommentClick,
                             listState = commentsListState,
@@ -3506,22 +3808,23 @@ private fun PlayManualOverrideDialog(
 @Composable
 private fun PersistentDetailBackdrop(
     url: String?, owner: String?, hidden: Boolean, scrolledPastHero: Boolean,
+    previewSelected: Boolean = false,
     contentAlpha: () -> Float,
     onLoaded: (String?) -> Unit, onFailed: (String?) -> Unit
 ) {
     val context = LocalContext.current
     val artworkAccent = com.nuvio.tv.ui.v2.appearance.LocalArtworkAccent.current
-    if (owner != null) com.nuvio.tv.ui.v2.appearance.ObserveArtworkAccent(owner, url)
+    if (owner != null && !previewSelected) com.nuvio.tv.ui.v2.appearance.ObserveArtworkAccent(owner, url)
     val request = remember(context, url) {
         ImageRequest.Builder(context).data(url).crossfade(false)
             .apply { url?.let(com.nuvio.tv.ui.screens.home.HeroImageRequests::backdropKey)?.let { placeholderMemoryCacheKey(it) } }
             .size(context.resources.displayMetrics.widthPixels.coerceAtLeast(1),
                 context.resources.displayMetrics.heightPixels.coerceAtLeast(1)).build()
     }
-    val targetAlpha = if (hidden) 0f else if (scrolledPastHero) 0.15f else 1f
+    val targetAlpha = if (hidden) 0f else if (previewSelected) 0.38f else if (scrolledPastHero) 0.15f else 1f
     val alpha = remember { Animatable(targetAlpha) }
     val wasHidden = remember { mutableStateOf(hidden) }
-    LaunchedEffect(hidden, scrolledPastHero) {
+    LaunchedEffect(hidden, scrolledPastHero, previewSelected) {
         val reappearing = wasHidden.value && !hidden
         wasHidden.value = hidden
         val fadeMillis = if (scrolledPastHero) 300 else 800
@@ -3535,7 +3838,7 @@ private fun PersistentDetailBackdrop(
     AsyncImage(model = request, contentDescription = null,
         modifier = Modifier.fillMaxSize().graphicsLayer { this.alpha = alpha.value * contentAlpha() }.v2GlassSource(),
         onSuccess = {
-            artworkAccent?.imageLoaded(url)
+            if (!previewSelected) artworkAccent?.imageLoaded(url)
             onLoaded(url)
             com.nuvio.tv.core.performance.DetailEntryTrace.mark("backdrop_loaded")
         },
@@ -3562,8 +3865,7 @@ private fun BackdropLayer(
     leftGradient: ImageBitmap,
     bottomGradient: ImageBitmap,
 ) {
-    val pureDark = com.nuvio.tv.ui.v2.appearance.LocalV2Appearance.current?.visualStyle ==
-        com.nuvio.tv.domain.model.VisualStyle.PURE_LIQUID_DARK
+    val pureDark = com.nuvio.tv.ui.v2.appearance.LocalV2Appearance.current?.visualStyle?.isSolidDark == true
     val isBackgroundTrailerPaused =
         isBackgroundTrailerPlaying && pauseBackgroundTrailerOnScroll && isScrolledPastHero
     val isBackgroundTrailerVisible = isBackgroundTrailerPlaying && !isBackgroundTrailerPaused
@@ -3795,5 +4097,96 @@ private fun LibraryListPickerDialog(
             onClick = onSave,
             enabled = !isPending
         )
+    }
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class, androidx.tv.material3.ExperimentalTvMaterial3Api::class)
+@Composable
+private fun ConfirmedListBadges(lists: List<com.nuvio.tv.domain.repository.ConfirmedDetailList>,
+    personal: List<com.nuvio.tv.ui.screens.collection.ConfirmedPersonalCollectionBadge>,
+    resolve: suspend (com.nuvio.tv.ui.screens.collection.ConfirmedPersonalCollectionBadge) -> com.nuvio.tv.ui.screens.collection.PersonalCollectionLocation?,
+    revalidate: suspend (String) -> com.nuvio.tv.domain.repository.ConfirmedDetailList?,
+    onOpenTitle: (String, String, String?) -> Unit) {
+    if (lists.isEmpty() && personal.isEmpty()) return
+    val open = com.nuvio.tv.ui.screens.collection.LocalPersonalCollectionOpen.current
+    val scope = rememberCoroutineScope()
+    var pending by remember { mutableStateOf(false) }
+    var selectedKey by remember { mutableStateOf<String?>(null) }
+    val selected = lists.firstOrNull { it.key == selectedKey }
+    LaunchedEffect(selectedKey, selected) { if (selectedKey != null && selected == null) selectedKey = null }
+    Column(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = NuvioTheme.spacing.sm)) {
+        Text(stringResource(R.string.dp401_lists), style = MaterialTheme.typography.titleLarge,
+            color = NuvioTheme.colors.TextPrimary,
+            modifier = Modifier.padding(start = detailStartInset, end = NuvioTheme.spacing.xxxl))
+        androidx.compose.foundation.layout.FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(start = detailStartInset, end = NuvioTheme.spacing.xxxl, top = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            personal.forEach { badge ->
+                DetailListChip(badge.label, Color(0xFFD4AF37)) {
+                    if (!pending && open != null) {
+                        pending = true
+                        scope.launch { try { resolve(badge)?.let(open) } finally { pending = false } }
+                    }
+                }
+            }
+            lists.forEach { list ->
+                DetailListChip(list.title, Color(0xFF8EE5A4)) {
+                    if (!pending) {
+                        pending = true
+                        scope.launch {
+                            try { if (revalidate(list.key) != null) selectedKey = list.key }
+                            finally { pending = false }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (selected != null) {
+        NuvioDialog(onDismiss = { selectedKey = null }, title = selected.title, width = 760.dp,
+            solidWithoutBlur = true, cinematicPageSurface = true) {
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(selected.entries.distinctBy { it.type to it.id }, key = { it.type + "|" + it.id }) { entry ->
+                    Card(onClick = {
+                        if (!pending) {
+                            pending = true
+                            scope.launch {
+                                try {
+                                    val live = revalidate(selected.key)?.entries?.firstOrNull { it.id == entry.id && it.type == entry.type }
+                                    if (live != null) { selectedKey = null; onOpenTitle(live.id, live.type, live.addonBaseUrl) }
+                                } finally { pending = false }
+                            }
+                        }
+                    }, shape = CardDefaults.shape(RoundedCornerShape(8.dp)),
+                        scale = CardDefaults.scale(focusedScale = 1f, pressedScale = 1f), modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (!entry.poster.isNullOrBlank()) AsyncImage(entry.poster, entry.name, Modifier.size(38.dp, 57.dp), contentScale = ContentScale.Crop)
+                            Text(entry.name, style = MaterialTheme.typography.bodyMedium, maxLines = 2)
+                        }
+                    }
+                }
+            }
+            PanelActionRow(stringResource(android.R.string.cancel), { selectedKey = null })
+        }
+    }
+}
+
+@Composable
+private fun DetailListChip(label: String, accent: Color, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(50)
+    val v2 = com.nuvio.tv.ui.v2.appearance.LocalV2Appearance.current != null
+    Card(onClick = onClick, modifier = Modifier.height(36.dp),
+        shape = CardDefaults.shape(shape),
+        colors = CardDefaults.colors(containerColor = if (v2) Color.White.copy(alpha = .09f) else NuvioTheme.colors.BackgroundCard,
+            focusedContainerColor = NuvioTheme.colors.BackgroundCard),
+        border = CardDefaults.border(border = Border(BorderStroke(1.dp, Color.White.copy(alpha = .16f)), shape = shape),
+            focusedBorder = Border(BorderStroke(2.dp, accent), shape = shape)),
+        scale = CardDefaults.scale(focusedScale = 1f, pressedScale = 1f)) {
+        Row(Modifier.height(36.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(9.dp).background(accent, androidx.compose.foundation.shape.CircleShape))
+            Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                color = NuvioTheme.colors.TextPrimary, modifier = Modifier.padding(start = 8.dp), maxLines = 1)
+        }
     }
 }

@@ -2,6 +2,8 @@ package com.nuvio.tv.ui.screens.scout.ask
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.SystemClock
+import com.nuvio.tv.BuildConfig
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nuvio.tv.R
@@ -25,23 +27,22 @@ import com.nuvio.tv.core.scout.ask.AskKeyTest
 import com.nuvio.tv.core.scout.ask.AskKeyVault
 import com.nuvio.tv.core.scout.ask.AskKeys
 import com.nuvio.tv.core.scout.ask.AskOutcome
-import com.nuvio.tv.core.scout.ask.AskPhonePage
-import com.nuvio.tv.core.scout.ask.AskPhoneKeyStatus
-import com.nuvio.tv.core.scout.ask.AskPhoneServer
-import com.nuvio.tv.core.scout.ask.AskPhoneState
+import com.nuvio.tv.core.scout.ask.AskPhonePairingSession
 import com.nuvio.tv.core.scout.ask.AskProvider
 import com.nuvio.tv.core.scout.ask.AskRowsStore
 import com.nuvio.tv.core.scout.ask.AskRunner
 import com.nuvio.tv.core.scout.ask.AskSavedRow
 import com.nuvio.tv.core.scout.ask.AskService
-import com.nuvio.tv.core.scout.ask.newAskPhoneToken
-import com.nuvio.tv.core.util.readAppLogoBytes
-import com.nuvio.tv.core.server.DeviceIpAddress
 import com.nuvio.tv.core.util.withAppLocale
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import com.nuvio.tv.core.auth.AuthManager
+import com.nuvio.tv.core.ratinglimit.RatingLimitGate
+import com.nuvio.tv.core.scout.ask.AskLanPairingServer
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -59,6 +60,7 @@ data class AskAsked(val question: String, val posters: List<String>, val rowId: 
 
 data class AskUiState(
     val stage: AskStage = AskStage.ASK,
+    val ownerValid: Boolean = true,
     val keys: AskKeys = AskKeys(),
     val selected: AskProvider = AskProvider.GEMINI,
     val testing: Boolean = false,
@@ -67,6 +69,9 @@ data class AskUiState(
     val phoneUrl: String? = null,
     val phoneQr: Bitmap? = null,
     val phoneError: String? = null,
+    val phoneAutomatic: Boolean = false,
+    val phoneRegistering: Boolean = false,
+    val phoneReplyReady: Boolean = false,
     val question: String = "",
     val rowName: String = "",
     val results: List<AskItem> = emptyList(),
@@ -79,7 +84,9 @@ data class AskUiState(
     val savedRows: List<AskSavedRow> = emptyList(),
     val recentArt: Map<String, List<String>> = emptyMap(),
     val starters: List<AskStarter> = emptyList(),
-    val wall: List<String> = emptyList()
+    val wall: List<String> = emptyList(),
+    val budgetDiagnostic: String? = null,
+    val phonePrompt: String? = null
 ) {
     val items: List<AskItem>
         get() = if (showSeen) results else results.filterNot(AskItem::seen)
@@ -99,6 +106,8 @@ data class AskUiState(
         }
 
     val providerName: String get() = (keys.active ?: selected).displayName()
+    val economicCandidates: List<AskProvider> get() =
+        com.nuvio.tv.core.scout.ask.AskEgressPolicy.economicCandidates(keys.configs.keys, keys.active)
 }
 
 internal fun AskProvider.displayName(): String = when (this) {
@@ -119,30 +128,77 @@ class AskViewModel @Inject constructor(
     private val runner: AskRunner,
     private val artwork: ScoutArtwork,
     private val layout: LayoutPreferenceDataStore,
-    private val engine: dagger.Lazy<ScoutEngine>
+    private val engine: dagger.Lazy<ScoutEngine>,
+    private val authManager: AuthManager,
+    private val ratingLimit: RatingLimitGate
 ) : ViewModel() {
-    private val _state = MutableStateFlow(AskUiState())
+    private val _state = MutableStateFlow(AskUiState(ownerValid = false))
     val state: StateFlow<AskUiState> = _state.asStateFlow()
 
-    private val token = newAskPhoneToken()
+    private val keyOwner = vault.captureOwner()
     private val startQuestion: String? = savedStateHandle.get<String>(ARG_QUESTION)
     val leavesWithBack: Boolean get() = startQuestion != null
-    @Volatile
-    private var server: AskPhoneServer? = null
-    @Volatile
-    private var phoneWanted = false
+    val phonePairingAvailable: Boolean get() = (BuildConfig.DANPLUS_ASK_LAN_PAIRING_LAB_ENABLED || BuildConfig.DANPLUS_ASK_LAN_PAIRING_PRIVATE_ENABLED)
+    private var pairingWork: Job? = null
+    private var pairingAccount: String? = null
+    private var pendingPhoneReply: String? = null
+
+    private fun autoAccountCurrent(account: String): Boolean =
+        ownerCurrent() && keyOwner?.profileId == 1 && ratingLimit.limitFor(1) == null &&
+            authManager.currentUserId == account && authManager.hasLiveSession()
+
+    private fun autoSessionCurrent(session: AskPhonePairingSession, account: String): Boolean =
+        pairing === session && pairingAccount == account && autoAccountCurrent(account) &&
+            _state.value.stage == AskStage.CHOOSE_AI && !_state.value.testing
+
+    private var pairing: AskPhonePairingSession? = null
+    private var pairingExpiry: Job? = null
     private var askJob: Job? = null
+
+    private fun ownerCurrent(): Boolean = keyOwner?.let(vault::ownerCurrent) == true
+    private fun invalidateOwner() {
+        askJob?.cancel()
+        stopPhonePage()
+        _state.value = AskUiState(ownerValid = false, stage = AskStage.CHOOSE_AI,
+            testMessage = text(R.string.scout_ai_owner_changed))
+    }
 
     init {
         viewModelScope.launch {
-            val keys = withContext(Dispatchers.IO) { vault.current() }
+            authManager.authState.collect {
+                pairingAccount?.let { if (!autoAccountCurrent(it)) stopPhonePage() }
+            }
+        }
+        viewModelScope.launch {
+            ratingLimit.limits.collect {
+                pairingAccount?.let { if (!autoAccountCurrent(it)) stopPhonePage() }
+            }
+        }
+        keyOwner?.let { captured ->
+            viewModelScope.launch {
+                vault.ownerChanges(captured).collect { current ->
+                    if (!current) invalidateOwner()
+                }
+            }
+        }
+        viewModelScope.launch {
+            val keys = withContext(Dispatchers.IO) {
+                keyOwner?.takeIf(vault::ownerCurrent)?.let { vault.current(it.profileId) } ?: AskKeys()
+            }
+            if (!ownerCurrent()) { invalidateOwner(); return@launch }
             _state.update {
                 it.copy(
+                    ownerValid = true,
                     keys = keys,
                     selected = keys.active ?: it.selected,
                     stage = if (keys.activeConfig == null) AskStage.CHOOSE_AI else AskStage.ASK
                 )
             }
+            val budget = service.budgetDiagnostic()
+            if (!ownerCurrent()) { invalidateOwner(); return@launch }
+            _state.update { it.copy(budgetDiagnostic = if (budget.ledgerAvailable)
+                text(R.string.scout_ai_budget_local, budget.committedTokens ?: 0L)
+                else text(R.string.scout_ai_budget_unavailable)) }
             if (keys.activeConfig != null) startQuestion?.let(::ask)
         }
         viewModelScope.launch { rows.recent.collect { list -> _state.update { it.copy(recent = list) } } }
@@ -209,99 +265,198 @@ class AskViewModel @Inject constructor(
         }
     }
 
-    private val logoBytes: ByteArray? by lazy { context.readAppLogoBytes() }
+    fun consumePhonePrompt() = _state.update { it.copy(phonePrompt = null) }
 
     fun startPhonePage() {
-        if (phoneWanted) return
-        phoneWanted = true
-        val ip = DeviceIpAddress.get(context)
-        if (ip == null) {
-            _state.update { it.copy(phoneError = text(R.string.error_network_required)) }
+        stopPhonePage()
+        val current = _state.value
+        val owner = keyOwner?.takeIf(vault::ownerCurrent) ?: run { invalidateOwner(); return }
+        if (current.testing || current.selected == AskProvider.OTHER) return
+        val account = authManager.currentUserId
+        if (!phonePairingAvailable || account == null || !autoAccountCurrent(account)) {
+            _state.update { it.copy(phoneError = text(R.string.scout_ai_pairing_auto_unavailable)) }
             return
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            val started = AskPhoneServer.startOnAvailablePort(
-                token = token,
-                page = { AskPhonePage.html(context, token, startOnKey = _state.value.stage == AskStage.CHOOSE_AI) },
-                state = ::phoneState,
-                onKey = ::acceptKey,
-                onQuestion = { viewModelScope.launch { ask(it) } },
-                logo = { logoBytes }
-            )
-            if (started == null) {
-                _state.update { it.copy(phoneError = text(R.string.error_server_ports_unavailable)) }
-                return@launch
+        val now = SystemClock.elapsedRealtime()
+        val session = AskPhonePairingSession.issue(owner, current.selected, now) ?: return
+        pairing = session
+        pairingAccount = account
+        _state.update { it.copy(phoneAutomatic = true, phoneRegistering = true) }
+        pairingExpiry = viewModelScope.launch {
+            delay(AskPhonePairingSession.TTL_MS)
+            if (pairing === session) {
+                stopPhonePage()
+                _state.update { it.copy(phoneError = text(R.string.scout_ai_pairing_expired)) }
             }
-            if (!phoneWanted) {
-                started.stop()
-                return@launch
-            }
-            server = started
-            val url = "http://$ip:${started.listeningPort}/?t=$token"
-            val qr = QrCodeGenerator.generate(url, 512)
-            _state.update { it.copy(phoneUrl = "http://$ip:${started.listeningPort}", phoneQr = qr, phoneError = null) }
         }
+        pairingWork = viewModelScope.launch {
+            val offer = session.offer(owner, SystemClock.elapsedRealtime())
+            var server: AskLanPairingServer? = null
+            fun fail() {
+                if (pairing === session) {
+                    stopPhonePage()
+                    _state.update { it.copy(phoneError = text(R.string.scout_ai_pairing_auto_unavailable)) }
+                }
+            }
+            try {
+                if (offer == null) { fail(); return@launch }
+                // Assign in IO before returning so cancellation cannot lose an opened listener.
+                withContext(Dispatchers.IO) {
+                    server = AskLanPairingServer.startLocal(context, offer, now + AskPhonePairingSession.TTL_MS)
+                }
+                val local = server ?: run { fail(); return@launch }
+                if (!autoSessionCurrent(session, account)) { fail(); return@launch }
+                val qr = try { local.qr(offer)?.let { QrCodeGenerator.generate(it) } }
+                    catch (_: Exception) { null }
+                    finally { offer.keyMaterial.fill(0) }
+                if (qr == null) { fail(); return@launch }
+                _state.update { it.copy(phoneQr = qr, phoneRegistering = false) }
+                while (autoSessionCurrent(session, account)) {
+                    val prompt = local.takePrompt()
+                    if (!autoSessionCurrent(session, account)) { fail(); return@launch }
+                    if (prompt != null) {
+                        _state.update { it.copy(phonePrompt = prompt) }
+                        ask(prompt)
+                    }
+                    val reply = local.take()
+                    if (!autoSessionCurrent(session, account)) { fail(); return@launch }
+                    if (reply != null) {
+                        pendingPhoneReply = reply
+                        _state.update { it.copy(phoneQr = null, phoneReplyReady = true) }
+                        // Allow the phone's HTTP response to complete; submit is already consumed.
+                        while (autoSessionCurrent(session, account) && _state.value.phoneReplyReady) delay(250)
+                        return@launch
+                    }
+                    if (!local.isAlive) { fail(); return@launch }
+                    delay(250)
+                }
+                fail()
+            } finally {
+                offer?.keyMaterial?.fill(0)
+                withContext(NonCancellable + Dispatchers.IO) { server?.closeLocal() }
+            }
+        }
+    }
+
+    fun approveAutomaticPhoneReply() {
+        val reply = pendingPhoneReply ?: return
+        if (_state.value.phoneAutomatic && _state.value.phoneReplyReady) approvePhoneReply(reply)
     }
 
     fun stopPhonePage() {
-        phoneWanted = false
-        server?.stop()
-        server = null
-        _state.update { it.copy(phoneUrl = null, phoneQr = null) }
+        pairingWork?.cancel()
+        pairingWork = null
+        pairingAccount = null
+        pendingPhoneReply = null
+        pairingExpiry?.cancel()
+        pairingExpiry = null
+        pairing?.revoke()
+        pairing = null
+        _state.update { it.copy(phoneUrl = null, phoneQr = null, phoneError = null, phoneAutomatic = false, phoneRegistering = false, phoneReplyReady = false) }
     }
 
-    private fun phoneState(): AskPhoneState {
+    /** Explicit TV confirmation; no provider request, no remote save. Reuse owner-checked local vault. */
+    fun approvePhoneReply(reply: String) {
+        val owner = keyOwner?.takeIf(vault::ownerCurrent) ?: run { invalidateOwner(); return }
         val state = _state.value
-        return AskPhoneState(
-            selected = state.selected,
-            active = state.keys.active,
-            providers = AskProvider.entries.map { provider ->
-                val config = state.keys.configs[provider]
-                AskPhoneKeyStatus(provider, config != null, config?.model.orEmpty())
-            },
-            testMessage = state.testMessage,
-            testGood = state.testGood
-        )
+        val session = pairing ?: return
+        if (state.stage != AskStage.CHOOSE_AI || state.testing) { stopPhonePage(); return }
+        if (state.phoneAutomatic && (pairingAccount?.let { autoSessionCurrent(session, it) } != true ||
+                pendingPhoneReply != reply || !state.phoneReplyReady)) {
+            stopPhonePage()
+            return
+        }
+        val candidate = session.acceptReply(owner, SystemClock.elapsedRealtime(), true, reply.trim())
+        stopPhonePage()
+        if (candidate == null || candidate.provider != state.selected || !vault.ownerCurrent(owner)) {
+            _state.update { it.copy(phoneError = text(R.string.scout_ai_pairing_invalid)) }
+            return
+        }
+        saveLocalKey(candidate.key)
     }
 
-    private fun acceptKey(config: AskConfig): Boolean {
-        vault.save(config)
-        val keys = vault.current()
-        _state.update { it.copy(keys = keys, selected = config.provider, testMessage = null, testGood = false) }
-        runTest(config, advanceWhenGood = true)
-        return true
+    fun saveLocalKey(raw: String) {
+        val owner = keyOwner?.takeIf(vault::ownerCurrent) ?: run { invalidateOwner(); return }
+        val provider = _state.value.selected
+        val key = raw.trim()
+        if (_state.value.testing || provider == AskProvider.OTHER || key.isEmpty()) return
+        val savedConfig = AskConfig(provider, key)
+        _state.update { it.copy(testing = true, testMessage = null, testGood = false) }
+        viewModelScope.launch {
+            val keys = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (vault.save(owner, savedConfig)) vault.current(owner.profileId) else null
+                }.getOrNull()
+            }
+            if (!vault.ownerCurrent(owner)) { invalidateOwner(); return@launch }
+            if (keys != null) {
+                _state.update {
+                    it.copy(
+                        keys = keys,
+                        selected = provider,
+                        testMessage = text(R.string.scout_ai_key_saved_local),
+                        testGood = false
+                    )
+                }
+                // ARC flow (ysosrs123/NuvioTV-Fork @ 0a1a5770): auto-test saved key and show real result on TV.
+                runTest(savedConfig, advanceWhenGood = true)
+            } else {
+                _state.update {
+                    it.copy(
+                        testing = false,
+                        testMessage = text(R.string.scout_ai_owner_changed),
+                        testGood = false
+                    )
+                }
+            }
+        }
     }
 
     fun lookAtProvider(provider: AskProvider) {
+        if (_state.value.testing) return
         if (provider != _state.value.selected) {
+            stopPhonePage()
             _state.update { it.copy(selected = provider, testMessage = null, testGood = false) }
         }
     }
 
     fun selectProvider(provider: AskProvider) {
+        if (!ownerCurrent() || _state.value.testing) return
+        if (provider != _state.value.selected) stopPhonePage()
         val hasKey = provider in _state.value.keys.configs
         _state.update { it.copy(selected = provider, testMessage = null, testGood = false) }
         viewModelScope.launch {
             val keys = withContext(Dispatchers.IO) {
-                runCatching { if (hasKey) vault.select(provider) }
-                runCatching { vault.current() }.getOrNull()
+                val owner = keyOwner ?: return@withContext null
+                runCatching {
+                    if (hasKey && vault.select(owner, provider) && vault.ownerCurrent(owner)) vault.current(owner.profileId) else null
+                }.getOrNull()
             } ?: return@launch
+            if (!ownerCurrent()) { invalidateOwner(); return@launch }
             _state.update { it.copy(keys = keys) }
         }
     }
 
     fun testSelected() {
+        if (!ownerCurrent()) { invalidateOwner(); return }
+        if (_state.value.testing) return
         val config = _state.value.keys.configs[_state.value.selected] ?: return
+        stopPhonePage()
         runTest(config, advanceWhenGood = false)
     }
 
     fun removeSelectedKey() {
+        if (!ownerCurrent() || _state.value.testing) return
+        stopPhonePage()
         val provider = _state.value.selected
         viewModelScope.launch {
             val keys = withContext(Dispatchers.IO) {
-                runCatching { vault.remove(provider) }
-                runCatching { vault.current() }.getOrNull()
+                val owner = keyOwner ?: return@withContext null
+                runCatching {
+                    if (vault.remove(owner, provider) && vault.ownerCurrent(owner)) vault.current(owner.profileId) else null
+                }.getOrNull()
             } ?: return@launch
+            if (!ownerCurrent()) { invalidateOwner(); return@launch }
             _state.update { it.copy(keys = keys, selected = keys.active ?: it.selected, testMessage = null, testGood = false) }
         }
     }
@@ -310,6 +465,7 @@ class AskViewModel @Inject constructor(
         _state.update { it.copy(testing = true) }
         viewModelScope.launch {
             val result = service.testKey(config)
+            if (!ownerCurrent()) { invalidateOwner(); return@launch }
             val good = result is AskKeyTest.Good
             val message = when (result) {
                 AskKeyTest.Good -> text(R.string.scout_ai_test_good)
@@ -327,7 +483,10 @@ class AskViewModel @Inject constructor(
     }
 
     fun openChooseAi() = _state.update { it.copy(stage = AskStage.CHOOSE_AI) }
-    fun backToAsk() = _state.update { it.copy(stage = AskStage.ASK, failure = null) }
+    fun backToAsk() {
+        stopPhonePage()
+        _state.update { it.copy(stage = AskStage.ASK, failure = null) }
+    }
 
     fun cancelAsk() {
         askJob?.cancel()
@@ -335,6 +494,7 @@ class AskViewModel @Inject constructor(
     }
 
     fun ask(rawQuestion: String) {
+        if (!ownerCurrent()) { invalidateOwner(); return }
         val question = rawQuestion.trim().take(ASK_MAX_QUESTION)
         if (question.isEmpty()) return
         askJob?.cancel()
@@ -366,6 +526,7 @@ class AskViewModel @Inject constructor(
     fun toggleSeen() = _state.update { it.copy(showSeen = !it.showSeen) }
 
     fun saveRow() {
+        if (!ownerCurrent()) { invalidateOwner(); return }
         val state = _state.value
         viewModelScope.launch {
             val saved = rows.save(state.question, state.rowName, state.items)
@@ -413,6 +574,7 @@ internal fun failureText(failure: AskFailure): Int = when (failure) {
     AskFailure.NO_KEY -> R.string.scout_question_error_no_key
     AskFailure.BAD_KEY -> R.string.scout_question_error_bad_key
     AskFailure.NO_CREDIT -> R.string.scout_question_error_no_credit
+    AskFailure.BUDGET_BLOCKED -> R.string.scout_ai_budget_blocked
     AskFailure.RATE_LIMITED -> R.string.scout_question_error_rate
     AskFailure.MODEL_GONE -> R.string.scout_question_error_model
     AskFailure.REGION -> R.string.scout_question_error_region

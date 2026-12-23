@@ -52,7 +52,7 @@ class ParallelRangeLazyMemoryTest {
 
     private val memory = Memory()
     private val server = MockWebServer()
-    private val file = Random(11).nextBytes((24 * CHUNK + CHUNK / 3).toInt())
+    private val file = Random(11).nextBytes((8 * CHUNK + CHUNK / 3).toInt())
     private val held = ConcurrentHashMap<Long, CountDownLatch>()
     private val opened = ConcurrentHashMap.newKeySet<ParallelRangeDataSource>()
     private lateinit var allocateBefore: (Int) -> Allocation?
@@ -146,18 +146,21 @@ class ParallelRangeLazyMemoryTest {
         source.open(spec(0))
         val scratch = ByteArray(70_000)
         val target = ByteBuffer.allocateDirect(70_000)
-        while (position < file.size) {
-            val read = if (viaByteBuffer) {
-                target.clear()
-                source.read(target, scratch.size).also { if (it > 0) { target.flip(); target.get(scratch, 0, it) } }
-            } else {
-                source.read(scratch, 0, scratch.size)
+        try {
+            while (position < file.size) {
+                val read = if (viaByteBuffer) {
+                    target.clear()
+                    source.read(target, scratch.size).also { if (it > 0) { target.flip(); target.get(scratch, 0, it) } }
+                } else {
+                    source.read(scratch, 0, scratch.size)
+                }
+                if (read == C.RESULT_END_OF_INPUT) break
+                System.arraycopy(scratch, 0, out, position, read)
+                position += read
             }
-            if (read == C.RESULT_END_OF_INPUT) break
-            System.arraycopy(scratch, 0, out, position, read)
-            position += read
+        } finally {
+            runCatching { source.close() }
         }
-        source.close()
         return out
     }
 

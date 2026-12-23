@@ -41,6 +41,9 @@ import com.nuvio.tv.ui.brand.ArcIntroStage
 import com.nuvio.tv.ui.brand.ArcStartHandoff
 import com.nuvio.tv.ui.brand.DanPlusIntroTimeline
 import com.nuvio.tv.ui.brand.DanPlusIntroView
+import com.nuvio.tv.ui.brand.SeasonalIntroPolicy
+import com.nuvio.tv.domain.model.ScoutCelebrationMode
+import java.time.LocalDate
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.delay
@@ -177,6 +180,8 @@ fun ProfileEntryIdent(
     state: ProfileEntryState,
     soundEnabled: Boolean = false,
     startPicture: StartPicture? = null,
+    celebrationMode: ScoutCelebrationMode = ScoutCelebrationMode.ORIGINAL,
+    previewTheme: String? = null,
     onReturnToProfiles: () -> Unit
 ) {
     val context = LocalContext.current
@@ -185,6 +190,10 @@ fun ProfileEntryIdent(
         runCatching {
             Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
         }.getOrDefault(false)
+    }
+    val seasonalTheme = remember(celebrationMode, reducedMotion, previewTheme) {
+        previewTheme?.takeIf { com.nuvio.tv.ui.brand.SignatureEditions.resolve(it) != null }
+            ?: SeasonalIntroPolicy.theme(LocalDate.now(), celebrationMode, reducedMotion)
     }
     var surface by remember { mutableStateOf<DanPlusIntroView?>(null) }
     var started by remember { mutableStateOf(false) }
@@ -195,9 +204,10 @@ fun ProfileEntryIdent(
     var sound by remember { mutableStateOf<SoundPool?>(null) }
     var readySoundId by remember { mutableStateOf(0) }
     var soundCued by remember { mutableStateOf(false) }
+    var soundStreamId by remember { mutableStateOf(0) }
 
     DisposableEffect(startPicture) { onDispose { startPicture?.end() } }
-    DisposableEffect(lifecycle, soundEnabled, reducedMotion) {
+    DisposableEffect(lifecycle, soundEnabled, reducedMotion, seasonalTheme) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) state.finish()
         }
@@ -214,28 +224,34 @@ fun ProfileEntryIdent(
         pool?.setOnLoadCompleteListener { callbackPool, id, status ->
             if (callbackPool === sound && status == 0) readySoundId = id
         }
-        if (pool != null) runCatching { pool.load(context, R.raw.danplus_intro_sound, 1) }
+        if (pool != null) runCatching { pool.load(context, com.nuvio.tv.ui.brand.SignatureEditions.sound(seasonalTheme, R.raw.danplus_intro_sound), 1) }
         onDispose {
             lifecycle.removeObserver(observer)
             sound = null
             readySoundId = 0
+            soundStreamId = 0
             pool?.setOnLoadCompleteListener(null)
             pool?.release()
         }
     }
 
     LaunchedEffect(Unit) {
-        StartupLatencyTrace.cold("intro_ident", "danplus")
-        delay(1_600)
-        if (!started && !leaving) failed = true
-        delay(EntryIdentPolicy.RecoveryTimeoutMs - 1_600)
+        if (previewTheme == null) StartupLatencyTrace.cold("intro_ident", "danplus")
+        // Use the existing device-proven first-frame budget, not a 1.6 s still-logo shortcut.
+        delay(EntryIdentPolicy.FirstFrameLimitMs)
+        if (!started && !leaving && !failed) {
+            android.util.Log.w("DanPlusIntro", "first_frame_timeout")
+            failed = true
+        }
+        delay(EntryIdentPolicy.RecoveryTimeoutMs - EntryIdentPolicy.FirstFrameLimitMs)
         leaving = true
     }
     LaunchedEffect(started, failed) {
         if (!started && !failed) return@LaunchedEffect
         startPicture?.end()
         state.markShown()
-        delay(if (reducedMotion) 0L else if (failed) 350L else DanPlusIntroTimeline.HoldMs)
+        delay(if (reducedMotion) 0L else if (failed) EntryIdentPolicy.FallbackHoldMs
+            else DanPlusIntroTimeline.holdMs(seasonalTheme, soundEnabled))
         minimumComplete = true
     }
     LaunchedEffect(minimumComplete, state.homeReady, state.revealRequested) {
@@ -245,6 +261,12 @@ fun ProfileEntryIdent(
         if (!leaving) return@LaunchedEffect
         startPicture?.end()
         state.beginReveal()
+        // A deliberate remote-control skip may end the ident before the seasonal cue completes.
+        // Stop that stream rather than letting music spill into Home. Normal timing stays intact.
+        if (!minimumComplete && soundStreamId != 0) {
+            sound?.stop(soundStreamId)
+            soundStreamId = 0
+        }
         val duration = if (reducedMotion) 0L else DanPlusIntroTimeline.ExitMs
         val view = surface
         if (view != null && started && !failed) {
@@ -260,7 +282,7 @@ fun ProfileEntryIdent(
                 opacity = 1f - DanPlusIntroTimeline.ease(elapsed.toFloat() / duration)
             } while (opacity > 0f)
         }
-        StartupLatencyTrace.cold("intro_finished", "danplus")
+        if (previewTheme == null) StartupLatencyTrace.cold("intro_finished", "danplus")
         state.finish()
     }
     BackHandler { state.finish(); onReturnToProfiles() }
@@ -271,7 +293,8 @@ fun ProfileEntryIdent(
                 Modifier.fillMaxSize().graphicsLayer { alpha = opacity }.background(IdentBackdrop),
                 contentAlignment = Alignment.Center
             ) {
-                Image(painterResource(R.drawable.danplus_intro_logo), stringResource(R.string.app_name), Modifier.fillMaxWidth(.65f))
+                Image(painterResource(com.nuvio.tv.ui.brand.SignatureEditions.introDrawable(seasonalTheme)),
+                    stringResource(R.string.app_name), Modifier.fillMaxWidth(.65f))
             }
         } else {
             if (!started) Box(Modifier.fillMaxSize().startPictureOr(startPicture, IdentBackdrop))
@@ -281,12 +304,14 @@ fun ProfileEntryIdent(
                     DanPlusIntroView(
                         context = viewContext,
                         reducedMotion = reducedMotion,
+                        seasonalTheme = seasonalTheme,
+                        soundEnabled = soundEnabled,
                         onStarted = { if (!leaving && !failed) started = true },
                         onAudioCue = {
                             if (!soundCued && !leaving && !failed && readySoundId != 0 &&
                                 lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                                 soundCued = true
-                                sound?.play(readySoundId, 1f, 1f, 1, 0, 1f)
+                                soundStreamId = sound?.play(readySoundId, 1f, 1f, 1, 0, 1f) ?: 0
                             }
                         },
                         onFailed = { failed = true }

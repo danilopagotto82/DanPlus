@@ -23,12 +23,13 @@ internal enum class PortableKey(val store: String, val field: String? = null, va
 
     val kind get() = if (field == null) BackupStoreKind.PROTECTED else BackupStoreKind.PROFILE_STORE
     val global get() = BackupCatalog.spec(kind, store)?.global == true
+    val transferable get() = !BackupCatalog.localOnlyStore(store)
 
     companion object {
         fun field(store: String, field: String) = entries.firstOrNull { it.store == store && it.field == field }
 
         fun available(entry: BackupEntry): Set<PortableKey> = entries.filterTo(linkedSetOf()) { key ->
-            if (entry.kind != key.kind || entry.store != key.store) false
+            if (!key.transferable || entry.kind != key.kind || entry.store != key.store) false
             else if (key.field != null) key.usable(entry.values[key.field])
             else if (key.ask != null) !AskKeysCodec.decode(entry.text).configs[key.ask]?.key.isNullOrBlank()
             else !entry.text.isNullOrBlank()

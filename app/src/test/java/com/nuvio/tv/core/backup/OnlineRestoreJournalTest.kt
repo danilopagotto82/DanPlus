@@ -5,6 +5,11 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -104,6 +109,69 @@ class OnlineRestoreJournalTest {
             RestoreJournalCapacity.requireWorkingMemory(bytes, 64L * 1024 * 1024)
         }
         RestoreJournalCapacity.requireWorkingMemory(bytes, 256L * 1024 * 1024)
+    }
+
+    @Test fun bindingChangeBetweenWritesStopsBeforeNextMutationAndRetainsUndo() = runBlocking {
+        var record: RestoreRecord? = null
+        var active = binding
+        val writes = mutableListOf<BackupEntry>()
+        val journal = OnlineRestoreJournal({ record }, { record = it }, { check(it == active) },
+            { desired, _ ->
+                writes += desired
+                if (writes.size == 1) active = binding.copy(owner = "other")
+            })
+        assertThrows(OnlineBackupRollbackFailed::class.java) {
+            runBlocking { journal.apply(pending) {} }
+        }
+        assertEquals(listOf(changes.first().after), writes)
+        assertEquals(pending, record)
+        active = binding
+        journal.recover()
+        assertEquals(changes.asReversed().map { it.before }, writes.drop(1))
+        assertEquals(RestoreRecord.Finished.ROLLED_BACK, record)
+    }
+
+    @Test fun bindingChangeDuringUndoStopsRemainingWritesAndCannotConfirmRollback() = runBlocking {
+        var record: RestoreRecord? = pending
+        var active = binding
+        val writes = mutableListOf<BackupEntry>()
+        val journal = OnlineRestoreJournal({ record }, { record = it }, { check(it == active) },
+            { desired, _ ->
+                writes += desired
+                if (writes.size == 1) active = binding.copy(profiles = mapOf(1 to "replacement", 2 to "stable-b"))
+            })
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking { journal.recover() }
+        }
+        assertEquals(listOf(changes.last().before), writes)
+        assertEquals(pending, record)
+        active = binding
+        journal.recover()
+        assertEquals(changes.asReversed().map { it.before }, writes.drop(1))
+        assertEquals(RestoreRecord.Finished.ROLLED_BACK, record)
+    }
+
+    @Test fun cancellationAfterWriteStillCompletesDurableUndo() = runBlocking {
+        var record: RestoreRecord? = null
+        val live = changes.map { it.before }.toMutableList()
+        var cancelled = false
+        val journal = OnlineRestoreJournal({ record }, { record = it }, { check(it == binding) },
+            { desired, expected ->
+                val index = changes.indexOfFirst { it.before.store == desired.store }
+                check(live[index] == desired || live[index] == expected)
+                live[index] = desired
+                if (!cancelled && desired == changes.first().after) {
+                    cancelled = true
+                    currentCoroutineContext().cancel()
+                }
+                yield()
+            })
+        val job = launch(start = CoroutineStart.UNDISPATCHED) { journal.apply(pending) {} }
+        job.join()
+        assertEquals(true, cancelled)
+        assertEquals(true, job.isCancelled)
+        assertEquals(changes.map { it.before }, live)
+        assertEquals(RestoreRecord.Finished.ROLLED_BACK, record)
     }
 
     private fun withFixture(test: (Storage) -> Unit) {

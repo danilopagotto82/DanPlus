@@ -91,7 +91,8 @@ fun scoutWhy(pick: ScoutPick, detail: ScoutPickDetail?, suitsEveryone: Boolean =
         suitsEveryone -> ScoutWhy.SuitsEveryone
         !pick.seedName.isNullOrBlank() -> ScoutWhy.Close(pick.seedName)
         detail?.ended == true -> ScoutWhy.Finished
-        (pick.votes ?: Int.MAX_VALUE) <= SCOUT_GEM_MAX_VOTES && rating >= GEM_RATING -> ScoutWhy.Gem
+        pick.votes?.let { it in (if (pick.tv) 75 else 150)..(if (pick.tv) SCOUT_GEM_MAX_VOTES_TV else SCOUT_GEM_MAX_VOTES) } == true &&
+            rating >= GEM_RATING -> ScoutWhy.Gem
         rating >= WELL_RATED -> ScoutWhy.WellRated
         else -> ScoutWhy.New
     }

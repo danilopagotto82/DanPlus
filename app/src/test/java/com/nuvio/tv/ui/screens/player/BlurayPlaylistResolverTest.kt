@@ -16,6 +16,41 @@ class BlurayPlaylistResolverTest {
     private val resolver = BlurayPlaylistResolver
 
     @Test
+    fun `Unicode Referer is encoded and valid headers keep their values`() {
+        val url = requireNotNull(resolver.locate("https://example.test/BDMV/")).root
+        val request = resolver.request(url, mapOf(
+            "Referer" to "https://example.test/café",
+            "Authorization" to "Bearer fixture",
+            "Range" to "bytes=0-9"
+        )).build()
+        assertEquals("https://example.test/caf%C3%A9", request.header("Referer"))
+        assertEquals("Bearer fixture", request.header("Authorization"))
+        assertEquals("identity", request.header("Accept-Encoding"))
+        assertNull(request.header("Range"))
+    }
+
+    @Test
+    fun `invalid credential fails safely without request or raw value`() = runBlocking {
+        MockWebServer().use { server ->
+            val location = requireNotNull(resolver.locate(server.url("/BDMV/").toString()))
+            val error = runCatching { resolver.resolve(location, mapOf("Authorization" to "Bearer invalid-é")) }.exceptionOrNull()
+            assertEquals(BlurayPlaylistResolver.Reason.HEADERS, (error as? BlurayPlaylistResolver.DiscException)?.reason)
+            assertNull(error?.cause)
+            assertFalse(error?.message.orEmpty().contains("invalid"))
+            assertEquals(0, server.requestCount)
+        }
+    }
+
+    @Test
+    fun `control characters and invalid header names are rejected`() {
+        val url = requireNotNull(resolver.locate("https://example.test/BDMV/")).root
+        for (headers in listOf(mapOf("Referer" to "https://example.test/a\r\nb"), mapOf("Bad Name" to "fixture"))) {
+            val error = runCatching { resolver.request(url, headers).build() }.exceptionOrNull()
+            assertEquals(BlurayPlaylistResolver.Reason.HEADERS, (error as? BlurayPlaylistResolver.DiscException)?.reason)
+        }
+    }
+
+    @Test
     fun `disc paths keep their origin and ignore links that escape the playlist directory`() {
         val location = requireNotNull(resolver.locate("https://example.test/Movies/BDMV/PLAYLIST/00002.mpls?t=mock"))
         assertEquals("00002.mpls", location.explicitPlaylist)

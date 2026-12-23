@@ -93,9 +93,9 @@ class ThumbnailCopyDebrid @Inject constructor(
     }
 
     /** Whether [stream]'s torrent is in the user's TorBox list; null when the list cannot be read. */
-    internal suspend fun inTorboxList(stream: Stream): Boolean? {
+    internal suspend fun inTorboxList(stream: Stream, settings: DebridSettings? = null): Boolean? {
         val hash = hashOf(stream) ?: return false
-        return torboxListHashes(dataStore.settings.first())?.contains(hash)
+        return torboxListHashes(settings ?: dataStore.settings.first())?.contains(hash)
     }
 
     /** The torrents in the user's TorBox list, read once for a whole source list; null when it cannot be read. */

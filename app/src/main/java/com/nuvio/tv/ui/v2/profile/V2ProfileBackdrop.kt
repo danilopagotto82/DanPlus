@@ -50,7 +50,7 @@ fun V2ProfileBackdrop(focusedColor: Color, profileId: Int?, snapshotVersion: Int
         settledColor = focusedColor
     }
     val color = animateColorAsState(settledColor, tween(V2Motion.BackdropCrossfadeMs), label = "profileAmbience")
-    val pureDark = LocalV2Appearance.current?.visualStyle == VisualStyle.PURE_LIQUID_DARK
+    val pureDark = LocalV2Appearance.current?.visualStyle?.isSolidDark == true
     Box(Modifier.fillMaxSize().v2GlassSource().v2StaticBackdrop()) { ProfilePosterWallBackground(profilePosters = posters) }
     Box(Modifier.fillMaxSize().drawWithCache {
         onDrawBehind {

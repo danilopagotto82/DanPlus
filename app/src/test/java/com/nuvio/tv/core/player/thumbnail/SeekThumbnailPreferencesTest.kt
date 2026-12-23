@@ -255,4 +255,21 @@ class SeekThumbnailPreferencesTest {
         }
         file.parentFile?.deleteRecursively()
     }
+    @Test fun savedKeyValidationKeepsAuthoritativeFailuresWithoutTreatingOtherHostsAsEvidence() {
+        val invalid = SeekrPreviews.KeyCheck.Invalid
+        val limited = SeekrPreviews.KeyCheck.RateLimited
+        val unknown = SeekrPreviews.KeyCheck.Unavailable
+        assertEquals(invalid,SeekrPreviews.keyCheckEvidence("api.seekr.tv",401,false))
+        assertEquals(invalid,SeekrPreviews.keyCheckEvidence("api.seekr.tv",403,false))
+        assertEquals(limited,SeekrPreviews.keyCheckEvidence("api.seekr.tv",429,false))
+        assertEquals(invalid,SeekrPreviews.keyCheckEvidence("api.seekr.tv",200,true))
+        assertEquals(unknown,SeekrPreviews.keyCheckEvidence("api.seekr.tv",503,false))
+        assertEquals(unknown,SeekrPreviews.keyCheckEvidence("else.invalid",401,false))
+        assertEquals(unknown,SeekrPreviews.keyCheckEvidence("else.invalid",200,true))
+        assertEquals(limited,SeekrPreviews.keyCheckOutcome(false,limited))
+        assertEquals(invalid,SeekrPreviews.keyCheckOutcome(false,invalid))
+        assertEquals(invalid,SeekrPreviews.keyCheckOutcome(true,invalid))
+        assertEquals(SeekrPreviews.KeyCheck.Valid,SeekrPreviews.keyCheckOutcome(true,unknown))
+        assertEquals(unknown,SeekrPreviews.keyCheckOutcome(false,unknown))
+    }
 }

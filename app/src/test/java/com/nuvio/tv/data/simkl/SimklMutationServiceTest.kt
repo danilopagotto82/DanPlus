@@ -8,6 +8,8 @@ import com.nuvio.tv.core.tracking.TrackingMediaKind
 import com.nuvio.tv.core.tracking.TrackingMediaReference
 import com.nuvio.tv.core.tracking.TrackingScrobbleAction
 import com.nuvio.tv.core.tracking.TrackingScrobbleEvent
+import io.mockk.coEvery
+import io.mockk.mockk
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -263,6 +265,73 @@ class SimklMutationServiceTest {
             }
         }
         assertTrue(engine.paths.isEmpty())
+    }
+
+    @Test
+    fun `all writes reject authorization from a different scope before network or receipt`() = runBlocking {
+        val storage = SimklAuthRepositoryTest.FakeStorage().apply { switchProfile(2) }
+        val engine = RecordingEngine()
+        val client = client(engine)
+        val auth = SimklAuthRepository(client, configuration, storage)
+        val receipts = mutableListOf<SimklMutationReceipt>()
+        val service = SimklMutationService(client, auth) { receipts += it }
+        val item = movie()
+        val writes: List<suspend () -> Unit> = listOf(
+            { service.moveToList(listOf(item), TrackingListStatus.COMPLETED) },
+            { service.addToHistory(listOf(TrackingHistoryItem(item))) },
+            { service.removeFromHistory(listOf(item)) }
+        )
+
+        for (write in writes) {
+            val error = try {
+                write()
+                null
+            } catch (error: SimklApiException) {
+                error
+            }
+            assertEquals("auth_scope_changed", error?.errorCode)
+        }
+        assertTrue(engine.paths.isEmpty())
+        assertTrue(receipts.isEmpty())
+    }
+
+    @Test
+    fun `mutation receipt retains the scope captured before the request`() = runBlocking {
+        val storage = SimklAuthRepositoryTest.FakeStorage()
+        val owner = storage.currentScope()
+        val engine = RecordingEngine(response(200))
+        val client = client(engine)
+        val auth = SimklAuthRepository(client, configuration, storage)
+        val receipts = mutableListOf<SimklMutationReceipt>()
+        val service = SimklMutationService(client, auth) { receipts += it }
+
+        service.moveToList(listOf(movie()), TrackingListStatus.COMPLETED)
+
+        assertEquals(owner, receipts.single().owner)
+        assertEquals(listOf("/sync/add-to-list"), engine.paths)
+    }
+
+    @Test
+    fun `remote acceptance cannot return a successful receipt after local commit rejects its owner`() = runBlocking {
+        val storage = SimklAuthRepositoryTest.FakeStorage()
+        val owner = storage.currentScope()
+        val engine = RecordingEngine(response(200))
+        val client = client(engine)
+        val auth = SimklAuthRepository(client, configuration, storage)
+        val repository = mockk<SimklSyncRepository> {
+            coEvery { commitMutation(any(), owner) } returns false
+        }
+        val service = SimklMutationService(client, auth, repository)
+
+        val error = try {
+            service.moveToList(listOf(movie()), TrackingListStatus.COMPLETED, owner)
+            null
+        } catch (error: SimklApiException) {
+            error.errorCode
+        }
+
+        assertEquals("auth_scope_changed", error)
+        assertEquals(listOf("/sync/add-to-list"), engine.paths)
     }
 
     private fun client(engine: RecordingEngine, now: () -> Long = { 0L }): SimklApiClient =

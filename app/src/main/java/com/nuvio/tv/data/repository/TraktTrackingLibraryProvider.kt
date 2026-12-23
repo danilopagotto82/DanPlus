@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.map
 @Singleton
 class TraktTrackingLibraryProvider @Inject constructor(
     private val service: TraktLibraryService,
-    authDataStore: TraktAuthDataStore
+    private val authDataStore: TraktAuthDataStore
 ) : TrackingLibraryProvider {
     override val listManager = object : TrackingListManager {
         override val capabilities = TrackingListManagementCapabilities(
@@ -55,6 +55,14 @@ class TraktTrackingLibraryProvider @Inject constructor(
 
     override fun observeMembership(itemId: String, itemType: String) =
         service.observeMembership(itemId, itemType)
+
+    internal fun confirmedNames(id: String, type: String) =
+        service.confirmedListNames(id, type, authDataStore.state)
+
+    internal fun confirmedDetailLists(id: String, type: String) =
+        service.confirmedDetailLists(id, type, authDataStore.state)
+
+    override fun observeMembershipLookup() = service.observeMembershipLookup(authDataStore.state)
 
     override fun toggledDefaultMembership(
         currentMembership: Map<String, Boolean>

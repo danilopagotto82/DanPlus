@@ -39,10 +39,83 @@ object FormatCheckSession {
     private val _startRequests = MutableSharedFlow<FormatCheckStart>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val startRequests: SharedFlow<FormatCheckStart> = _startRequests
 
+    private val _deepReturnPending = MutableStateFlow(false)
+    val deepReturnPending: StateFlow<Boolean> = _deepReturnPending.asStateFlow()
+
+    private val _deepCompletedEvidence = MutableStateFlow<SavedFormatCheck?>(null)
+    val deepCompletedEvidence: StateFlow<SavedFormatCheck?> = _deepCompletedEvidence.asStateFlow()
+
+    private val deepLock = Any()
+    private val nextDeepRequestId = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile private var activeDeepRequestId: Long = 0L
+    @Volatile private var completedDeepRequestId: Long = 0L
+
     private var pendingAnswer: CompletableDeferred<String?>? = null
 
     fun requestOpen() {
         _openRequests.tryEmit(Unit)
+    }
+
+    /** True only when all required catalog clips were evaluated (including FAILED) for this route and fingerprint. */
+    fun isCompleteFor(
+        saved: SavedFormatCheck?,
+        currentFingerprint: String?,
+        currentRouteKey: String?,
+        requiredClipIds: Set<String> = FormatCheckCatalog.clips.map { it.id }.toSet()
+    ): Boolean {
+        if (saved == null || !saved.withTvAnswers) return false
+        if (currentFingerprint.isNullOrBlank() || saved.assessmentFingerprint != currentFingerprint) return false
+        if (currentRouteKey.isNullOrBlank() || saved.audioRouteKey != currentRouteKey) return false
+        if (requiredClipIds.isEmpty()) return false
+        return requiredClipIds.all { id ->
+            saved.results.any { row -> row.clipId == id && row.verdict != FormatVerdict.NOT_TESTED }
+        }
+    }
+
+    /** Opens Format Check from Deep Assessment so a valid completion hands off once without looping. */
+    fun requestOpenForDeepAssessment() {
+        synchronized(deepLock) {
+            val id = nextDeepRequestId.incrementAndGet()
+            activeDeepRequestId = id
+            completedDeepRequestId = 0L
+            _deepCompletedEvidence.value = null
+            _deepReturnPending.value = true
+        }
+        _openRequests.tryEmit(Unit)
+    }
+
+    internal fun currentDeepRequestId(): Long = activeDeepRequestId
+
+    internal fun completeDeepAssessment(
+        saved: SavedFormatCheck,
+        requiredClipIds: Set<String> = FormatCheckCatalog.clips.map { it.id }.toSet()
+    ): Boolean = synchronized(deepLock) {
+        if (!_deepReturnPending.value || activeDeepRequestId == 0L) return@synchronized false
+        if (!isCompleteFor(saved, saved.assessmentFingerprint, saved.audioRouteKey, requiredClipIds)) {
+            return@synchronized false
+        }
+        completedDeepRequestId = activeDeepRequestId
+        _deepReturnPending.value = false
+        _deepCompletedEvidence.value = saved
+        true
+    }
+
+    fun consumeDeepCompletedEvidence(): SavedFormatCheck? = synchronized(deepLock) {
+        val current = _deepCompletedEvidence.value ?: return@synchronized null
+        val matched = completedDeepRequestId != 0L && completedDeepRequestId == activeDeepRequestId
+        _deepCompletedEvidence.value = null
+        activeDeepRequestId = 0L
+        completedDeepRequestId = 0L
+        if (matched) current else null
+    }
+
+    fun cancelDeepAssessmentHandoff() {
+        synchronized(deepLock) {
+            _deepReturnPending.value = false
+            _deepCompletedEvidence.value = null
+            activeDeepRequestId = 0L
+            completedDeepRequestId = 0L
+        }
     }
 
     fun requestStart(mode: FormatCheckMode, only: Set<String>? = null) {

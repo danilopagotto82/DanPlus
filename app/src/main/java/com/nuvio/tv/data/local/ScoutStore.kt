@@ -9,6 +9,7 @@ import com.nuvio.tv.core.backup.DrivePortableSettings
 import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.core.scout.sync.ImportChange
 import com.nuvio.tv.core.scout.sync.OutAction
+import com.nuvio.tv.domain.model.CollectionWatchedFilter
 import com.nuvio.tv.domain.model.ScoutAskTarget
 import com.nuvio.tv.domain.model.ScoutDiscoveryHistory
 import com.squareup.moshi.Moshi
@@ -20,6 +21,7 @@ import com.nuvio.tv.domain.model.ScoutTitle
 import com.nuvio.tv.domain.model.decodeScoutRating
 import com.nuvio.tv.domain.model.encodeScoutRating
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,6 +56,7 @@ class ScoutStore @Inject constructor(
     private val becauseRow = booleanPreferencesKey("because_row")
     private val gemsRow = booleanPreferencesKey("gems_row")
     private val tilesRow = booleanPreferencesKey("tiles_row_chosen")
+    private val mosaicOrder = stringPreferencesKey("mosaic_theme_order_v1")
     internal val cinemaPresence = com.nuvio.tv.core.scout.ScoutCinemaPresence()
     private val cinemaPrivateFeature = "scout_cinema_private"
     private val cinemaAttendance = stringPreferencesKey("cinema_last_attendance_v1")
@@ -186,33 +189,128 @@ class ScoutStore @Inject constructor(
         factory.get(profileId, FEATURE).edit { it[showWatched] = enabled }
     }
 
-    fun offerAsk(target: ScoutAskTarget) {
-        _pendingAsk.value = target
+    // Standalone theme presentation is separate from global Scout settings
+    // and from the same theme saved as a destination in CollectionsDataStore.
+    private fun themeWatchKey(sliceId: String) = stringPreferencesKey("theme_watch_filter_v1:$sliceId")
+
+    internal fun observeThemeWatchFilters(profileId: Int): Flow<Map<String, CollectionWatchedFilter>> =
+        factory.get(profileId, FEATURE).data.map { prefs ->
+            prefs.asMap().entries.mapNotNull { (key, value) ->
+                val prefix = "theme_watch_filter_v1:"
+                if (!key.name.startsWith(prefix)) return@mapNotNull null
+                val id = key.name.removePrefix(prefix)
+                if (!com.nuvio.tv.core.scout.ScoutSlices.supportsWatchFilter(id)) return@mapNotNull null
+                val filter = CollectionWatchedFilter.entries.firstOrNull { it.name == value } ?: return@mapNotNull null
+                id to filter
+            }.toMap()
+        }.distinctUntilChanged()
+
+    internal fun observeThemeWatchFilter(profileId: Int, sliceId: String): Flow<CollectionWatchedFilter?> {
+        require(com.nuvio.tv.core.scout.ScoutSlices.supportsWatchFilter(sliceId))
+        return factory.get(profileId, FEATURE).data.map { prefs ->
+            CollectionWatchedFilter.entries.firstOrNull { it.name == prefs[themeWatchKey(sliceId)] }
+        }.distinctUntilChanged()
     }
 
-    fun clearAsk() {
-        _pendingAsk.value = null
-    }
-
-    suspend fun markAsked(askKey: String) {
-        factory.get(profileManager.activeProfileId.value, FEATURE).edit {
-            it[asked] = (it[asked] ?: emptySet()) + askKey
+    internal suspend fun setThemeWatchFilter(
+        owner: com.nuvio.tv.core.scout.ScoutSelection, sliceId: String,
+        expected: CollectionWatchedFilter?, replacement: CollectionWatchedFilter?, stillCurrent: () -> Boolean = { true }
+    ): Boolean {
+        if (!stillCurrent() || !mosaicOwnerCurrent(owner) || !com.nuvio.tv.core.scout.ScoutSlices.supportsWatchFilter(sliceId)) return false
+        var applied = false
+        factory.get(owner.profileId, FEATURE).edit { prefs ->
+            if (!stillCurrent() || !mosaicOwnerCurrent(owner)) return@edit
+            val key = themeWatchKey(sliceId)
+            val current = CollectionWatchedFilter.entries.firstOrNull { it.name == prefs[key] }
+            if (current != expected) return@edit
+            if (replacement == null) prefs.remove(key) else {
+                // Bound the local override store, preserving existing entries and allowing reset.
+                if (prefs[key] == null && prefs.asMap().keys.count { it.name.startsWith("theme_watch_filter_v1:") } >= 1024)
+                    return@edit
+                prefs[key] = replacement.name
+            }
+            check(stillCurrent() && mosaicOwnerCurrent(owner)) { "Scout theme owner changed" }
+            applied = true
         }
+        return applied
+    }
+
+    internal fun askOwnerCurrent(target: ScoutAskTarget): Boolean {
+        val id = target.ownerProfileId ?: return false
+        val revision = target.ownerRevision ?: return false
+        return mosaicOwnerCurrent(com.nuvio.tv.core.scout.ScoutSelection(id,revision))
+    }
+
+    fun offerAsk(target: ScoutAskTarget) {
+        // The producer owns the completed playback. Never rebind it to a newly selected profile.
+        if (askOwnerCurrent(target)) _pendingAsk.value = target
+    }
+
+    fun clearAsk() { _pendingAsk.value = null }
+    internal fun clearAsk(target: ScoutAskTarget): Boolean = _pendingAsk.compareAndSet(target,null)
+
+    internal suspend fun answerOwnedAsk(target: ScoutAskTarget, rating: ScoutRating?, now: Long = System.currentTimeMillis()): Boolean {
+        val id = target.ownerProfileId ?: return false
+        if (!askOwnerCurrent(target)) return false
+        var committed = false
+        factory.get(id, FEATURE).edit { prefs ->
+            if (!askOwnerCurrent(target) ||
+                !com.nuvio.tv.domain.model.scoutShouldAsk(readProfile(id,prefs),target)) return@edit
+            prefs[asked] = (prefs[asked] ?: emptySet()) + target.askKey
+            if (rating != null) {
+                prefs[stringPreferencesKey(RATING_PREFIX + target.title.id)] = encodeScoutRating(ScoutRatingEntry(target.title,rating,now))
+                if (prefs[sendToTrackers] == true)
+                    prefs[stringPreferencesKey(OUT_PREFIX + target.title.id)] = encodeOut(target.title,rating,now)
+            }
+            check(askOwnerCurrent(target)) { "Scout feedback owner changed" }
+            committed = true
+        }
+        return committed
     }
 
     /** A thumb pressed in Arc. With sending on, the same write queues it for the trackers. */
+    private fun applyRating(
+        prefs: androidx.datastore.preferences.core.MutablePreferences,
+        title: ScoutTitle, rating: ScoutRating?, now: Long
+    ) {
+        val key = stringPreferencesKey(RATING_PREFIX + title.id)
+        if (rating == null) {
+            prefs.remove(key)
+            prefs[dismissed] = (prefs[dismissed] ?: emptySet()) + title.id
+        } else {
+            prefs[key] = encodeScoutRating(ScoutRatingEntry(title, rating, now))
+        }
+        if (prefs[sendToTrackers] == true)
+            prefs[stringPreferencesKey(OUT_PREFIX + title.id)] = encodeOut(title, rating, now)
+    }
+
     suspend fun setRating(title: ScoutTitle, rating: ScoutRating?, now: Long = System.currentTimeMillis()) {
         if (title.id.isBlank()) return
-        val key = stringPreferencesKey(RATING_PREFIX + title.id)
         factory.get(profileManager.activeProfileId.value, FEATURE).edit {
-            if (rating == null) {
-                it.remove(key)
-                it[dismissed] = (it[dismissed] ?: emptySet()) + title.id
-            } else {
-                it[key] = encodeScoutRating(ScoutRatingEntry(title, rating, now))
-            }
-            if (it[sendToTrackers] == true) it[stringPreferencesKey(OUT_PREFIX + title.id)] = encodeOut(title, rating, now)
+            applyRating(it, title, rating, now)
         }
+    }
+
+    internal suspend fun toggleSignatureLike(
+        title: ScoutTitle, profileId: Int, revision: Long, generation: Long, expected: ScoutRating?
+    ): Boolean = profileManager.selectionMutex.withLock {
+        fun current() = profileManager.activeProfileReady.value &&
+            profileManager.activeProfileId.value == profileId &&
+            profileManager.profileSelectionRevision.value == revision &&
+            profileManager.profileHistoryGenerationChanges.value == generation
+        if (!current() || profileManager.savedActiveProfileId() != profileId ||
+            title.id.isBlank() || (expected != null && expected != ScoutRating.LIKE)) return@withLock false
+        var changed = false
+        factory.get(profileId, FEATURE).edit { prefs ->
+            if (!current() || prefs[ratingsEnabled] == false) return@edit
+            val raw = prefs[stringPreferencesKey(RATING_PREFIX + title.id)]
+            val existing = raw?.let { decodeScoutRating(title.id, it) }
+            if ((raw != null && existing == null) || existing?.imported == true ||
+                existing?.rating != expected) return@edit
+            applyRating(prefs, title, if (expected == null) ScoutRating.LIKE else null, System.currentTimeMillis())
+            changed = true
+        }
+        changed && current()
     }
 
     /** Applies a tracker's thumbs in one write; the plan is made against what is stored at that moment. */
@@ -336,6 +434,33 @@ class ScoutStore @Inject constructor(
         }
     }
 
+    internal suspend fun openMosaicDraft(owner: com.nuvio.tv.core.scout.ScoutSelection): com.nuvio.tv.core.scout.ScoutMosaicDraft {
+        check(mosaicOwnerCurrent(owner))
+        val settings = readSettings(factory.get(owner.profileId, FEATURE).data.first())
+        check(mosaicOwnerCurrent(owner))
+        return com.nuvio.tv.core.scout.scoutMosaicDraft(owner, settings.mosaicThemeIds)
+    }
+
+    private fun mosaicOwnerCurrent(owner: com.nuvio.tv.core.scout.ScoutSelection): Boolean =
+        profileManager.activeProfileReady.value && profileManager.activeProfileId.value == owner.profileId &&
+            profileManager.profileSelectionRevision.value == owner.revision
+
+    internal suspend fun saveMosaicDraft(draft: com.nuvio.tv.core.scout.ScoutMosaicDraft, reset: Boolean = false,
+        stillCurrent: () -> Boolean = { true }): Boolean {
+        val owner = draft.owner
+        check(stillCurrent() && mosaicOwnerCurrent(owner))
+        check(com.nuvio.tv.core.scout.ScoutMosaicOrder.accepted(draft.ids))
+        var saved = false
+        factory.get(owner.profileId, FEATURE).edit { prefs ->
+            check(stillCurrent() && mosaicOwnerCurrent(owner))
+            check(readSettings(prefs).mosaicThemeIds == draft.baseline) { "Mosaic changed" }
+            if (reset) prefs.remove(mosaicOrder) else prefs[mosaicOrder] = draft.ids.joinToString(",")
+            check(stillCurrent() && mosaicOwnerCurrent(owner))
+            saved = true
+        }
+        return saved
+    }
+
     suspend fun current(): ScoutProfile = profileOf(profileManager.activeProfileId.value)
 
     suspend fun profileOf(profileId: Int): ScoutProfile = readProfile(profileId, factory.get(profileId, FEATURE).data.first())
@@ -355,7 +480,8 @@ class ScoutStore @Inject constructor(
         sendToTrackers = p[sendToTrackers] ?: false,
         useTrackerRatings = p[useTrackerRatings] ?: true,
         listEmojis = p[listEmojis] ?: false,
-        showInMenu = p[showInMenu] ?: true
+        showInMenu = p[showInMenu] ?: true,
+        mosaicThemeIds = p[mosaicOrder]?.split(",")?.filter(String::isNotBlank)
     )
 
     private fun readProfile(profileId: Int, p: Preferences): ScoutProfile {

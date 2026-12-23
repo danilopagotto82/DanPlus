@@ -213,6 +213,31 @@ class ScoutReadyMixesTest {
     }
 
     @Test
+    fun `easter short selection does not weaken other occasions`() {
+        val list = (1..8).map { episode("tt$it", 1, 1) }
+        val short = scoutOccasionSelection(ScoutOccasion.EASTER, list, false, 1L)
+        assertEquals(8, short?.values?.sumOf { it.size })
+        assertNull(scoutOccasionSelection(ScoutOccasion.CHRISTMAS, list, false, 1L))
+        assertNull(scoutOccasionSelection(ScoutOccasion.EASTER, list.take(5), false, 1L))
+    }
+
+    @Test
+    fun `availability counts distinct capped episodes and show diversity`() {
+        val oneShow = (1..30).map { episode("tt1", 1, it) }
+        assertNull(scoutOccasionSelection(ScoutOccasion.EASTER, oneShow, false, 1L))
+        val duplicates = List(30) { episode("tt1", 1, 1) } + episode("tt2", 1, 1) + episode("tt3", 1, 1)
+        assertNull(scoutOccasionSelection(ScoutOccasion.EASTER, duplicates, false, 1L))
+    }
+
+    @Test
+    fun `family cannot use conflicting copies to qualify a short mix`() {
+        val eligible = (1..6).map { episode("tt$it", 1, 1) }
+        val contradictory = eligible + episode("tt1", 1, 1, "TV-MA")
+        assertNull(scoutOccasionSelection(ScoutOccasion.EASTER, contradictory, true, 1L))
+        assertEquals(6, scoutOccasionSelection(ScoutOccasion.EASTER, contradictory, false, 1L)?.values?.sumOf { it.size })
+    }
+
+    @Test
     fun `the bundled list is read with its pictures`() {
         val text = """{"version":1,"occasions":{"christmas":{"episodes":[
             {"imdb":"tt0386676","name":"The Office","s":2,"e":10,"r":{"US":"TV-14"},"po":"/p.jpg","bd":"/b.jpg"},

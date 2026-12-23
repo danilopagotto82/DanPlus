@@ -21,6 +21,15 @@ class StreamListOrder private constructor(
 
     fun covers(streams: List<Stream>): Boolean = streams.all { keyOf(it) in position }
 
+    fun canPublish(
+        requestedStreams: List<Stream>,
+        currentStreams: List<Stream>,
+        requestedPreferences: DebridStreamPreferences?,
+        currentPreferences: DebridStreamPreferences?,
+        bestFirst: Boolean
+    ): Boolean = bestFirst && requestedStreams == currentStreams &&
+        requestedPreferences == currentPreferences && covers(currentStreams)
+
     companion object {
         fun of(
             streams: List<Stream>,

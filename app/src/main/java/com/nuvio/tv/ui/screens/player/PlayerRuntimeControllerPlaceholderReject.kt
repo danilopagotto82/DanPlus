@@ -21,15 +21,21 @@ import kotlinx.coroutines.flow.update
 internal fun PlayerRuntimeController.rejectPlaceholderStream(
     verdict: PlaceholderStreamPolicy.Verdict.Reject
 ) {
+    if (placeholderRejectedForCurrentStream) return
     Log.w(
         PlayerRuntimeController.TAG,
         "PLACEHOLDER_REJECT reason=${verdict.reason} detail=${verdict.detail} " +
             "host=${currentStreamUrl.safeHost()}"
     )
     placeholderRejectedForCurrentStream = true
+    cancelStartupWatchdog()
+    cancelFirstFrameWatchdog()
+    cancelStallWatchdog()
     SeekThumbnails.stopSession(handBackPlayer = false)
     runCatching { _exoPlayer?.stop() }
     cancelNextEpisodeAutoPlayOnFatalError()
+    if (recoverProviderNotice()) return
+    if (offerManualAfterProviderNotice()) return
     val card = withSendRule(providerNoticeCard(context, reportSourceLine())) ?: return
     _uiState.update {
         it.copy(
@@ -59,6 +65,31 @@ internal fun PlayerRuntimeController.offerSourcesAfterPlaceholderEnded() {
             "host=${currentStreamUrl.safeHost()}"
     )
     cancelNextEpisodeAutoPlayOnFatalError()
+    // A short runtime alone is not proof of a failed provider response.
+    val verdict = PlaceholderStreamPolicy.evaluate(null, currentPlaybackDurationMs(),
+        expectedRuntimeMinutes?.let { it * 60_000L })
+    if (verdict is PlaceholderStreamPolicy.Verdict.Reject && recoverProviderNotice()) return
     Toast.makeText(context, context.getString(R.string.player_error_placeholder_stream), Toast.LENGTH_LONG).show()
     showSourcesPanel()
+}
+
+private fun PlayerRuntimeController.recoverProviderNotice(): Boolean {
+    if (hasRestrictedFilmCut || isReleasingPlayer || discPlaybackSession != null || partyBridge?.inParty == true ||
+        !isFilmOrEpisode(contentType, currentSeason, currentEpisode) || !feedbackOwnerCurrent() ||
+        !sourceSelectedAutomatically || isInBackground || isUsingMpvEngine()) return false
+    _uiState.update { it.copy(postPlayMode = null, playbackEnded = false) }
+    return advanceToNextLiveSource(context.getString(R.string.player_error_placeholder_stream),
+        allowAfterFirstFrame = true)
+}
+
+internal fun PlayerRuntimeController.offerManualAfterProviderNotice(): Boolean {
+    if (!placeholderRejectedForCurrentStream || !sourceSelectedAutomatically || hasRestrictedFilmCut ||
+        !feedbackOwnerCurrent() || isInBackground || isReleasingPlayer || isUsingMpvEngine() ||
+        discPlaybackSession != null || partyBridge?.inParty == true) return false
+    finishSourceFailover()
+    _uiState.update { it.copy(showLoadingOverlay = false, playbackEnded = false, postPlayMode = null,
+        isPlaying = false, isBuffering = false, loadingMessage = null) }
+    Toast.makeText(context, R.string.player_error_placeholder_stream, Toast.LENGTH_LONG).show()
+    showSourcesPanel()
+    return true
 }

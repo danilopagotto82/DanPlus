@@ -13,6 +13,16 @@ data class CollectionCatalogSource(
 @Immutable
 sealed interface CollectionSource
 
+/** A link to the original Scout theme, never a copy of a provider query or its results. */
+@Immutable
+data class ScoutThemeCollectionSource(val themeId: String) : CollectionSource {
+    companion object {
+        fun parse(id: String?): ScoutThemeCollectionSource? =
+            id?.takeIf { it.length in 1..80 && it.none { ch -> ch.isISOControl() || ch.isWhitespace() || ch == '/' || ch == '\\' } }
+                ?.let(::ScoutThemeCollectionSource)
+    }
+}
+
 @Immutable
 data class AddonCatalogCollectionSource(
     val addonId: String,
@@ -138,7 +148,12 @@ data class CollectionFolder(
     val heroBackdropUrl: String? = null,
     val heroVideoUrl: String? = null,
     val titleLogoUrl: String? = null,
-    val scoutMix: ScoutMixTile? = null
+    val scoutMix: ScoutMixTile? = null,
+    val manualTitles: List<CollectionManualTitle> = emptyList(),
+    val excludedAutomaticTitles: List<CollectionTitleRef> = emptyList(),
+    val watchedFilter: CollectionWatchedFilter? = null,
+    val sourceWatchedFilters: Map<CollectionSourceIdentity, CollectionWatchedFilter> = emptyMap(),
+    val loadedTitleOrder: CollectionLoadedOrder? = null
 ) {
     val catalogSources: List<CollectionCatalogSource>
         get() = sources.mapNotNull { source ->
@@ -164,7 +179,12 @@ data class Collection(
     val showAllTab: Boolean = true,
     val folders: List<CollectionFolder> = emptyList(),
     val highlight: CollectionHighlight? = null,
-    val highlightColors: CollectionHighlightColors = CollectionHighlightColors()
+    val highlightColors: CollectionHighlightColors = CollectionHighlightColors(),
+    val contentCardFormat: CollectionCardFormat = CollectionCardFormat.INHERIT,
+    val signatureDynamicHero: Boolean = false,
+    val signatureDescription: String? = null,
+    val signatureLogoUrl: String? = null,
+    val watchedFilter: CollectionWatchedFilter? = null
 )
 
 enum class CollectionHighlight { SOLID, GRADIENT }

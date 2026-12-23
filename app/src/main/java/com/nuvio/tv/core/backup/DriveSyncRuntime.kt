@@ -141,10 +141,14 @@ class DriveSyncRuntime @Inject constructor(
     private val scout: ScoutStore,
     private val vault: DriveGrantVault
 ) {
-    private val endpoint = driveBrokerEndpoint(BuildConfig.DANPLUS_D12_SUPABASE_URL)
-        ?.takeIf { it.host == "wnzmojaliguncdbtuula.supabase.co" }
-    private val configured = endpoint != null && BuildConfig.DANPLUS_D12_SUPABASE_KEY.startsWith("sb_publishable_") &&
-        !server.isCustom && server.backendUrl.trimEnd('/') == "https://api.nuvio.tv"
+    private val directClientId = BuildConfig.DANPLUS_DRIVE_CLIENT_ID.trim()
+        .takeIf { it.endsWith(".apps.googleusercontent.com") }
+    private val directClientSecret = BuildConfig.DANPLUS_DRIVE_CLIENT_SECRET.trim()
+        .takeIf { it.isNotBlank() }
+    private val useDirectOAuth = directClientId != null && directClientSecret != null
+    private val configured = !BuildConfig.DANPLUS_FAMILY_LOCAL &&
+        !server.isCustom && server.backendUrl.trimEnd('/') == "https://api.nuvio.tv" &&
+        useDirectOAuth
     private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .callTimeout(20, TimeUnit.SECONDS).build()
     private val google = GoogleDriveDeviceAuthorization()
@@ -185,9 +189,9 @@ class DriveSyncRuntime @Inject constructor(
                         GoogleDriveRevisionStore(http, driveNamespace(grant.scope), token, valid),
                         ProtectedDriveJournalProgress(context, binding.id, valid))
                     _status.value = DriveSyncStatus(available = true, connected = true, automatic = grant.automatic,
-                        reconnectRequired = grant.refreshProof == null)
+                        reconnectRequired = false)
                     sessions.value = DriveProfileSession(grant.scope, binding.id, grant.pin, coordinator,
-                        grant.automatic && grant.refreshProof != null, grant.lastSuccessfulSync, { time ->
+                        grant.automatic, grant.lastSuccessfulSync, { time ->
                             runCatching { vault.recordSuccess(binding.id, time, valid) }
                         }, valid)
                 } catch (cancelled: CancellationException) {
@@ -225,23 +229,18 @@ class DriveSyncRuntime @Inject constructor(
     internal suspend fun connect(pin: String, display: suspend (DriveBrokerChallenge) -> Unit): Boolean = operation.withLock {
         require(pin.length >= 12 && BackupCrypto.isValidPin(pin))
         val b = binding() ?: return@withLock false
-        val client = broker(b)
-        val code = client.start()
-        display(code)
-        val grant = client.awaitGrant(code) ?: return@withLock false
-        val account = driveAccountId(http, grant.tokens.accessToken) { current(b) }
+        val cid = checkNotNull(directClientId)
+        val csecret = checkNotNull(directClientSecret)
+        val code = google.start(cid)
+        if (!current(b)) return@withLock false
+        display(DriveBrokerChallenge(code.deviceCode, code.userCode, code.verificationUrl, code.expiresAtMs, code.intervalMs))
+        val tokens = google.awaitGrant(cid, csecret, code) { current(b) } ?: return@withLock false
+        if (!current(b)) return@withLock false
+        val account = driveAccountId(http, tokens.accessToken) { current(b) }
         val stored = DriveStoredGrant(b.actor, DriveCinemaScope(account, b.owner, b.remoteProfile),
-            grant.clientId, grant.tokens.refreshToken, pin, refreshProof = grant.refreshProof)
+            cid, tokens.refreshToken, pin, refreshProof = null)
         withContext(Dispatchers.IO) { vault.save(b.id, stored) { current(b) } }
     }
-
-    private fun broker(b: Binding) =
-        DriveBrokerClient(http, checkNotNull(endpoint), {
-            val session = auth.currentSessionOrNull()
-            session?.takeIf { current(b) && it.user?.id == b.actor }?.let {
-                DriveBrokerHeaders(BuildConfig.DANPLUS_D12_SUPABASE_KEY, server.publishableKey, it.accessToken)
-            }
-        }, { current(b) })
 
     internal suspend fun setAutomatic(enabled: Boolean): Boolean = operation.withLock {
         val b = binding() ?: return@withLock false
@@ -291,24 +290,24 @@ class DriveSyncRuntime @Inject constructor(
                 if (!current(b)) return@withLock null
                 val now = TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
                 if (now < until) return@withLock access
-                val proof = stored.refreshProof ?: return@withLock null
-                val grant = try {
-                    broker(b).refresh(stored.refresh, proof)
-                } catch (_: DriveReauthorizationRequired) {
-                    if (current(b)) {
+                val cid = checkNotNull(directClientId)
+                val csecret = checkNotNull(directClientSecret)
+                require(stored.clientId == cid)
+                val refreshed = try {
+                    google.refresh(cid, csecret, stored.refresh)
+                } catch (err: DriveAuthorizationException) {
+                    if (err.status in setOf(400, 401) && current(b)) {
                         vault.rotate(b.id, stored, stored.refresh, null) { current(b) }
                         stored = stored.copy(refreshProof = null)
                         if (current(b)) _status.value = _status.value.copy(reconnectRequired = true)
                     }
                     return@withLock null
                 }
-                require(grant.clientId == stored.clientId)
-                val refreshed = grant.tokens
                 if (driveAccountId(http, refreshed.accessToken) { current(b) } != stored.scope.driveAccount) return@withLock null
                 if (!current(b)) return@withLock null
-                if (refreshed.refreshToken != stored.refresh || grant.refreshProof != proof) {
-                    vault.rotate(b.id, stored, refreshed.refreshToken, grant.refreshProof) { current(b) }
-                    stored = stored.copy(refresh = refreshed.refreshToken, refreshProof = grant.refreshProof)
+                if (refreshed.refreshToken != stored.refresh || stored.refreshProof != null) {
+                    vault.rotate(b.id, stored, refreshed.refreshToken, null) { current(b) }
+                    stored = stored.copy(refresh = refreshed.refreshToken, refreshProof = null)
                 }
                 access = refreshed.accessToken
                 until = now + (refreshed.expiresInSeconds - 60).coerceAtLeast(0) * 1000

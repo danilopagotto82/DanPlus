@@ -313,10 +313,20 @@ internal class PlayerMediaSourceFactory(
         mimeTypeOverride: String? = null,
         audioDelayUsProvider: (() -> Long)? = null,
         mediaMetadata: androidx.media3.common.MediaMetadata? = null,
-        cacheKey: String? = null
+        cacheKey: String? = null,
+        restrictedFilmCut: Boolean = false
     ): MediaSource {
         notePlaybackStart(url)
         val sanitizedHeaders = sanitizeHeaders(headers)
+        if (restrictedFilmCut) {
+            val dataSource = OkHttpDataSource.Factory(PlayerPlaybackNetworking.restrictedFilmCutHttpClient)
+                .setDefaultRequestProperties(sanitizedHeaders)
+            val factory = androidx.media3.exoplayer.source.ProgressiveMediaSource.Factory(
+                dataSource, customExtractorsFactory ?: DefaultExtractorsFactory()
+            ).setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+            val item = MediaItem.Builder().setUri(url).apply { mediaMetadata?.let { setMediaMetadata(it) } }.build()
+            return wrapAudioDelay(factory.createMediaSource(item), audioDelayUsProvider)
+        }
         val chunkSessionShape = resolveChunkSessionShape(
             url = url,
             filename = filename,

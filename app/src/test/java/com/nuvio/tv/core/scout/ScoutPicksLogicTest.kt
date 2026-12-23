@@ -391,4 +391,35 @@ class ScoutPicksLogicTest {
         assertFalse(title.fresh(now + 181 * day))
         assertFalse(title.copy(fetchedAt = 0).fresh(now + 365 * day))
     }
+    @Test fun recommendationHeadDiversifiesWithoutAddingOrLosingEligibleTitles() {
+        val ranked = (1..50).map { n -> pick(n, genres = listOf(if (n == 5 || n == 9) 35 else 18)) }
+        val actual = scoutDiversifyHead(ranked + ranked.first())
+        assertEquals(ranked.first(),actual.first())
+        assertEquals(50,actual.size)
+        assertEquals(ranked.toSet(),actual.toSet())
+        assertEquals(35,actual[2].genres.first())
+        assertEquals(ranked.drop(40),actual.drop(40))
+        assertEquals(actual,scoutDiversifyHead(ranked))
+    }
+    @Test fun absentFactsCannotRetainAnOldPersonalExplanation() {
+        val title = pick(1).copy(whyPerson="stale",whyLoved=true,whyKeyword="stale")
+        val result = scoutWithReason(title,null,scoutTasteVector(emptyList(),emptySet()),emptyMap())
+        assertNull(result.whyPerson)
+        assertNull(result.whyKeyword)
+        assertFalse(result.whyLoved)
+    }
+    @Test
+    fun nonTitleHistoryProgressAndRatingsCannotPolluteTasteSignals() {
+        val channel = film("channel").copy(contentType="channel")
+        val badRating = ScoutRatingEntry(ScoutTitle("live","channel","Live"),ScoutRating.LOVE,now)
+        val blankRating = rated("",ScoutRating.LOVE)
+        val invalidProgress = progress("radio","radio",10,100,now-30*day)
+        val seeds = scoutSignals(listOf(channel,film("movie"),episode("series",1,now-day)),
+            listOf(invalidProgress),listOf(badRating,blankRating),now)
+        assertEquals(setOf("movie","series"),seeds.map { it.contentId }.toSet())
+        val watching = scoutWatchingSeeds(listOf(invalidProgress,
+            progress("anime","anime",10,100,now)),emptyList())
+        assertEquals(listOf("anime"),watching.map { it.contentId })
+        assertTrue(watching.single().tv)
+    }
 }

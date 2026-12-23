@@ -4,6 +4,8 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.nuvio.tv.core.player.CINEMA_AUTOMATIC_HOMOLOGATED
+import com.nuvio.tv.core.player.automaticEntry
 import com.nuvio.tv.core.player.CinemaFallback
 import com.nuvio.tv.core.player.CinemaLanguage
 import com.nuvio.tv.core.player.CinemaPreferences
@@ -24,6 +26,9 @@ class CinemaSettingsStore @Inject constructor(private val factory: ProfileDataSt
     private fun store(profileId: Int) = factory.get(profileId, CINEMA_SETTINGS_STORE)
 
     internal fun preferences(profileId: Int) = store(profileId).data.map(::read)
+
+    internal suspend fun automaticEntryPreferences(profileId: Int, homologated: Boolean = CINEMA_AUTOMATIC_HOMOLOGATED): CinemaPreferences? =
+        if (!homologated) null else preferences(profileId).first().automaticEntry(homologated)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     internal fun enabledFor(profiles: Flow<Int>) =
@@ -49,6 +54,47 @@ class CinemaSettingsStore @Inject constructor(private val factory: ProfileDataSt
             val selectedLanguage = settings.language
             if (selectedLanguage == null) it.remove(language) else it[language] = selectedLanguage.name
         }
+    }
+
+    /** No implicit opt-in and no whole-store replacement. Caller must hold a current assessment. */
+    internal suspend fun applyAssessedPreset(
+        proposal: com.nuvio.tv.core.player.CinemaPresetProposal, confirmed: Boolean,
+        currentOwner: () -> Pair<Int, Long>?, assessmentCurrent: () -> Boolean
+    ): Boolean {
+        fun current() = currentOwner() == (proposal.profileId to proposal.profileRevision) && assessmentCurrent()
+        if (!confirmed || !current() || proposal.before == proposal.after) return false
+        var applied = false
+        store(proposal.profileId).edit { prefs ->
+            if (!current() || read(prefs) != proposal.before) return@edit
+            // Only these three fields belong to the proposed technical preset.
+            prefs[quality] = proposal.after.quality.name
+            prefs[limitToFullHd] = proposal.after.limitToFullHd
+            prefs[allowRemux] = proposal.after.allowRemux
+            check(current()) { "Cinema assessment scope changed" }
+            applied = true
+        }
+        return applied
+    }
+
+    /** Same-session undo; compare the technical fields and leave later personal changes intact. */
+    internal suspend fun revertAssessedPreset(
+        proposal: com.nuvio.tv.core.player.CinemaPresetProposal, confirmed: Boolean,
+        currentOwner: () -> Pair<Int, Long>?
+    ): Boolean {
+        fun current() = currentOwner() == (proposal.profileId to proposal.profileRevision)
+        if (!confirmed || !current() || proposal.before == proposal.after) return false
+        var reverted = false
+        store(proposal.profileId).edit { prefs ->
+            val live = read(prefs)
+            if (!current() || live.quality != proposal.after.quality ||
+                live.limitToFullHd != proposal.after.limitToFullHd || live.allowRemux != proposal.after.allowRemux) return@edit
+            prefs[quality] = proposal.before.quality.name
+            prefs[limitToFullHd] = proposal.before.limitToFullHd
+            prefs[allowRemux] = proposal.before.allowRemux
+            check(current()) { "Cinema undo scope changed" }
+            reverted = true
+        }
+        return reverted
     }
 
     internal suspend fun rememberLanguage(profileId: Int, selected: CinemaLanguage) {

@@ -181,7 +181,8 @@ data class SimklSyncSnapshot(
     val playback: List<SimklPlaybackSession> = emptyList(),
     val lastSyncedAtEpochMs: Long? = null,
     val lastCheckedAtEpochMs: Long? = null,
-    val storageRevision: String? = null
+    val storageRevision: String? = null,
+    val accountOwnerId: Long? = null
 )
 
 data class SimklSyncState(

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.runtime.Composable
@@ -123,7 +124,10 @@ fun CollectionManagementScreen(
     var lastFocusedId by rememberSaveable { mutableStateOf<String?>(null) }
     val itemFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
 
-    var collectionToDelete by remember { mutableStateOf<Collection?>(null) }
+    var batchSelection by remember(uiState.profileId, uiState.profileRevision) { mutableStateOf<Set<String>?>(null) }
+    var batchToken by remember(uiState.profileId, uiState.profileRevision) { mutableStateOf(0L) }
+    var collectionToDelete by remember(uiState.profileId, uiState.profileRevision) { mutableStateOf<Collection?>(null) }
+    var deleteToken by remember(uiState.profileId, uiState.profileRevision) { mutableStateOf(0L) }
     val deleteDialogFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(collectionToDelete) {
@@ -147,6 +151,18 @@ fun CollectionManagementScreen(
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             LoadingIndicator()
         }
+        return
+    }
+
+    val initialSelection = batchSelection
+    if (initialSelection != null && uiState.profileId != null) {
+        CollectionDisplayBatchEditor(
+            collections = uiState.collections,
+            initialSelection = initialSelection,
+            onCancel = { batchSelection = null },
+            onApply = { ids, layout, format -> viewModel.applyDisplayBatch(batchToken, ids, layout, format) },
+            onDone = { batchSelection = null }
+        )
         return
     }
 
@@ -201,28 +217,37 @@ fun CollectionManagementScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)) {
                 if (uiState.collections.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     NuvioButton(onClick = {
+                        val displayedToken = uiState.snapshotToken
                         scope.launch {
                             try {
-                                val json = viewModel.getExportJson()
+                                val captured = viewModel.exportSession(displayedToken)
+                                val json = viewModel.exportRaw(captured)
                                 withContext(Dispatchers.IO) {
+                                    check(viewModel.exportSessionCurrent(captured))
                                     val resolver = context.contentResolver
-                                    // Delete existing file first
-                                    val existingUri = android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI
-                                    resolver.delete(
-                                        existingUri,
-                                        "${android.provider.MediaStore.Downloads.DISPLAY_NAME} = ?",
-                                        arrayOf("nuvio-collections.json")
-                                    )
-                                    // Write new file
                                     val values = android.content.ContentValues().apply {
-                                        put(android.provider.MediaStore.Downloads.DISPLAY_NAME, "nuvio-collections.json")
+                                        put(android.provider.MediaStore.Downloads.DISPLAY_NAME,
+                                            "nuvio-collections-${java.util.UUID.randomUUID()}.json")
                                         put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/json")
+                                        put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
                                     }
-                                    val uri = resolver.insert(existingUri, values)
-                                    uri?.let { resolver.openOutputStream(it)?.use { os -> os.write(json.toByteArray()) } }
+                                    val uri = requireNotNull(resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
+                                    var published = false
+                                    try {
+                                        requireNotNull(resolver.openOutputStream(uri)).use { os -> os.write(json.toByteArray(Charsets.UTF_8)) }
+                                        check(viewModel.exportSessionCurrent(captured))
+                                        val ready = android.content.ContentValues().apply {
+                                            put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
+                                        }
+                                        check(resolver.update(uri, ready, null, null) == 1)
+                                        published = true
+                                    } finally {
+                                        if (!published) resolver.delete(uri, null, null)
+                                    }
                                 }
                                 exportMessage = "saved"
-                            } catch (_: Exception) {
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                            catch (_: Exception) {
                                 exportMessage = "failed"
                             }
                         }
@@ -236,7 +261,12 @@ fun CollectionManagementScreen(
                         } ?: stringResource(R.string.collections_export_file))
                     }
                 }
-                NuvioButton(onClick = { viewModel.showImportDialog() }) {
+                if (uiState.collections.isNotEmpty()) {
+                    NuvioButton(onClick = { batchToken = uiState.snapshotToken; batchSelection = emptySet() }) {
+                        Text(stringResource(R.string.danplus_collection_batch_open))
+                    }
+                }
+                NuvioButton(onClick = { viewModel.showImportDialog(uiState.snapshotToken) }) {
                     Text(stringResource(R.string.collections_import))
                 }
                 NuvioButton(
@@ -252,6 +282,7 @@ fun CollectionManagementScreen(
         }
 
         Spacer(modifier = Modifier.height(NuvioTheme.spacing.xl))
+        uiState.error?.let { Text(it, color = NuvioTheme.colors.TextSecondary) }
 
         if (uiState.collections.isEmpty()) {
             Box(
@@ -284,9 +315,22 @@ fun CollectionManagementScreen(
                             lastFocusedId = collection.id
                             onNavigateToEditor(collection.id)
                         },
-                        onDelete = { collectionToDelete = collection },
-                        onMoveUp = { viewModel.moveUp(index) },
-                        onMoveDown = { viewModel.moveDown(index) }
+                        onQuickDisplay = {
+                            lastFocusedId = collection.id
+                            batchToken = uiState.snapshotToken
+                            batchSelection = setOf(collection.id)
+                        },
+                        onDelete = { deleteToken = uiState.snapshotToken; collectionToDelete = collection },
+                        onMoveUp = {
+                            uiState.collections.getOrNull(index - 1)?.let {
+                                viewModel.moveCollection(collection.id, it.id, -1, uiState.snapshotToken)
+                            }
+                        },
+                        onMoveDown = {
+                            uiState.collections.getOrNull(index + 1)?.let {
+                                viewModel.moveCollection(collection.id, it.id, 1, uiState.snapshotToken)
+                            }
+                        }
                     )
                 }
             }
@@ -312,7 +356,7 @@ fun CollectionManagementScreen(
                 }
                 NuvioButton(
                     onClick = {
-                        viewModel.deleteCollection(collection.id)
+                        viewModel.deleteCollection(collection.id, deleteToken)
                         collectionToDelete = null
                     }
                 ) {
@@ -604,6 +648,7 @@ private fun CollectionListItem(
     isLast: Boolean,
     editFocusRequester: FocusRequester? = null,
     onEdit: () -> Unit,
+    onQuickDisplay: () -> Unit,
     onDelete: () -> Unit,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit
@@ -694,6 +739,10 @@ private fun CollectionListItem(
                     shape = ButtonDefaults.shape(RoundedCornerShape(NuvioTheme.radii.md))
                 ) {
                     Icon(Icons.Default.Edit, stringResource(R.string.cd_edit))
+                }
+
+                NuvioButton(onClick = onQuickDisplay) {
+                    Icon(Icons.Default.Settings, stringResource(R.string.danplus_collection_quick_display))
                 }
 
                 Button(

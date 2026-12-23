@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>DanPlus | Pareamento seguro</title></head>
+<body><main><h1>DanPlus — cadastrar IA</h1>
+<p id="status" role="status">Aguardando uma sessão segura da TV.</p>
+<section id="setup" hidden><p id="provider"></p>
+<label for="key">Chave da IA</label><input id="key" type="password" maxlength="1024" autocomplete="off" autocapitalize="off" spellcheck="false">
+<button type="button" id="seal">Gerar resposta criptografada</button></section>
+<section id="response" hidden><p>Copie somente a resposta criptografada e cole na TV usando o teclado do controle. Confirme na TV em até 2 minutos.</p>
+<label for="reply">Resposta criptografada</label><textarea id="reply" readonly rows="5" cols="30"></textarea>
+<button type="button" id="copy">Copiar resposta</button></section>
+<p>Nenhuma chave é enviada ao servidor. Use somente o endereço HTTPS oficial do seu DanPlus.</p>
+</main><script type="module" src="/ask-pairing.mjs"></script></body></html>

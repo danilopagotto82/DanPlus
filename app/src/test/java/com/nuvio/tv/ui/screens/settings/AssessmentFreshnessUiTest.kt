@@ -19,6 +19,7 @@ class AssessmentFreshnessUiTest {
     private var latest = AssessmentInputs.capture(settings, source)
     @Before fun setup() {
         mockkObject(DeviceAssessmentEngine, DeviceAssessmentApplier)
+        every { context.getSystemService(Context.AUDIO_SERVICE) } returns null
         every { context.getString(any()) } answers { "message-${firstArg<Int>()}" }
         every { store.activeProfileId } returns 1
     }
@@ -36,7 +37,7 @@ class AssessmentFreshnessUiTest {
         runDeviceAssessment(this, context, s, settings, source, 1, inputIdentity = { latest })
         latest = AssessmentInputs.capture(settings, source.copy(timestampMs = 101)); runCurrent()
         assertFalse(s.running); assertNull(s.result); assertNotNull(s.runError)
-        coVerify(exactly = 0) { DeviceAssessmentEngine.run(any(),any(),any(),any(),any(),any(),any()) }
+        coVerify(exactly = 0) { DeviceAssessmentEngine.run(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) }
     }
     @Test fun `settings changes clear completed result and confirmation`() = runTest {
         val s = state(); latest = AssessmentInputs.capture(settings.copy(stripHdr10PlusSei = !settings.stripHdr10PlusSei), source)
@@ -44,7 +45,7 @@ class AssessmentFreshnessUiTest {
     }
     @Test fun `runtime fact change during run withholds completed recommendation`() = runTest {
         val outcome = result(); every { outcome.deviceFacts } returns mockk()
-        coEvery { DeviceAssessmentEngine.run(any(),any(),any(),any(),any(),any(),any()) } returns outcome
+        coEvery { DeviceAssessmentEngine.run(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } returns outcome
         val s = DeviceAssessmentState()
         runDeviceAssessment(this, context, s, settings, source, 1, inputIdentity = { latest }, deviceFactsCurrent = { false })
         runCurrent(); assertNull(s.result); assertNotNull(s.runError); assertFalse(s.running)
@@ -71,7 +72,7 @@ class AssessmentFreshnessUiTest {
     }
     @Test fun `invalidated running inputs reject late pass callbacks`() = runTest {
         lateinit var late: (String) -> Unit
-        coEvery { DeviceAssessmentEngine.run(any(),any(),any(),any(),any(),any(),any()) } coAnswers { late = arg(5); awaitCancellation() }
+        coEvery { DeviceAssessmentEngine.run(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()) } coAnswers { late = arg(5); awaitCancellation() }
         val s = DeviceAssessmentState()
         runDeviceAssessment(this, context, s, settings, source, 1, inputIdentity = { latest }); runCurrent()
         latest = AssessmentInputs.capture(settings, source.copy(timestampMs = 101)); s.invalidateInputs(context)

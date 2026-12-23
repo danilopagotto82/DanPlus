@@ -70,6 +70,7 @@ data class AssessmentHeaderFacts(
     val bitrateScope: AssessmentBitrateScope = AssessmentBitrateScope.UNKNOWN
 )
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 data class AssessmentResult(
     val timestampMs: Long,
     val header: AssessmentHeaderFacts,
@@ -86,7 +87,9 @@ data class AssessmentResult(
     val errorText: String?,
     val deviceFacts: AssessmentDeviceFacts? = null,
     val measuredBaselineMbps: Double? = null,
-    val sourcePlan: AssessmentSourcePlan? = null
+    val sourcePlan: AssessmentSourcePlan? = null,
+    val stabilityAssessment: com.nuvio.tv.core.network.StreamSweepEngine.StabilityAssessment? = null,
+    val audioTransportEvidence: AudioTransportEvidence? = null
 )
 
 /**
@@ -112,7 +115,8 @@ data class AssessmentApplyPlan(
     val dv7HandlingMode: Dv7HandlingMode? = null,
     val dv5ToDv81Enabled: Boolean? = null,
     val stripHdr10PlusSei: Boolean? = null,
-    val forceOpticalPassthrough: Boolean? = null
+    val forceOpticalPassthrough: Boolean? = null,
+    val audioPreset: AssessmentAudioPreset? = null
 ) {
     val touchedCount: Int
         get() = listOfNotNull(
@@ -121,6 +125,6 @@ data class AssessmentApplyPlan(
             maxBufferMs, useParallelConnections, parallelConnectionCount,
             parallelChunkSizeKb, vodCacheEnabled, vodCacheSizeMode,
             frameRateMatchingMode, resolutionMatchingEnabled, dv7HandlingMode,
-            dv5ToDv81Enabled, stripHdr10PlusSei, forceOpticalPassthrough
+            dv5ToDv81Enabled, stripHdr10PlusSei, forceOpticalPassthrough, audioPreset
         ).size
 }

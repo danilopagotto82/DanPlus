@@ -52,7 +52,7 @@ class ProfileReselectSpeculationTest {
     @After
     fun stop() {
         StreamPrefetchCache.updatePolicy(-1, false)
-        StreamPrefetchCache.bindProfile { null }
+        StreamPrefetchCache.bindProfile { null to 0L }
         if (::created.isInitialized) {
             val scope = ProfileManager::class.java.getDeclaredField("scope").apply { isAccessible = true }
                 .get(created) as CoroutineScope
@@ -65,11 +65,14 @@ class ProfileReselectSpeculationTest {
     fun `picking the profile already active keeps the early source search on`() = runBlocking {
         val m = newManager()
         withTimeout(5_000) { m.activeProfileId.first { it == 2 } }
-        StreamPrefetchCache.bindProfile { m.activeProfileId.value }
+        StreamPrefetchCache.bindProfile { m.activeProfileId.value to m.profileSelectionRevision.value }
         StreamPrefetchCache.updatePolicy(2, true)
 
+        val previousKey = StreamPrefetchCache.keyOf("movie","tt1",null,null)
         m.setActiveProfile(2)
-
+        assertFalse(StreamPrefetchCache.isCurrentRequestKey(previousKey))
+        // The preference observer re-admits the same saved setting with the new revision.
+        StreamPrefetchCache.updatePolicy(2,true,m.profileSelectionRevision.value)
         assertTrue(StreamPrefetchCache.speculationAllowed.value)
     }
 
@@ -77,7 +80,7 @@ class ProfileReselectSpeculationTest {
     fun `switching to another profile still stops it until that profile's setting is read`() = runBlocking {
         val m = newManager()
         withTimeout(5_000) { m.activeProfileId.first { it == 2 } }
-        StreamPrefetchCache.bindProfile { m.activeProfileId.value }
+        StreamPrefetchCache.bindProfile { m.activeProfileId.value to m.profileSelectionRevision.value }
         StreamPrefetchCache.updatePolicy(2, true)
 
         m.setActiveProfile(1)

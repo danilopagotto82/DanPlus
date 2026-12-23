@@ -157,7 +157,7 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
             com.nuvio.tv.core.network.ArcDns.init(this)
         }
         startupSyncService.get()
-        val channelSync = androidTvChannelSyncService.get()
+        val channelSync = if (BuildConfig.SIGNATURE_LAB) null else androidTvChannelSyncService.get()
         val playerSettings = playerSettingsDataStore.get()
         simklAnimeIdPreferenceHolder.get()
         val serverProjection = serverUserStateProjection.get()
@@ -173,7 +173,7 @@ class NuvioApplication : Application(), SingletonImageLoader.Factory {
         com.nuvio.tv.data.repository.ArcMainWatchdog.start(this)
         com.nuvio.tv.data.repository.ArcHeartbeat.start(this) { screensaver.playbackActive.value }
         PluginRuntimeHooks.onApplicationCreate(this)
-        channelSync.start()
+        channelSync?.start()
         // Hydrate the AFR fps cache from disk (background load) so cold
         // rewatches take the preflight hit path (switch before prepare).
         com.nuvio.tv.core.player.FrameRateUtils.initFrameRateCachePersistence(this)

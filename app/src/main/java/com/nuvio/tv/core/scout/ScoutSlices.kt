@@ -14,7 +14,7 @@ enum class ScoutSliceGroup(@StringRes val titleRes: Int, val inPicker: Boolean =
     LENGTH(R.string.scout_group_length),
     THEME(R.string.scout_group_theme),
     ACCLAIM(R.string.scout_group_acclaim),
-    GENRE(R.string.scout_group_genre, inPicker = false)
+    GENRE(R.string.scout_group_genre)
 }
 
 /** One category on an award's page, read from these lists of the bundled awards file. */
@@ -299,10 +299,12 @@ object ScoutSlices {
             quality(genres = "18", keywords = SLOW_WORDS, without = "28,35,16,10751", average = 7.2, votes = 100) to quality(genres = "18", keywords = SLOW_SERIES_WORDS, without = "35,16,10751,10759,10768", average = 7.0, votes = 30)),
         slice("mood_weird", ScoutSliceGroup.MOOD, R.string.scout_slice_weird,
             quality(genres = "35|878|14|18", keywords = WEIRD_WORDS, without = "27,10751,16", average = 6.8, votes = 100) to quality(keywords = WEIRD_WORDS, without = "10751,10762", average = 7.0, votes = 30)),
-        decade(2020), decade(2010), decade(2000), decade(1990), decade(1980), decade(1970), decade(1960), decade(1950),
+        decade(2020), decade(2010), decade(2000), decade(1990), decade(1980), decade(1970), decade(1960), decade(1950), decade(1940), decade(1930),
         country("US"), country("GB"), country("AU"), country("KR"), country("JP"), country("FR"), country("DE"),
         country("IT"), country("ES"), country("IN"), country("CN"), country("SE"), country("DK"), country("MX"),
         country("CA"), country("HK").copy(titleRes = R.string.scout_country_hong_kong, titleArg = null),
+        country("BR"), country("AR"), country("PT"),
+        country("IE"), country("PL"), country("IR"), country("TR"),
         region("uk_ireland", R.string.scout_region_uk_ireland, "GB|IE"),
         region("europe", R.string.scout_region_europe, "FR|DE|IT|ES|PT|NL|BE|AT|CH|SE|NO|DK|FI|IS|PL|CZ|HU|RO|GR"),
         region("nordic", R.string.scout_region_nordic, "SE|NO|DK|FI|IS"),
@@ -315,6 +317,7 @@ object ScoutSlices {
         region("australia_nz", R.string.scout_region_australia_nz, "AU|NZ"),
         language("en"), language("ko"), language("ja"), language("fr"), language("es"), language("de"), language("it"),
         language("hi"), language("zh"), language("pt"), language("ru"), language("sv"), language("da"), language("tr"),
+        language("fa"), language("pl"),
         slice("length_90", ScoutSliceGroup.LENGTH, R.string.scout_slice_under_90, quality(runtimeMax = 90, average = 6.5) to null),
         slice("length_120", ScoutSliceGroup.LENGTH, R.string.scout_slice_under_120, quality(runtimeMax = 120, runtimeMin = 60, average = 7.0) to null),
         slice("length_long", ScoutSliceGroup.LENGTH, R.string.scout_slice_long_film, quality(runtimeMin = 150, average = 7.0) to null),
@@ -387,6 +390,10 @@ object ScoutSlices {
     val homeTiles: List<String> = listOf("mood_feel_good", "mood_mind", "decade_1990", "country_KR", "length_90", "theme_true")
 
     fun byId(id: String): ScoutSlice? = all.firstOrNull { it.id == id } ?: ScoutAnswers.decode(id)?.slice()
+
+    // Persist only canonical existing theme identities, never arbitrary row names or route strings.
+    internal fun supportsWatchFilter(id: String): Boolean =
+        id.length in 1..80 && (all.any { it.id == id } || ScoutAnswers.decode(id)?.encode() == id)
 
     fun inGroup(group: ScoutSliceGroup): List<ScoutSlice> = all.filter { it.group == group }
 }

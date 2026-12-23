@@ -73,6 +73,8 @@ import com.nuvio.tv.data.local.Dv7HandlingMode
 import com.nuvio.tv.data.local.InternalPlayerEngine
 import com.nuvio.tv.domain.model.ExperienceMode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import com.nuvio.tv.core.assessment.AssessmentAudioInstallation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -253,13 +255,41 @@ fun AdvancedSettingsContent(
     }
     val activeProfileId by assessmentProfileManager.activeProfileId.collectAsStateWithLifecycle()
     val activeProfileRevision by assessmentProfileManager.profileSelectionRevision.collectAsStateWithLifecycle()
-    val assessmentState = remember(activeProfileId, activeProfileRevision) { DeviceAssessmentState() }
+    val assessmentLocalStore = remember(context) { assessmentDeviceLocalStore(context) }
+    val assessmentState = remember(activeProfileId, activeProfileRevision) {
+        DeviceAssessmentState().apply { audioInstallationReady = false }
+    }
+    LaunchedEffect(assessmentState) {
+        val route = AssessmentAudioInstallation.routeFingerprint(context)
+        try {
+            assessmentState.audioInstallation = assessmentLocalStore.assessmentInstallation.first()?.forRoute(route)
+                ?: AssessmentAudioInstallation(routeFingerprint = route)
+            assessmentState.includeSources = assessmentLocalStore.assessmentIncludeSources(activeProfileId).first()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            assessmentState.audioInstallation = AssessmentAudioInstallation(routeFingerprint = route)
+            assessmentState.runError = context.getString(R.string.assessment_update_failed)
+        }
+        assessmentState.audioInstallationReady = true
+    }
     fun assessedOwnerGuard(): () -> Boolean {
         val owner = activeProfileId
         val revision = activeProfileRevision
         return { assessmentProfileManager.activeProfileId.value == owner &&
             assessmentProfileManager.profileSelectionRevision.value == revision }
     }
+    var liveCinemaSources by remember(assessmentState) {
+        mutableStateOf<com.nuvio.tv.domain.model.DebridStreamPreferences?>(null)
+    }
+    LaunchedEffect(assessmentState) {
+        if (com.nuvio.tv.core.player.CINEMA_AUTOMATIC_HOMOLOGATED) {
+            assessmentDebridStore(context).settingsForProfile(activeProfileId).collect { liveCinemaSources = it.streamPreferences }
+        }
+    }
+    fun cinemaOwner(): Pair<Int, Long>? =
+        if (assessmentProfileManager.activeProfileReady.value && assessedOwnerGuard().invoke())
+            activeProfileId to activeProfileRevision else null
     DisposableEffect(assessmentState) { onDispose { assessmentState.cancel() } }
     LaunchedEffect(networkRevision, assessmentState, streamDiagnostic) {
         connectionType = getConnectionType(context)
@@ -375,10 +405,44 @@ fun AdvancedSettingsContent(
             DnsSettingsGroup()
         }
 
+        // Existing advanced diagnostics only; no new route, no access while release flag is OFF.
+        if (com.nuvio.tv.core.player.CINEMA_AUTOMATIC_HOMOLOGATED) item(key = "cinema_delivery_consent") {
+            val consentStore = remember(context) { assessmentDataStore(context) }
+            val consentFlow = remember(activeProfileId,activeProfileRevision) {
+                consentStore.cinemaDeliveryConsent(activeProfileId)
+            }
+            val consent by consentFlow.collectAsStateWithLifecycle(initialValue = false)
+            var saving by remember(activeProfileId,activeProfileRevision) { mutableStateOf(false) }
+            SettingsGroupCard(modifier = Modifier.fillMaxWidth()) {
+                SettingsToggleRow(
+                    title = stringResource(R.string.cinema_delivery_learning),
+                    subtitle = stringResource(R.string.cinema_delivery_learning_sub),
+                    checked = consent,
+                    enabled = !saving && cinemaOwner() != null,
+                    onToggle = {
+                        val owner = cinemaOwner()
+                        if (owner != null && !saving) {
+                            val expected = consent
+                            saving = true
+                            scope.launch {
+                                try {
+                                    val ok = consentStore.setCinemaDeliveryConsent(owner.first,expected,!expected,
+                                        { cinemaOwner() == owner })
+                                    if (!ok && cinemaOwner() == owner) android.widget.Toast.makeText(context,
+                                        context.getString(R.string.assessment_update_failed),android.widget.Toast.LENGTH_SHORT).show()
+                                } finally { saving = false }
+                            }
+                        }
+                    }
+                )
+            }
+        }
+
         item(key = "performance_settings") {
             SettingsGroupCard(
                 modifier = Modifier.fillMaxWidth(),
-                title = stringResource(R.string.advanced_section_performance)
+                title = stringResource(R.string.advanced_section_performance),
+                signatureAccent = Color(0xFF77B9FF)
             ) {
                 SettingsToggleRow(
                     title = stringResource(R.string.advanced_fast_horizontal_navigation),
@@ -422,7 +486,8 @@ fun AdvancedSettingsContent(
         item(key = "startup_settings") {
             SettingsGroupCard(
                 modifier = Modifier.fillMaxWidth(),
-                title = stringResource(R.string.advanced_section_startup)
+                title = stringResource(R.string.advanced_section_startup),
+                signatureAccent = Color(0xFF77B9FF)
             ) {
                 val profileManager = remember {
                     dagger.hilt.android.EntryPointAccessors.fromApplication(
@@ -459,7 +524,8 @@ fun AdvancedSettingsContent(
         if (IssueReports.available) item(key = "playback_issue_reports") {
             SettingsGroupCard(
                 modifier = Modifier.fillMaxWidth(),
-                title = stringResource(R.string.advanced_section_diagnostics)
+                title = stringResource(R.string.advanced_section_diagnostics),
+                signatureAccent = Color(0xFFB4A0F5)
             ) {
                 SettingsToggleRow(
                     title = stringResource(R.string.advanced_playback_issue_reports),
@@ -484,7 +550,8 @@ fun AdvancedSettingsContent(
         item(key = "network_tests") {
             SettingsGroupCard(
                 modifier = Modifier.fillMaxWidth(),
-                title = stringResource(R.string.advanced_section_network_tests)
+                title = stringResource(R.string.advanced_section_network_tests),
+                signatureAccent = Color(0xFF72DCC0)
             ) {
                 val isRunning = generalDiagnostic.status == NetworkTestState.TestingLatency ||
                         generalDiagnostic.status == NetworkTestState.TestingDownload
@@ -733,6 +800,19 @@ fun AdvancedSettingsContent(
                     profileCurrent = assessedOwnerGuard()
                 )
             },
+            onDeepRun = { evidence ->
+                runDeviceAssessment(
+                    scope = scope, context = context, state = assessmentState,
+                    settings = dvPlayerSettings, diagnostics = dvDiagnostics,
+                    extraHeaders = playbackVm.serverAuthHeaders(dvDiagnostics.streamUrl),
+                    profileId = activeProfileId,
+                    networkIdentity = { networkMonitor.token() },
+                    inputIdentity = { latestAssessmentInputs },
+                    deviceFactsCurrent = { assessed -> assessmentFactsCurrent(context, dvPlayerSettings, assessed) },
+                    networkLabel = routeLabel(context.getString(R.string.assessment_default_network)),
+                    profileCurrent = assessedOwnerGuard(), deepEvidence = evidence
+                )
+            },
             onCancel = { assessmentState.cancel() },
             onApply = {
                 runApplyAssessment(scope = scope, context = context, state = assessmentState)
@@ -742,13 +822,39 @@ fun AdvancedSettingsContent(
                     scope = scope, context = context, state = assessmentState,
                     sourceStore = assessmentDebridStore(context), profileCurrent = assessedOwnerGuard()
                 )
+            },
+            onAudioInstallationChanged = { installation ->
+                scope.launch {
+                    try { assessmentLocalStore.setAssessmentInstallation(installation) }
+                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (_: Exception) { assessmentState.runError = context.getString(R.string.assessment_update_failed) }
+                }
+            },
+            onIncludeSourcesChanged = { enabled ->
+                val owner = activeProfileId
+                scope.launch {
+                    try { assessmentLocalStore.setAssessmentIncludeSources(owner, enabled) }
+                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                    catch (_: Exception) { assessmentState.runError = context.getString(R.string.assessment_update_failed) }
+                }
             }
         )
+
+        if (com.nuvio.tv.core.player.CINEMA_AUTOMATIC_HOMOLOGATED &&
+            (assessmentState.result?.sourcePlan != null || assessmentState.cinemaApplied != null || assessmentState.cinemaNotice != null)) {
+            item(key = "assessment_cinema_preset") {
+                CinemaAssessmentPresetRows(assessmentState,
+                    onPreview = { runCinemaPresetAction(scope, context, assessmentState, ::cinemaOwner, { liveCinemaSources }, requested = it) },
+                    onConfirm = { runCinemaPresetAction(scope, context, assessmentState, ::cinemaOwner, { liveCinemaSources }, confirm = true) },
+                    onRevert = { runCinemaPresetAction(scope, context, assessmentState, ::cinemaOwner, { liveCinemaSources }, revert = true) })
+            }
+        }
 
         item(key = "clear_cw_cache") {
             SettingsGroupCard(
                 modifier = Modifier.fillMaxWidth(),
-                title = stringResource(R.string.advanced_section_cache)
+                title = stringResource(R.string.advanced_section_cache),
+                signatureAccent = Color(0xFFF3D28B)
             ) {
                 var cleared by remember { mutableStateOf(false) }
                 SettingsActionRow(
@@ -840,7 +946,8 @@ fun AdvancedSettingsContent(
                     ?: modeOptions.first().title
                 SettingsGroupCard(
                     modifier = Modifier.fillMaxWidth(),
-                    title = stringResource(R.string.advanced_section_dv_diagnostics)
+                    title = stringResource(R.string.advanced_section_dv_diagnostics),
+                signatureAccent = Color(0xFFB4A0F5)
                 ) {
                     SettingsActionRow(
                         title = stringResource(R.string.dv7_libdovi_mode_row_title),

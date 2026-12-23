@@ -77,4 +77,28 @@ class PlaybackLanguageSelectionIntegrationTest {
         assertTrue(remux in ranked)
         assertEquals(remux, ranked.first())
     }
+
+    @Test fun mixedAudioAndSubtitleIconsRecognizePortugueseAudio() {
+        val candidate = stream("A", "Movie.1080p.WEB-DL.mkv").copy(
+            description = "\uD83C\uDF0D PT · EN · \uD83D\uDCAC PT"
+        )
+        val english = candidate.copy(description = "\uD83C\uDF0D EN · \uD83D\uDCAC PT")
+        assertEquals(1, DirectDebridStreamFilter.portugueseAudioRank(candidate, "Movie"))
+        assertEquals(Int.MAX_VALUE, DirectDebridStreamFilter.portugueseAudioRank(english, "Movie"))
+    }
+
+    @Test fun advertisedQualityDoesNotMistakeAddonNameForResolution() {
+        val web = stream("Fire 4K Max", "Movie.1080p.WEB-DL.PT.mkv")
+            .copy(name = "Fire 4K Max")
+        assertEquals("1080p WEB-DL", DirectDebridStreamFilter.advertisedQualityLabel(web))
+        val unknown = stream("Fire 4K Max", "Movie.PT.mkv").copy(name = "Fire 4K Max")
+        assertNull(DirectDebridStreamFilter.advertisedQualityLabel(unknown))
+    }
+
+    @Test fun flagsAndRegionalPortugueseAreRanked() {
+        val base = stream("A", "Movie.2160p.REMUX.mkv")
+        assertEquals(0, DirectDebridStreamFilter.portugueseAudioRank(base.copy(description = "\uD83C\uDDE7\uD83C\uDDF7"), "Movie"))
+        assertEquals(2, DirectDebridStreamFilter.portugueseAudioRank(base.copy(description = "\uD83C\uDDF5\uD83C\uDDF9"), "Movie"))
+        assertEquals(2, DirectDebridStreamFilter.portugueseAudioRank(base.copy(description = "PT-PT"), "Movie"))
+    }
 }

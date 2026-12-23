@@ -341,13 +341,24 @@ class ScoutAnswersTest {
     }
 
     @Test
-    fun `genres are slices for Your taste but not a picker group`() {
-        assertFalse(ScoutSliceGroup.GENRE.inPicker)
+    fun `genres are slices for Your taste and Cinema by Theme`() {
+        assertTrue(ScoutSliceGroup.GENRE.inPicker)
         assertEquals("10765", ScoutSlices.byId("genre_878")?.tv?.withGenres)
         assertNull(ScoutSlices.byId("genre_27")?.tv)
         assertEquals(878, scoutCanonicalGenre(10765))
         assertEquals(28, scoutCanonicalGenre(10759))
         assertEquals(18, scoutCanonicalGenre(18))
         assertEquals(setOf(878, 10765), scoutGenreLeaveOutIds(878))
+    }
+    @Test fun dynamicThemeFilterAcceptsCanonicalRecipesOnly() {
+        val recipe = ScoutAnswers(watch=ScoutWatch.MOVIE,mood=ScoutMood.LAUGH,time=ScoutTime.UNDER_90,
+            tunes=setOf(ScoutTune.BETTER_RATED,ScoutTune.NEWER)).encode()
+        assertTrue(ScoutSlices.supportsWatchFilter(recipe))
+        assertTrue(ScoutSlices.supportsWatchFilter("mood_laugh"))
+        assertFalse(ScoutSlices.supportsWatchFilter(recipe + "n"))
+        assertFalse(ScoutSlices.supportsWatchFilter(recipe.replace(".x.",".z.")))
+        assertFalse(ScoutSlices.supportsWatchFilter("surprise"))
+        assertFalse(ScoutSlices.supportsWatchFilter("more"))
+        assertFalse(ScoutSlices.supportsWatchFilter("x".repeat(81)))
     }
 }

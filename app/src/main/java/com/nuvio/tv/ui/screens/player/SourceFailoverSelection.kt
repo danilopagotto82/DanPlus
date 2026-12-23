@@ -42,9 +42,7 @@ internal object SourceFailoverSelection {
         return "debrid:${resolve.service?.lowercase()}:${resolve.serviceIndex}:$hash:$file"
     }
 
-    fun isAutoFailoverPlayable(stream: Stream, season: Int?, episode: Int?): Boolean {
-        if (stream.isExternal()) return false
-        if (isUsenet(stream)) return false
+    fun matchesEpisode(stream: Stream, season: Int?, episode: Int?): Boolean {
         val resolve = stream.clientResolve
         if (resolve != null) {
             if (season != null && resolve.season != null && resolve.season != season) return false
@@ -55,6 +53,11 @@ internal object SourceFailoverSelection {
             if (season != null && parsedSeasons.isNotEmpty() && season !in parsedSeasons) return false
             if (episode != null && parsedEpisodes.isNotEmpty() && episode !in parsedEpisodes) return false
         }
+        return true
+    }
+
+    fun isAutoFailoverPlayable(stream: Stream, season: Int?, episode: Int?): Boolean {
+        if (stream.isExternal() || isUsenet(stream) || !matchesEpisode(stream, season, episode)) return false
         if (stream.serverTarget != null) return true
         when (stream.debridCacheStatus?.state) {
             null, StreamDebridCacheState.CACHED -> Unit

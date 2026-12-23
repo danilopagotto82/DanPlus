@@ -277,6 +277,7 @@ private fun CompanyLogoCard(
         }
     }
     var logoLoadFailed by remember(company.logo) { mutableStateOf(false) }
+    var readingFocused by remember(company.name, company.tmdbId) { mutableStateOf(false) }
 
     Card(
         onClick = {
@@ -302,6 +303,7 @@ private fun CompanyLogoCard(
                 }
             }
             .onFocusChanged { state ->
+                readingFocused = state.isFocused
                 if (state.isFocused) onFocused()
             },
         shape = CardDefaults.shape(shape = RoundedCornerShape(NuvioTheme.radii.sm)),
@@ -336,12 +338,11 @@ private fun CompanyLogoCard(
                     contentScale = ContentScale.Fit
                 )
             } else {
-                Text(
+                com.nuvio.tv.ui.components.FocusMarqueeText(
                     text = company.name,
+                    focused = readingFocused,
                     style = MaterialTheme.typography.labelLarge,
                     color = NuvioTheme.extendedColors.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = NuvioTheme.spacing.lg)
                 )
             }

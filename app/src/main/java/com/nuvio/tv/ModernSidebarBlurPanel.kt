@@ -182,7 +182,7 @@ internal fun ModernSidebarBlurPanel(
                         if (focused) onDrawerItemFocused(drawerItems.size)
                     },
                     onClick = onSwitchProfile,
-                    modifier = Modifier.fillMaxWidth(0.92f)
+                    modifier = Modifier.fillMaxWidth(0.92f).then(com.nuvio.tv.ui.screens.settings.avatarMenu(onSwitchProfile))
                 )
             }
         } else {

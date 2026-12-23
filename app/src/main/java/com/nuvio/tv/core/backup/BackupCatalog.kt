@@ -1,6 +1,7 @@
 package com.nuvio.tv.core.backup
 
 import com.nuvio.tv.core.sync.localOnlyPlayerProfileSettingsKeys
+import com.nuvio.tv.core.sync.DeviceSourcePreferenceScope
 import com.nuvio.tv.data.local.CINEMA_SETTINGS_STORE
 
 /**
@@ -31,9 +32,20 @@ object BackupCatalog {
     )
     private val sessionFields = Regex("(^|_)(token|session|password|cookie|client_secret|service_role)(_|$)", RegexOption.IGNORE_CASE)
 
+    /** Keep legacy descriptors for journal recovery, but never transfer AI credentials. */
+    internal fun localOnlyStore(name: String): Boolean =
+        name == "scout_ask_keys" || name == com.nuvio.tv.data.local.PLAYBACK_DIAGNOSTICS_FEATURE
+
+    internal fun newRestoreAllowed(entry: BackupEntry): Boolean =
+        !localOnlyStore(entry.store) && !(entry.store == "collections" &&
+            entry.values.keys.any { it in com.nuvio.tv.data.local.CollectionLocalVersioning.keyNames ||
+                it in setOf("special_highlight_profile", "special_highlight_revision", "special_highlight_mutation") })
+
     /** Keep the legacy descriptors for old files, while new exports omit stored sessions. */
     internal fun localExport(part: BackupPart, entry: BackupEntry): BackupEntry? {
-        if (entry.store in legacySessionStores) return null
+        if (entry.store in legacySessionStores || localOnlyStore(entry.store)) return null
+        if (entry.isCinemaSettings) return entry.copy(values = portableCinemaValues(entry.values))
+            .takeIf { part == BackupPart.SETTINGS && it.values.isNotEmpty() }
         if (part != BackupPart.SECRETS || entry.values.isEmpty()) return entry
         val values = entry.values.filter { (key, value) ->
             !sessionFields.containsMatchIn(key) &&
@@ -67,8 +79,10 @@ object BackupCatalog {
         profile("track_preference"),
         profile("calendar_settings"),
         profile("ambient_mode_settings"),
+        profile("title_artwork"),
         profile("discover_selection"),
-        profile("collections", skipKeys = setOf("special_highlight_profile", "special_highlight_revision", "special_highlight_mutation")),
+        profile("collections", skipKeys = setOf("special_highlight_profile", "special_highlight_revision", "special_highlight_mutation") +
+            com.nuvio.tv.data.local.CollectionLocalVersioning.keyNames),
         profile("scout"),
         profile("scout_mixes"),
         profile("scout_ask"),
@@ -143,6 +157,7 @@ object BackupCatalog {
 
     /** Where one key of [spec] belongs, or null when it is never copied. */
     fun partFor(spec: BackupStoreSpec, key: String): BackupPart? {
+        if (localOnlyStore(spec.name)) return null
         if (spec.kind == BackupStoreKind.PROFILE_STORE && spec.name == CINEMA_SETTINGS_STORE) {
             // The manual file can be unsealed. Keep title associations and device settings local.
             return if (key in cinemaPortableKeys) BackupPart.SETTINGS else null
@@ -152,6 +167,7 @@ object BackupCatalog {
         if (spec.part == BackupPart.SECRETS || secretKeyPattern.containsMatchIn(key.lowercase())) return BackupPart.SECRETS
         if (key in spec.deviceKeys) return BackupPart.DEVICE
         if (spec.name == "player_settings" && key in playerDeviceKeys) return BackupPart.DEVICE
+        if (spec.kind == BackupStoreKind.PROFILE_STORE && key in DeviceSourcePreferenceScope.keys(spec.name)) return BackupPart.DEVICE
         return spec.part
     }
 

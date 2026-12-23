@@ -30,7 +30,11 @@ class TrailerSettingsDataStore @Inject constructor(
     private val pauseOnScrollKey = booleanPreferencesKey("trailer_pause_on_scroll")
 
     val settings: Flow<TrailerSettings> = profileManager.activeProfileId.flatMapLatest { pid ->
-        factory.get(pid, FEATURE).data.map { prefs ->
+        settingsForProfile(pid)
+    }
+
+    internal fun settingsForProfile(profileId: Int): Flow<TrailerSettings> =
+        factory.get(profileId, FEATURE).data.map { prefs ->
             TrailerSettings(
                 enabled = prefs[enabledKey] ?: false,
                 delaySeconds = prefs[delaySecondsKey] ?: 7,
@@ -39,7 +43,6 @@ class TrailerSettingsDataStore @Inject constructor(
                 pauseOnScroll = prefs[pauseOnScrollKey] ?: true
             )
         }
-    }
 
     suspend fun setEnabled(enabled: Boolean) {
         store().edit { it[enabledKey] = enabled }

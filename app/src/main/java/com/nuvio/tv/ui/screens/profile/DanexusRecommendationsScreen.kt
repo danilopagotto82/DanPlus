@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Favorite
@@ -47,11 +48,14 @@ import com.nuvio.tv.core.danexus.RecommendationProfile
 import com.nuvio.tv.domain.model.Meta
 import com.nuvio.tv.domain.model.MetaPreview
 import com.nuvio.tv.ui.components.NuvioDialog
+import com.nuvio.tv.ui.components.SignatureSuccessPulse
 import com.nuvio.tv.ui.components.ProfileAvatarCircle
 import com.nuvio.tv.ui.components.rememberBrowseArtwork
 import com.nuvio.tv.ui.theme.NuvioTheme
 import com.nuvio.tv.ui.v2.appearance.LocalV2Appearance
 import com.nuvio.tv.ui.v2.appearance.V2Atmosphere
+
+internal val LocalOpenSentIndications = staticCompositionLocalOf<(() -> Unit)?> { null }
 
 @Composable
 internal fun DanexusPosterRecommendDialog(
@@ -75,16 +79,31 @@ fun DanexusRecommendDialog(
     canSend: Boolean = true
 ) {
     val profiles by viewModel.recommendationProfiles.collectAsStateWithLifecycle()
+    val records by viewModel.items.collectAsStateWithLifecycle()
+    val openSent = LocalOpenSentIndications.current
     val active by viewModel.viewer.collectAsStateWithLifecycle()
     val email by viewModel.accountEmail.collectAsStateWithLifecycle()
     val locked by viewModel.locked.collectAsStateWithLifecycle()
     val pictures by viewModel.profilePictures.collectAsStateWithLifecycle()
     val colors = NuvioTheme.colors
-    val recipients = profiles.filter { it.id != active?.id }
+    val recipients = remember(profiles, active?.id) { profiles.filter { it.id != active?.id } }
+    val titleRows = remember(locked, active?.id, records, meta.id, meta.imdbId, meta.apiType) {
+        if (locked) emptyList() else active?.let {
+            ProfileRecommendationRules.titleRows(records, it.id, meta.id, meta.imdbId, meta.apiType)
+        }.orEmpty()
+    }
+    val receivedFrom = remember(titleRows, active?.id, profiles) {
+        titleRows.filter { it.toServerId == active?.id }
+            .mapNotNull { row -> profiles.firstOrNull { it.id == row.fromServerId }?.name }.distinct()
+    }
+    val sentTo = remember(titleRows, active?.id, profiles) {
+        titleRows.filter { it.fromServerId == active?.id }
+            .mapNotNull { row -> profiles.firstOrNull { it.id == row.toServerId }?.name }.distinct()
+    }
     var selected by remember(active, meta.id, meta.apiType) { mutableStateOf(emptySet<String>()) }
     val targets = recipients.filter { it.id in selected }.associate { it.index to it.id }
-    var sentCount by remember(active, meta.id) { mutableIntStateOf(0) }
-    var error by remember(active, meta.id) { mutableStateOf(false) }
+    var sentCount by remember(active, meta.id, meta.apiType) { mutableIntStateOf(0) }
+    var error by remember(active, meta.id, meta.apiType) { mutableStateOf(false) }
     var accountOpen by remember { mutableStateOf(false) }
     val firstRecipient = remember { FocusRequester() }
 
@@ -135,7 +154,7 @@ fun DanexusRecommendDialog(
             ) {
                 items(recipients, key = { it.id }) { profile ->
                     val chosen = profile.id in selected
-                    Button(
+                    Button(scale = ButtonDefaults.scale(focusedScale = 1f, pressedScale = 1f),
                         onClick = {
                             selected = if (chosen) selected - profile.id else selected + profile.id
                             sentCount = 0
@@ -155,21 +174,41 @@ fun DanexusRecommendDialog(
             Text(stringResource(R.string.d12_selected_count, selected.size), color = colors.Secondary)
         }
         if (error) Text(stringResource(R.string.d12_send_error), Modifier.fillMaxWidth(), color = colors.Error, textAlign = TextAlign.Center)
-        if (sentCount > 0) Text(stringResource(R.string.d12_send_queued, sentCount), Modifier.fillMaxWidth(), color = colors.Secondary, textAlign = TextAlign.Center)
+        if (receivedFrom.isNotEmpty()) {
+            Text(stringResource(R.string.d12_signature_received_from, receivedFrom.joinToString(", ")),
+                Modifier.fillMaxWidth(), color = Color(0xFFFF7777), textAlign = TextAlign.Center)
+        }
+        if (sentTo.isNotEmpty()) {
+            Text(stringResource(R.string.d12_signature_sent_to, sentTo.joinToString(", ")),
+                Modifier.fillMaxWidth(), color = Color(0xFFD4AF37), textAlign = TextAlign.Center)
+        }
+        if (sentCount > 0) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.AutoMirrored.Filled.Send, null, SignatureSuccessPulse(sentCount > 0).size(18.dp), tint = Color(0xFF4ADE80))
+                Text(stringResource(R.string.d12_signature_registered), color = Color(0xFF4ADE80), fontWeight = FontWeight.SemiBold)
+            }
+            Text(stringResource(R.string.d12_signature_check_sync), Modifier.fillMaxWidth(),
+                color = colors.TextSecondary, textAlign = TextAlign.Center)
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             if (viewModel.remoteEnabled && (email == null || active == null || locked)) {
-                Button(onClick = { accountOpen = true }, colors = indicationButtonColors(), border = indicationFocusBorder()) {
+                Button(scale = ButtonDefaults.scale(focusedScale = 1f, pressedScale = 1f), onClick = { accountOpen = true }, colors = indicationButtonColors(), border = indicationFocusBorder()) {
                     Text(stringResource(if (locked) R.string.d12_unlock_action else R.string.d12_account_action))
                 }
             }
             if (active != null && !locked && recipients.isNotEmpty()) {
-                Button(onClick = { selected = if (selected.size == recipients.size) emptySet() else recipients.map { it.id }.toSet() },
+                Button(scale = ButtonDefaults.scale(focusedScale = 1f, pressedScale = 1f), onClick = { selected = if (selected.size == recipients.size) emptySet() else recipients.map { it.id }.toSet() },
                     colors = indicationButtonColors(), border = indicationFocusBorder()) {
                     Text(stringResource(R.string.d12_all_profiles))
                 }
             }
-            if (active != null && !locked) {
-                Button(onClick = {
+            if (active != null && !locked && sentCount > 0 && selected.isEmpty() && openSent != null) {
+                Button(scale = ButtonDefaults.scale(focusedScale = 1f, pressedScale = 1f), onClick = { onDismiss(); openSent.invoke() }, colors = indicationButtonColors(), border = indicationFocusBorder()) {
+                    Text(stringResource(R.string.d12_signature_check_send))
+                }
+            } else if (active != null && !locked) {
+                Button(scale = ButtonDefaults.scale(focusedScale = 1f, pressedScale = 1f), onClick = {
                     val viewerId = active?.id ?: return@Button
                     val submitted = targets
                     if (!canSend || submitted.isEmpty() || selected.isEmpty()) return@Button
@@ -188,7 +227,7 @@ fun DanexusRecommendDialog(
                     Text(stringResource(R.string.d12_send))
                 }
             }
-            Button(onClick = onDismiss, colors = indicationButtonColors(), border = indicationFocusBorder()) { Text(stringResource(R.string.d12_close)) }
+            Button(scale = ButtonDefaults.scale(focusedScale = 1f, pressedScale = 1f), onClick = onDismiss, colors = indicationButtonColors(), border = indicationFocusBorder()) { Text(stringResource(R.string.d12_close)) }
         }
     }
 
@@ -198,7 +237,8 @@ fun DanexusRecommendDialog(
 fun DanexusRecommendationsScreen(
     onOpen: (String, String) -> Unit,
     onNewRecommendation: () -> Unit,
-    viewModel: DanexusProfilesViewModel = hiltViewModel()
+    viewModel: DanexusProfilesViewModel = hiltViewModel(),
+    initiallySent: Boolean = false
 ) {
     val active by viewModel.viewer.collectAsStateWithLifecycle()
     val profiles by viewModel.recommendationProfiles.collectAsStateWithLifecycle()
@@ -208,7 +248,13 @@ fun DanexusRecommendationsScreen(
     val syncFailed by viewModel.syncFailed.collectAsStateWithLifecycle()
     val pictures by viewModel.profilePictures.collectAsStateWithLifecycle()
     val colors = NuvioTheme.colors
-    var sent by remember(active) { mutableStateOf(false) }
+    var sent by remember { mutableStateOf(initiallySent) }
+    var lastViewerId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(active?.id) {
+        val id = active?.id
+        if (lastViewerId != null && lastViewerId != id) sent = false
+        if (id != null) lastViewerId = id
+    }
     var person by remember(active, sent) { mutableStateOf<Int?>(null) }
     var accountOpen by remember { mutableStateOf(false) }
     var toRemove by remember(active) { mutableStateOf<List<ProfileRecommendation>?>(null) }
@@ -247,7 +293,7 @@ fun DanexusRecommendationsScreen(
                     ) {
                         Icon(Icons.Default.FavoriteBorder, null, Modifier.size(24.dp), tint = colors.Secondary)
                     }
-                    Text(stringResource(R.string.d12_screen_title), style = MaterialTheme.typography.headlineLarge)
+                    Text(stringResource(R.string.d12_screen_title), style = MaterialTheme.typography.headlineLarge, color = Color(0xFFD4AF37))
                 }
                 if (!viewModel.remoteEnabled) {
                     Text(stringResource(R.string.d12_sync_unavailable), color = colors.TextSecondary)
@@ -263,19 +309,19 @@ fun DanexusRecommendationsScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Button(onClick = { sent = false }, modifier = Modifier.focusRequester(receivedFocus), colors = indicationButtonColors(!sent), border = indicationFocusBorder()) {
+                Button(scale = ButtonDefaults.scale(focusedScale = 1f, pressedScale = 1f), onClick = { sent = false }, modifier = Modifier.focusRequester(receivedFocus), colors = indicationButtonColors(!sent), border = indicationFocusBorder()) {
                     Text(stringResource(R.string.d12_received))
                 }
-                Button(onClick = { sent = true }, modifier = Modifier.focusRequester(sentFocus), colors = indicationButtonColors(sent), border = indicationFocusBorder()) {
+                Button(scale = ButtonDefaults.scale(focusedScale = 1f, pressedScale = 1f), onClick = { sent = true }, modifier = Modifier.focusRequester(sentFocus), colors = indicationButtonColors(sent), border = indicationFocusBorder()) {
                     Text(stringResource(R.string.d12_sent))
                 }
                 Spacer(Modifier.weight(1f))
-                Button(onClick = onNewRecommendation, colors = indicationButtonColors(), border = indicationFocusBorder()) {
+                Button(scale = ButtonDefaults.scale(focusedScale = 1f, pressedScale = 1f), onClick = onNewRecommendation, colors = indicationButtonColors(), border = indicationFocusBorder()) {
                     Icon(Icons.Default.Movie, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(7.dp))
                     Text(stringResource(R.string.d12_find_to_send))
                 }
-                if (viewModel.remoteEnabled && (email == null || active == null || locked)) Button(onClick = { accountOpen = true }, colors = indicationButtonColors(), border = indicationFocusBorder()) {
+                if (viewModel.remoteEnabled && (email == null || active == null || locked)) Button(scale = ButtonDefaults.scale(focusedScale = 1f, pressedScale = 1f), onClick = { accountOpen = true }, colors = indicationButtonColors(), border = indicationFocusBorder()) {
                     Text(stringResource(if (locked) R.string.d12_unlock_action else R.string.d12_account_action))
                 }
             }
@@ -286,12 +332,12 @@ fun DanexusRecommendationsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     item {
-                        Button(onClick = { person = null }, colors = indicationButtonColors(person == null), border = indicationFocusBorder()) {
+                        Button(scale = ButtonDefaults.scale(focusedScale = 1f, pressedScale = 1f), onClick = { person = null }, colors = indicationButtonColors(person == null), border = indicationFocusBorder()) {
                             Text(stringResource(R.string.d12_all_profiles_filter))
                         }
                     }
                     items(profiles.filter { it.id != active?.id }, key = { it.id }) { profile ->
-                        Button(onClick = { person = profile.index }, colors = indicationButtonColors(person == profile.index), border = indicationFocusBorder()) {
+                        Button(scale = ButtonDefaults.scale(focusedScale = 1f, pressedScale = 1f), onClick = { person = profile.index }, colors = indicationButtonColors(person == profile.index), border = indicationFocusBorder()) {
                             IndicationProfileName(profile, viewModel.localProfileFor(profile)?.id?.let(pictures::get))
                         }
                     }
@@ -347,11 +393,11 @@ fun DanexusRecommendationsScreen(
                 else stringResource(R.string.d12_remove_send_confirm, rows.size)
             Text(message, Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)) {
-                Button(onClick = { toRemove = null }, modifier = Modifier.focusRequester(cancelFocus),
+                Button(scale = ButtonDefaults.scale(focusedScale = 1f, pressedScale = 1f), onClick = { toRemove = null }, modifier = Modifier.focusRequester(cancelFocus),
                     colors = indicationButtonColors(), border = indicationFocusBorder()) {
                     Text(stringResource(R.string.d12_cancel))
                 }
-                Button(onClick = {
+                Button(scale = ButtonDefaults.scale(focusedScale = 1f, pressedScale = 1f), onClick = {
                     rows.forEach(viewModel::dismiss)
                     toRemove = null
                     if (sent) sentFocus.requestFocus() else receivedFocus.requestFocus()
@@ -400,7 +446,7 @@ private fun RecommendationCard(
                 focusedContentColor = colors.TextPrimary
             ),
             shape = ButtonDefaults.shape(shape),
-            scale = ButtonDefaults.scale(focusedScale = 1f),
+            scale = ButtonDefaults.scale(focusedScale = 1f, pressedScale = 1f),
             border = ButtonDefaults.border(
                 border = Border(BorderStroke(1.dp, colors.TextSecondary.copy(alpha = .18f)), shape = shape),
                 focusedBorder = Border(BorderStroke(2.dp, colors.Secondary), shape = shape)
@@ -483,7 +529,7 @@ private fun RecommendationCard(
             onClick = onRemove,
             colors = indicationButtonColors(),
             shape = ButtonDefaults.shape(deleteShape),
-            scale = ButtonDefaults.scale(focusedScale = 1f),
+            scale = ButtonDefaults.scale(focusedScale = 1f, pressedScale = 1f),
             border = ButtonDefaults.border(focusedBorder = Border(BorderStroke(2.dp, colors.Secondary), shape = deleteShape)),
             contentPadding = PaddingValues(12.dp)
         ) {

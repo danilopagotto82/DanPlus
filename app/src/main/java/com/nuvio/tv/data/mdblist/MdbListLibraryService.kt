@@ -1,5 +1,6 @@
 package com.nuvio.tv.data.mdblist
 
+import com.nuvio.tv.core.tracking.LibraryMembershipLookup
 import android.util.Log
 import com.nuvio.tv.core.tracking.TrackingListManager
 import com.nuvio.tv.core.tracking.TrackingLibrarySorter
@@ -53,6 +54,19 @@ class MdbListLibraryService(
     }.distinctUntilChanged()
 
     fun observeMembership(id: String, type: String) = projection.map { it.membership(id, type) }.distinctUntilChanged()
+
+    val membershipLookup = combine(sync.state, auth.state, activeProfileId, writer.pendingWrites) { state, authorization, profileId, _ ->
+        val owner = authorization.scope
+        val library = state.snapshot?.library?.takeIf {
+            authorization.isAuthenticated && state.scope == owner && owner.profileId == profileId
+        }
+        val saved = library?.let { MdbListLibraryProjection(it.withWrites(writer.pendingWrites(owner)).visible()) }
+        LibraryMembershipLookup { id, type ->
+            saved != null && auth.state.value.isAuthenticated &&
+                auth.state.value.scope == owner && activeProfileId.value == profileId &&
+                saved.isSaved(id, type)
+        }
+    }.onStart { refreshAsync() }
 
     suspend fun getMembershipSnapshot(input: LibraryEntryInput): ListMembershipSnapshot {
         val scope = sync.currentScope()

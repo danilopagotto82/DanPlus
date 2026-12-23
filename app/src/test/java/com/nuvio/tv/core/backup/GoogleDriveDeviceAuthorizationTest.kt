@@ -28,6 +28,27 @@ class GoogleDriveDeviceAuthorizationTest {
     }
 
     @Test
+    fun unauthorizedClientIsSanitizedAndPending401DoesNotEndSession() = runTest {
+        val api = FakeApi(mutableListOf(error(401, "authorization_pending"), error(401, "invalid_client")))
+        val auth = GoogleDriveDeviceAuthorization(api) { testScheduler.currentTime }
+        val code = auth.start("fake-client")
+        val failure = runCatching { auth.awaitGrant("fake-client", "fake-secret", code) }.exceptionOrNull()
+        assertEquals(2, api.polls)
+        assertEquals(401, (failure as? DriveAuthorizationException)?.status)
+        assertEquals("invalid_client", (failure as? DriveAuthorizationException)?.oauthError)
+        assertNull(DriveAuthorizationException.safeError("arbitrary private response"))
+    }
+
+    @Test
+    fun ownerChangeStopsBeforePolling() = runTest {
+        val api = FakeApi(mutableListOf(token()))
+        val auth = GoogleDriveDeviceAuthorization(api) { testScheduler.currentTime }
+        val code = auth.start("fake-client")
+        assertNull(auth.awaitGrant("fake-client", "fake-secret", code) { testScheduler.currentTime < 1_000L })
+        assertEquals(0, api.polls)
+    }
+
+    @Test
     fun stopsWhenCodeExpires() = runTest {
         val api = FakeApi(mutableListOf(error(428, "authorization_pending")), expiresSeconds = 3)
         val authorization = GoogleDriveDeviceAuthorization(api) { testScheduler.currentTime }
@@ -50,11 +71,20 @@ class GoogleDriveDeviceAuthorizationTest {
     fun refreshKeepsStableTokenAndRevocationReportsFailure() = runTest {
         val api = FakeApi(mutableListOf())
         val authorization = GoogleDriveDeviceAuthorization(api)
-        assertEquals("fake-refresh", authorization.refresh("fake-client", "fake-refresh").refreshToken)
+        assertEquals("fake-refresh", authorization.refresh("fake-client", "fake-secret", "fake-refresh").refreshToken)
         authorization.revoke("fake-refresh")
         api.revokeStatus = 400
         val result = runCatching { authorization.revoke("fake-refresh") }.exceptionOrNull()
         assertEquals(400, (result as? DriveAuthorizationException)?.status)
+    }
+
+    @Test
+    fun refreshRejectsBlankClientSecretBeforeNetwork() = runTest {
+        val api = FakeApi(mutableListOf())
+        val authorization = GoogleDriveDeviceAuthorization(api)
+        val failure = runCatching { authorization.refresh("fake-client", "", "fake-refresh") }.exceptionOrNull()
+        assertTrue(failure is IllegalArgumentException)
+        assertEquals(0, api.refreshCalls)
     }
 
     private class FakeApi(
@@ -62,6 +92,7 @@ class GoogleDriveDeviceAuthorizationTest {
         private val expiresSeconds: Int = 30
     ) : DeviceAuthorizationApi {
         var polls = 0
+        var refreshCalls = 0
         var revokeStatus = 200
 
         override suspend fun start(clientId: String, scope: String): Response<ResponseBody> {
@@ -84,7 +115,11 @@ class GoogleDriveDeviceAuthorizationTest {
             return responses.removeAt(0)
         }
 
-        override suspend fun refresh(clientId: String, refreshToken: String, grantType: String): Response<ResponseBody> {
+        override suspend fun refresh(clientId: String, clientSecret: String, refreshToken: String, grantType: String): Response<ResponseBody> {
+            refreshCalls++
+            assertEquals("fake-client", clientId)
+            assertEquals("fake-secret", clientSecret)
+            assertEquals("fake-refresh", refreshToken)
             assertEquals("refresh_token", grantType)
             return success("""{"access_token":"renewed","expires_in":3600,"scope":"$SCOPE","token_type":"Bearer"}""")
         }

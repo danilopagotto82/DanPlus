@@ -110,6 +110,8 @@ class ProfileSettingsSubtitleLanguageSyncTest {
         val profiles = MutableStateFlow(listOf(UserProfile(1, "Primary", "#000000")))
         val profileManager = mockk<ProfileManager>()
         every { profileManager.activeProfileId } returns activeProfileId
+        every { profileManager.activeProfileReady } returns MutableStateFlow(true)
+        every { profileManager.profileSelectionRevision } returns MutableStateFlow(0L)
         every { profileManager.profiles } returns profiles
         every { profileManager.activeProfile } answers { profiles.value.first { it.id == activeProfileId.value } }
         val authManager = mockk<AuthManager>(relaxed = true)

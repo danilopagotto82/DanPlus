@@ -32,6 +32,8 @@ class PlayerLibassPreferencesTest {
         val active = MutableStateFlow(0)
         val manager = mockk<ProfileManager>()
         every { manager.activeProfileId } returns active
+        every { manager.activeProfileReady } returns MutableStateFlow(true)
+        every { manager.profileSelectionRevision } returns MutableStateFlow(0L)
         val stores = listOf(MemoryStore(emptyPreferences()),
             MemoryStore(preferencesOf(key to false)), MemoryStore(preferencesOf(key to true)))
         val factory = mockk<ProfileDataStoreFactory>()

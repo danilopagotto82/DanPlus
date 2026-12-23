@@ -1,5 +1,6 @@
 package com.nuvio.tv.core.scout.sync
 
+import com.nuvio.tv.data.simkl.SIMKL_RELEASE_ENABLED
 import android.util.Log
 import com.nuvio.tv.core.profile.ProfileManager
 import com.nuvio.tv.data.local.ScoutOutItem
@@ -32,7 +33,7 @@ class ScoutRatingSync @Inject constructor(
     mdbList: MdbListRatingClient,
     weTrakr: WeTrakrRatingClient
 ) {
-    private val clients: List<TrackerRatingClient> = listOf(trakt, simkl, mdbList, weTrakr)
+    private val clients: List<TrackerRatingClient> = listOfNotNull(trakt, simkl.takeIf { SIMKL_RELEASE_ENABLED }, mdbList, weTrakr)
     private val polled: List<TrackerRatingClient> = listOf(trakt, mdbList, weTrakr)
     private val simklClient = simkl
 
@@ -139,7 +140,7 @@ class ScoutRatingSync @Inject constructor(
         store.profile.map { it.settings.useTrackerRatings }.distinctUntilChanged().collectLatest { on ->
             if (!on) return@collectLatest
             coroutineScope {
-                launch {
+                if (SIMKL_RELEASE_ENABLED) launch {
                     simklSync.state.map { it.snapshot.storageRevision to it.hasLoaded }.distinctUntilChanged().collectLatest { (_, loaded) ->
                         if (!loaded) return@collectLatest
                         delay(SETTLE_MS)

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="danplus_ambient_trailers">Ambient trailers</string>
+    <string name="danplus_ambient_trailers_subtitle">Play available trailers on unrestricted profiles; otherwise show artwork.</string>
+    <string name="danplus_ambient_volume">Trailer volume</string>
+    <string name="danplus_ambient_volume_subtitle">Ambient mode starts muted by default.</string>
+    <string name="danplus_ambient_volume_percent">%1$d%%</string>
+</resources>

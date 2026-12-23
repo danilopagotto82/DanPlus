@@ -3,7 +3,9 @@ package com.nuvio.tv.data.simkl
 import android.util.Log
 import com.nuvio.tv.core.tracking.TRACKING_SCROBBLE_DIAGNOSTIC_TAG
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
@@ -67,10 +69,12 @@ class SimklApiClient(
     private val engine: SimklHttpEngine,
     private val configuration: SimklApiConfiguration,
     private val authorization: () -> SimklAuthorization?,
-    private val onUnauthorized: (SimklAuthorization) -> Unit,
+    private val onUnauthorized: suspend (SimklAuthorization) -> Unit,
     private val nowEpochMs: () -> Long = System::currentTimeMillis,
     private val sleep: suspend (Long) -> Unit = { delay(it) },
-    private val retryJitterMs: () -> Long = { Random.nextLong(RETRY_JITTER_BOUND_MS + 1L) }
+    private val retryJitterMs: () -> Long = { Random.nextLong(RETRY_JITTER_BOUND_MS + 1L) },
+    private val isSelectedProfile: suspend (Int) -> Boolean = { true },
+    private val isCurrentScope: (SimklAuthScope) -> Boolean = { true }
 ) {
     private val requestMutex = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
@@ -81,6 +85,9 @@ class SimklApiClient(
         request: SimklApiRequest,
         expectedAuthScope: SimklAuthScope? = null
     ): SimklApiResponse {
+        if (!configuration.enabled) {
+            throw SimklApiException(null, "provider_disabled", "Simkl is disabled in this release")
+        }
         val queuedAtEpochMs = nowEpochMs()
         if (request.path.startsWith("/scrobble/")) {
             Log.d(
@@ -97,40 +104,37 @@ class SimklApiClient(
                 )
             }
             val requestAuthorization = if (request.requiresAuthentication) {
-                authorization()?.takeIf { it.accessToken.isNotBlank() }
-                    ?.also { current ->
-                        if (expectedAuthScope != null && current.scope != expectedAuthScope) {
-                            throw SimklApiException(
-                                409,
-                                "auth_scope_changed",
-                                "Simkl authentication profile changed"
-                            )
-                        }
-                    }
-                    ?: throw SimklApiException(401, "authentication_required", "Simkl authentication is required")
+                val current = authorization()?.takeIf { it.accessToken.isNotBlank() }
+                if (expectedAuthScope != null && current?.scope != expectedAuthScope) throw simklScopeChanged()
+                current ?: throw SimklApiException(401, "authentication_required", "Simkl authentication is required")
             } else {
                 null
             }
-            val token = requestAuthorization?.accessToken
+            val scope = requestAuthorization?.scope ?: expectedAuthScope
+            val url = buildSimklApiUrl(configuration, request.path, request.query)
+            val headers = simklRequestHeaders(
+                configuration = configuration,
+                accessToken = requestAuthorization?.accessToken,
+                contentTypeJson = request.method != SimklHttpMethod.GET
+            )
             val maxAttempts = if (request.retryPolicy == SimklRetryPolicy.NEVER) 1 else MAX_ATTEMPTS
             var syncWriteLockRetried = false
             repeat(maxAttempts) { attempt ->
                 val response = try {
                     executeRateLimited(request.method) {
+                        requireCurrentScope(scope, request.requiresAuthentication)
                         engine.execute(
                             method = request.method.name,
-                            url = buildSimklApiUrl(configuration, request.path, request.query),
-                            headers = simklRequestHeaders(
-                                configuration = configuration,
-                                accessToken = token,
-                                contentTypeJson = request.method != SimklHttpMethod.GET
-                            ),
+                            url = url,
+                            headers = headers,
                             body = request.body
                         )
                     }
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Throwable) {
+                    if (error is SimklApiException && error.errorCode == "auth_scope_changed") throw error
+                    requireCurrentScope(scope, request.requiresAuthentication)
                     if (attempt == maxAttempts - 1) {
                         throw SimklApiException(null, "transport_failure", "Simkl request failed", error)
                     }
@@ -138,6 +142,7 @@ class SimklApiClient(
                     return@repeat
                 }
 
+                requireCurrentScope(scope, request.requiresAuthentication)
                 logSyncResponse(request, response, attempt + 1)
                 if (request.path.startsWith("/scrobble/")) {
                     Log.d(
@@ -161,7 +166,7 @@ class SimklApiClient(
                     SimklResponseAction.SUCCESS -> return@withLock response.toApiResponse()
                     SimklResponseAction.SOFT_SUCCESS -> return@withLock response.toApiResponse(true)
                     SimklResponseAction.REAUTHENTICATE -> {
-                        requestAuthorization?.let(onUnauthorized)
+                        if (requestAuthorization != null) onUnauthorized(requestAuthorization)
                         throw response.toApiException(json)
                     }
                     SimklResponseAction.FAIL -> throw response.toApiException(json)
@@ -179,6 +184,13 @@ class SimklApiClient(
             }
             error("Simkl request loop completed without a response")
         }
+    }
+
+    private suspend fun requireCurrentScope(scope: SimklAuthScope?, authenticated: Boolean) {
+        if (scope != null && (!isSelectedProfile(scope.profileId) || !isCurrentScope(scope) ||
+                (authenticated && authorization()?.scope != scope))
+        ) throw simklScopeChanged()
+        currentCoroutineContext().ensureActive()
     }
 
     private suspend fun <T> executeRateLimited(
@@ -304,3 +316,6 @@ private data class SimklErrorEnvelope(
     val message: String? = null,
     @SerialName("error_description") val errorDescription: String? = null
 )
+
+internal fun simklScopeChanged() =
+    SimklApiException(409, "auth_scope_changed", "Simkl authentication profile changed")

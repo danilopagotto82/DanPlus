@@ -41,7 +41,8 @@ data class TorrentSettingsData(
     val enableUpload: Boolean = true,
     val hideTorrentStats: Boolean = true,
     val torrentProfile: TorrentProfile = TorrentProfile.BALANCED,
-    val cacheSize: TorrentCacheSize = TorrentCacheSize.GB_2
+    val cacheSize: TorrentCacheSize = TorrentCacheSize.GB_2,
+    val preferRamCache: Boolean = false
 )
 
 @Singleton
@@ -56,6 +57,7 @@ class TorrentSettings @Inject constructor(
         val HIDE_TORRENT_STATS = booleanPreferencesKey("hide_torrent_stats")
         val TORRENT_PROFILE = stringPreferencesKey("torrent_profile")
         val CACHE_SIZE = stringPreferencesKey("cache_size")
+        val PREFER_RAM_CACHE = booleanPreferencesKey("prefer_ram_cache")
     }
 
     val settings: Flow<TorrentSettingsData> = context.torrentDataStore.data.map { prefs ->
@@ -68,7 +70,8 @@ class TorrentSettings @Inject constructor(
                 ?: TorrentProfile.BALANCED,
             cacheSize = prefs[Keys.CACHE_SIZE]
                 ?.let { stored -> TorrentCacheSize.entries.firstOrNull { it.name == stored } }
-                ?: TorrentCacheSize.GB_2
+                ?: TorrentCacheSize.GB_2,
+            preferRamCache = prefs[Keys.PREFER_RAM_CACHE] ?: false
         )
     }
 
@@ -93,6 +96,12 @@ class TorrentSettings @Inject constructor(
     fun setTorrentProfile(profile: TorrentProfile) {
         scope.launch {
             context.torrentDataStore.edit { it[Keys.TORRENT_PROFILE] = profile.name }
+        }
+    }
+
+    fun setPreferRamCache(enabled: Boolean) {
+        scope.launch {
+            context.torrentDataStore.edit { it[Keys.PREFER_RAM_CACHE] = enabled }
         }
     }
 

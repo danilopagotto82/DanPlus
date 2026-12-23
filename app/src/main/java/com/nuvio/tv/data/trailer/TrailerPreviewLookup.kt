@@ -22,7 +22,8 @@ internal fun trailerPreviewLookupSettleMs(showAfterMs: Long): Long =
 /** [rememberMiss] is set when nothing exists to try or YouTube refused it, never for timeouts or rate limits. */
 internal data class TrailerPreviewLookup(
     val source: TrailerPlaybackSource?,
-    val rememberMiss: Boolean = false
+    val rememberMiss: Boolean = false,
+    val hasCandidate: Boolean = source != null
 )
 
 internal fun trailerPreviewYtIds(ids: List<String>): List<String> =
@@ -91,6 +92,7 @@ internal suspend fun lookupTrailerPreview(
         (lookup.refused || ownIds.isNotEmpty())
     return TrailerPreviewLookup(
         source = fallbackSource,
+        hasCandidate = lookup.hasCandidate || ownIds.isNotEmpty(),
         rememberMiss = fallbackSource == null && (nothingToTry || allRefused)
     )
 }

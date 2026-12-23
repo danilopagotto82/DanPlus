@@ -102,6 +102,7 @@ internal fun PlayerRuntimeController.initializeMpvPlayer(
     allowEngineFailover: Boolean = true,
     startPositionMs: Long? = null
 ) {
+    replayMpvObservation = null
     mpvMediaLoadPrepared = true
     prefetchAutoSyncIndex(url, headers) // AutoSync hook
     // Reads the Exo player's session, so it goes before the player is released.
@@ -256,7 +257,8 @@ private fun String.safeMpvTraceHost(): String {
 internal fun PlayerRuntimeController.pauseForLifecycle() {
     // Mark we're in background so onPlayerError can defer recovery to onResume.
     isInBackground = true
-    if (sourceFailoverWindow != null) finishSourceFailover()
+    if (hasCinemaRoute) cancelCinemaEpisodeLoad()
+    if (sourceFailoverWindow != null || hasCinemaRoute) finishSourceFailover()
 
     // Release the session while backgrounded so Bluetooth controls cannot resume playback.
     releaseMediaSession()
@@ -712,6 +714,7 @@ internal fun PlayerRuntimeController.seekPlaybackTo(
 ) {
     if (isUsingMpvEngine()) {
         mpvView?.let { view ->
+            replayMpvObservation?.evidence?.discontinuity()
             com.nuvio.tv.core.report.PlaybackRecorder.seek(view.currentPositionMs().coerceAtLeast(0L), positionMs)
             if (exact) view.seekToMsExact(positionMs) else view.seekToMs(positionMs)
             // Keep subtitle/audio delay sticky during FF/RW seeks.

@@ -129,4 +129,15 @@ class StreamListOrderTest {
         addonName = addon,
         addonLogo = null
     )
+    @Test fun staleOrderingCannotPublishAfterSourcesPreferencesOrModeChange() {
+        val ranked = order()
+        val prefs = DebridStreamPreferences()
+        assertTrue(ranked.canPublish(sourceOrder, sourceOrder.toList(), prefs, prefs.copy(), true))
+        assertFalse(ranked.canPublish(sourceOrder, sourceOrder.reversed(), prefs, prefs, true))
+        assertFalse(ranked.canPublish(sourceOrder, sourceOrder.dropLast(1), prefs, prefs, true))
+        assertFalse(ranked.canPublish(sourceOrder, sourceOrder, prefs,
+            prefs.copy(preferredSubtitleLanguages = listOf("pt-br")), true))
+        assertFalse(ranked.canPublish(sourceOrder, sourceOrder, prefs, prefs, false))
+        assertFalse(order(sourceOrder.take(1)).canPublish(sourceOrder, sourceOrder, prefs, prefs, true))
+    }
 }

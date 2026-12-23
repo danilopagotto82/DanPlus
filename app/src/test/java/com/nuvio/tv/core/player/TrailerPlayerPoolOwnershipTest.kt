@@ -118,6 +118,53 @@ class TrailerPlayerPoolOwnershipTest {
         assertSame(player, pool.acquire(owner))
     }
 
+    @Test fun ambientReservationCannotStealNormalOwnerOrBypassOled() {
+        val player = mockk<ExoPlayer>(relaxed = true)
+        val pool = pool(player)
+        val home = Any()
+        val ambient = Any()
+        assertSame(player, pool.acquire(home))
+        assertFalse(pool.reserveAmbient(home, revision.value))
+        assertFalse(pool.reserveAmbient(ambient, revision.value))
+        pool.stop()
+        pool.setAmbientModeActive(true)
+        pool.setScreensaverSuppressed(true)
+        assertFalse(pool.reserveAmbient(ambient, revision.value))
+        assertNull(pool.acquireAmbient(ambient, revision.value))
+        pool.setScreensaverSuppressed(false)
+        assertTrue(pool.reserveAmbient(ambient, revision.value))
+        assertNull(pool.acquire(home))
+        assertSame(player, pool.acquireAmbient(ambient, revision.value))
+        pool.stop(home)
+        assertTrue(pool.isOwner(ambient))
+        pool.setScreensaverSuppressed(true)
+        assertFalse(pool.isOwner(ambient))
+        pool.setScreensaverSuppressed(false)
+        assertNull(pool.acquireAmbient(ambient, revision.value))
+        assertNull(pool.acquire(home))
+        pool.setAmbientModeActive(false)
+        assertSame(player, pool.acquire(home))
+    }
+
+    @Test fun ambientRevisionAndYieldRevokeReservation() {
+        val player = mockk<ExoPlayer>(relaxed = true)
+        val pool = pool(player)
+        val ambient = Any()
+        pool.setAmbientModeActive(true)
+        assertTrue(pool.reserveAmbient(ambient, revision.value))
+        assertSame(player, pool.acquireAmbient(ambient, revision.value))
+        revision.value++
+        pool.stopStaleProfile()
+        assertNull(pool.acquireAmbient(ambient, revision.value))
+        assertTrue(pool.reserveAmbient(ambient, revision.value))
+        pool.yield()
+        assertFalse(pool.reserveAmbient(ambient, revision.value))
+        assertNull(pool.acquireAmbient(ambient, revision.value))
+        pool.reclaim()
+        // No acquire here: yield deliberately released the mock decoder.
+        assertFalse(pool.isOwner(ambient))
+    }
+
     @Test fun `yield invalidates old screen cleanup`() {
         val player = mockk<ExoPlayer>(relaxed = true)
         val pool = pool(player)

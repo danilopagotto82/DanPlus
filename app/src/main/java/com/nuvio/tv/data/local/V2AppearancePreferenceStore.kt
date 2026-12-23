@@ -21,6 +21,7 @@ import com.nuvio.tv.domain.model.SettingsBackground
 import com.nuvio.tv.domain.model.SettingsPresentation
 import com.nuvio.tv.domain.model.V2AppearancePreferences
 import com.nuvio.tv.domain.model.VisualStyle
+import com.nuvio.tv.domain.model.ScoutCelebrationMode
 import java.io.IOException
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -42,6 +43,7 @@ object V2AppearancePreferenceStore {
     private val player = stringPreferencesKey("player_chrome_style")
     private val intro = booleanPreferencesKey("intro_animation_enabled")
     private val introSound = booleanPreferencesKey("intro_sound_enabled")
+    private val celebrationMode = stringPreferencesKey("celebration_mode")
 
     private val glassPreset = stringPreferencesKey("glass_preset")
     private val transparency = intPreferencesKey("glass_transparency_percent")
@@ -60,6 +62,8 @@ object V2AppearancePreferenceStore {
             playerChromeStyle = PlayerChromeStyle.entries.firstOrNull { it.name == p[player] } ?: PlayerChromeStyle.INVISIBLE,
             introAnimationEnabled = p[intro] ?: true,
             introSoundEnabled = p[introSound] ?: true,
+            celebrationMode = ScoutCelebrationMode.entries.firstOrNull { it.name == p[celebrationMode] }
+                ?: ScoutCelebrationMode.ORIGINAL,
             glassPreset = preset,
             glassTransparencyPercent = (p[transparency] ?: preset.transparencyPercent).coerceIn(0, 100),
             glassBlurStrengthPercent = (p[blurStrength] ?: preset.blurStrengthPercent).coerceIn(0, 100)
@@ -87,6 +91,7 @@ object V2AppearancePreferenceStore {
         p[player] = next.playerChromeStyle.name
         p[intro] = next.introAnimationEnabled
         p[introSound] = next.introSoundEnabled
+        p[celebrationMode] = next.celebrationMode.name
         p[glassPreset] = next.glassPreset.name
         p[transparency] = next.glassTransparencyPercent.coerceIn(0, 100)
         p[blurStrength] = next.glassBlurStrengthPercent.coerceIn(0, 100)

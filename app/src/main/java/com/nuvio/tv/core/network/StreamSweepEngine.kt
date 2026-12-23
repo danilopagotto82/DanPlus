@@ -920,4 +920,51 @@ object StreamSweepEngine {
         val mid = sorted.size / 2
         return if (sorted.size % 2 == 1) sorted[mid] else (sorted[mid - 1] + sorted[mid]) / 2.0
     }
+
+    enum class StabilityStatus {
+        MEASURED_STABLE,
+        MEASURED_VARIABLE,
+        SPEED_SUFFICIENT_STABILITY_UNMEASURED,
+        INSUFFICIENT_SAMPLES
+    }
+
+    data class StabilityAssessment(
+        val status: StabilityStatus,
+        val speedSufficient: Boolean,
+        val stabilityMeasured: Boolean,
+        val passCount: Int,
+        val stabilityCoV: Double?
+    )
+
+    /**
+     * Separates high-speed baseline sufficiency from temporal stability measurement (CI-AURA-02).
+     * A fast 64 MiB sample (< 1 s) with zero qualifying stability passes must be reported as
+     * SPEED_SUFFICIENT_STABILITY_UNMEASURED rather than treated as proven stability.
+     */
+    internal fun classifyStability(
+        baselineMbps: Double?,
+        targetMbps: Double?,
+        stabilityCoV: Double?,
+        stabilityPassCount: Int
+    ): StabilityAssessment {
+        val validBaseline = baselineMbps?.takeIf { it.isFinite() && it > 0.0 }
+        val validTarget = targetMbps?.takeIf { it.isFinite() && it > 0.0 }
+        val speedSufficient = validBaseline != null && validTarget != null &&
+            validBaseline >= validTarget * SUFFICIENCY_TOLERANCE
+        val validCoV = stabilityCoV?.takeIf { it.isFinite() && it >= 0.0 }
+        val stabilityMeasured = validCoV != null && stabilityPassCount >= STABILITY_MIN_PASSES
+        val status = when {
+            stabilityMeasured && validCoV!! <= 0.25 -> StabilityStatus.MEASURED_STABLE
+            stabilityMeasured -> StabilityStatus.MEASURED_VARIABLE
+            speedSufficient -> StabilityStatus.SPEED_SUFFICIENT_STABILITY_UNMEASURED
+            else -> StabilityStatus.INSUFFICIENT_SAMPLES
+        }
+        return StabilityAssessment(
+            status = status,
+            speedSufficient = speedSufficient,
+            stabilityMeasured = stabilityMeasured,
+            passCount = stabilityPassCount.coerceAtLeast(0),
+            stabilityCoV = validCoV
+        )
+    }
 }

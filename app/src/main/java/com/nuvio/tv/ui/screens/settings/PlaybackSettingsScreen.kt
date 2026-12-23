@@ -74,6 +74,7 @@ fun PlaybackSettingsContent(
         hideStats = torrentSettings.hideTorrentStats,
         profile = torrentSettings.torrentProfile,
         cacheSize = torrentSettings.cacheSize,
+        preferRamCache = torrentSettings.preferRamCache,
         cacheSummary = torrentCacheSummary(
             cacheState = torrentCacheState,
             clearAvailable = torrentCacheClearAvailable,

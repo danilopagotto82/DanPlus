@@ -40,7 +40,14 @@ class PlaybackSettingsOrganizationTest {
     fun sectionsAreListedInOrder() {
         setSections()
 
-        val tops = PlaybackSection.entries.map { section ->
+        val visualOrder = listOf(
+            PlaybackSection.PLAYER, PlaybackSection.STREAM_SELECTION,
+            PlaybackSection.UP_NEXT, PlaybackSection.SKIP_SEGMENTS,
+            PlaybackSection.AUDIO, PlaybackSection.SUBTITLES, PlaybackSection.VIDEO,
+            PlaybackSection.PLAYER_INTERFACE, PlaybackSection.REMOTE_BUTTONS,
+            PlaybackSection.BUFFER_NETWORK, PlaybackSection.P2P
+        )
+        val tops = visualOrder.map { section ->
             composeRule.onNodeWithTag(PlaybackSettingsTestTags.section(section))
                 .fetchSemanticsNode()
                 .boundsInRoot

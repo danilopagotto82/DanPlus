@@ -9,6 +9,8 @@ import com.nuvio.tv.ui.screens.player.AudioCapabilityReport
 import com.nuvio.tv.ui.screens.player.isSoftwareDecoder
 import android.app.Activity
 import android.content.Context
+import android.media.AudioManager
+import com.nuvio.tv.ui.screens.player.AudioChainProbe
 import androidx.media3.common.util.UnstableApi
 import com.nuvio.tv.core.player.DisplayCapabilities
 import com.nuvio.tv.core.player.DolbyVisionBaseLayerPolicy
@@ -64,12 +66,13 @@ class AssessmentDeviceFacts internal constructor(
                     VodCacheSizeMode.AUTO,
                     settings.vodCacheSizeMb
                 ),
-                sourceCapabilities = if (includeSourceCapabilities) readSourceCapabilities(display, policy, audioRoute) else null
+                sourceCapabilities = if (includeSourceCapabilities) readSourceCapabilities(context, display, policy, audioRoute) else null
             )
         }
 
         @androidx.annotation.OptIn(UnstableApi::class)
         private fun readSourceCapabilities(
+            context: Context,
             display: DisplayCapabilities.Snapshot,
             policy: DolbyVisionBaseLayerPolicy.Result,
             route: AudioOutputRoute?
@@ -104,7 +107,18 @@ class AssessmentDeviceFacts internal constructor(
             }
             return AssessmentSourceCapabilities(
                 resolution, hdr, supports(1920, 1080), supports(3840, 2160),
-                if (route?.key?.startsWith("type:hdmi") == true) AudioCapabilityReport.probeDirectSupport() else null
+                if (route?.key?.startsWith("type:hdmi") == true) {
+                    val manager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                    val deviceEncodings = runCatching {
+                        manager?.let { AudioChainProbe.hdmiOutputDevices(it) }
+                            ?.mapNotNull { it.encodings.toSet().takeIf { encodings -> encodings.isNotEmpty() } }
+                            ?.reduceOrNull { left, right -> left intersect right }
+                    }.getOrNull()
+                    val plugEncodings = AudioChainProbe.hdmiPlugSnapshot(context).encodings
+                    AssessmentHdmiAudioEvidence.confirmedDirectSupport(
+                        AudioCapabilityReport.probeDirectSupport(), deviceEncodings, plugEncodings
+                    )
+                } else null
             )
         }
     }

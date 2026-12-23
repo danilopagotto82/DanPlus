@@ -40,7 +40,8 @@ class ScoutFolderSupportTest {
         localFilms: List<WatchedItem> = emptyList(),
         active: MutableStateFlow<Int> = MutableStateFlow(1),
         onRead: () -> Unit = {},
-        onHistory: () -> Unit = {}
+        onHistory: () -> Unit = {},
+        completed: Map<Int,Set<String>> = emptyMap()
     ): ScoutFolderSupport {
         val store = mockk<ScoutStore> {
             coEvery { profileOf(any()) } coAnswers { profile.copy(profileId = firstArg()) }
@@ -68,8 +69,25 @@ class ScoutFolderSupportTest {
         val localWatched = mockk<com.nuvio.tv.data.local.WatchedItemsPreferences> {
             every { observeAllItems(any()) } returns flowOf(localFilms)
         }
+        val series = mockk<com.nuvio.tv.data.local.WatchedSeriesStateHolder> {
+            every { observeCompletedIds(any()) } answers { flowOf(completed[firstArg<Int>()].orEmpty()) }
+        }
         return ScoutFolderSupport(store, profiles, dagger.Lazy { progress }, dagger.Lazy { library },
-            com.nuvio.tv.core.tmdb.TmdbIdStore(null), localWatched)
+            com.nuvio.tv.core.tmdb.TmdbIdStore(null), localWatched, series)
+    }
+
+    @Test fun staleProfileCannotPublishOrSeedListedCache() {
+        val active = MutableStateFlow(1)
+        var reads = 0
+        val s = support(active = active, onRead = {
+            reads++
+            if (reads == 1) active.value = 2
+        })
+        assertEquals(ScoutListed(), runBlocking { s.listed(ScoutSelection(1, 0)) })
+        runBlocking { s.listed(ScoutSelection(2, 0)) }
+        assertEquals(2, reads)
+        runBlocking { s.listed(ScoutSelection(2, 0)) }
+        assertEquals(2, reads)
     }
 
     private fun visible(s: ScoutFolderSupport, vararg items: MetaPreview) =
@@ -147,5 +165,59 @@ class ScoutFolderSupportTest {
         assertEquals("mood_laugh", s.sliceId(ScoutCatalogProvider.TILES_COLLECTION_ID, "mood_laugh"))
         assertNull(s.sliceId("other", "mood_laugh"))
         assertNull(s.sliceId(ScoutCatalogProvider.TILES_COLLECTION_ID, ScoutCatalogProvider.FOLDER_MORE))
+    }
+    @Test fun completedSeriesFilterIsExactAndProfileScoped() {
+        val active = MutableStateFlow(1)
+        val complete = item("tt1","Series").copy(type=ContentType.SERIES)
+        val partial = item("tt2","Partial").copy(type=ContentType.SERIES)
+        val alias = item("tmdb:42","Alias").copy(type=ContentType.TV,imdbId="tt1")
+        val sameMovie = item("tt1","Film")
+        val s=support(active=active,completed=mapOf(1 to setOf("tt1")))
+        assertEquals(listOf("tt2","tt1"),visible(s,complete,partial,alias,sameMovie))
+        active.value=2
+        assertEquals(listOf("tt1","tt2","tmdb:42","tt1"),visible(s,complete,partial,alias,sameMovie))
+        active.value=1
+        assertEquals(listOf("tt2","tt1"),visible(s,complete,partial,alias,sameMovie))
+        assertEquals(listOf("tt1"),visible(support(showWatched=true,completed=mapOf(1 to setOf("tt1"))),complete))
+    }
+    @Test fun visibilityNeverInfersSeriesCompletionFromFilmOrName() {
+        val visibility=ScoutWatchVisibility(ScoutSelection(1,0),false,ScoutWatchedMovies(setOf("tt1")),emptySet())
+        assertEquals(false,visibility.hides(item("tt1","Series").copy(type=ContentType.SERIES)))
+        assertEquals(true,visibility.hides(item("tt1","Movie")))
+    }
+    @Test fun directThemeOverrideKeepsUnknownSeparateAndDoesNotChangeGlobal() {
+        val base = ScoutWatchVisibility(ScoutSelection(1,0),false,
+            ScoutWatchedMovies(setOf("tt1"),setOf("unknown|2020")),setOf("tt2"))
+        val film = item("tt1","Film")
+        val complete = item("tt2","Series").copy(type=ContentType.SERIES)
+        val unknown = item("tt3","Unknown")
+        val partial = item("tt4","Partial").copy(type=ContentType.SERIES)
+        val all = base.copy(themeFilter=com.nuvio.tv.domain.model.CollectionWatchedFilter.ALL)
+        val seen = base.copy(themeFilter=com.nuvio.tv.domain.model.CollectionWatchedFilter.WATCHED)
+        val unseen = base.copy(themeFilter=com.nuvio.tv.domain.model.CollectionWatchedFilter.UNWATCHED)
+        assertEquals(false,all.hides(film))
+        assertEquals(false,seen.hides(film))
+        assertEquals(false,seen.hides(complete))
+        assertEquals(true,seen.hides(unknown))
+        assertEquals(true,seen.hides(partial))
+        assertEquals(false,unseen.hides(unknown))
+        assertEquals(false,unseen.hides(partial))
+        assertEquals(true,unseen.hides(film))
+        assertEquals(false,base.showWatched)
+        assertEquals(null,base.themeFilter)
+        assertEquals(all.themeFilter,nextScoutThemeFilter(null))
+        assertEquals(seen.themeFilter,nextScoutThemeFilter(all.themeFilter))
+        assertEquals(unseen.themeFilter,nextScoutThemeFilter(seen.themeFilter))
+        assertEquals(null,nextScoutThemeFilter(unseen.themeFilter))
+    }
+    @Test fun fixedThemeOverrideWinsOverInheritedGlobalFilter() {
+        val base = ScoutWatchVisibility(ScoutSelection(1,0),true,ScoutWatchedMovies(setOf("tt1")),emptySet(),
+            inheritedThemeFilter=com.nuvio.tv.domain.model.CollectionWatchedFilter.UNWATCHED)
+        val film = item("tt1","Film")
+        val unknown = item("tt2","Unknown")
+        assertEquals(true,base.hides(film))
+        assertEquals(false,base.hides(unknown))
+        assertEquals(false,base.copy(themeFilter=com.nuvio.tv.domain.model.CollectionWatchedFilter.ALL).hides(film))
+        assertEquals(true,base.copy(themeFilter=com.nuvio.tv.domain.model.CollectionWatchedFilter.WATCHED).hides(unknown))
     }
 }

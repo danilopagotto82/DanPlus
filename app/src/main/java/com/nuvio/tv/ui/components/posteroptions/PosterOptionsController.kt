@@ -46,7 +46,8 @@ class PosterOptionsController @Inject constructor(
     private val watchProgressRepository: WatchProgressRepository,
     private val metaRepository: MetaRepository,
     private val watchedSeriesStateHolder: WatchedSeriesStateHolder,
-    private val tmdbService: TmdbService
+    private val tmdbService: TmdbService,
+    private val personalCollections: com.nuvio.tv.ui.screens.collection.PersonalCollectionAccess? = null
 ) {
     private val _state = MutableStateFlow(PosterOptionsState())
     val state: StateFlow<PosterOptionsState> = _state.asStateFlow()
@@ -56,6 +57,10 @@ class PosterOptionsController @Inject constructor(
     private var scope: CoroutineScope? = null
     private var bound = false
     private var showJob: kotlinx.coroutines.Job? = null
+    private var collectionPickerJob: kotlinx.coroutines.Job? = null
+    private var collectionCreationSession: com.nuvio.tv.data.local.CollectionEditorSession? = null
+    private var collectionOwner: com.nuvio.tv.ui.screens.collection.PersonalCollectionOwner? = null
+    private var collectionEvidence: (() -> com.nuvio.tv.ui.screens.collection.PersonalCollectionEvidence?)? = null
     private var pendingMembershipChanges: ListMembershipChanges? = null
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -63,6 +68,9 @@ class PosterOptionsController @Inject constructor(
         if (bound) return
         bound = true
         this.scope = scope
+        if (com.nuvio.tv.data.local.COLLECTION_PERSONAL_TITLES_HOMOLOGATED) personalCollections?.changes?.onEach {
+            if (collectionOwner != null && personalCollections?.owner() != collectionOwner) dismiss()
+        }?.launchIn(scope)
 
         libraryRepository.sourceMode
             .distinctUntilChanged()
@@ -133,9 +141,16 @@ class PosterOptionsController @Inject constructor(
             .launchIn(scope)
     }
 
-    fun show(item: MetaPreview, addonBaseUrl: String?) {
+    fun show(item: MetaPreview, addonBaseUrl: String?) = showWithCollectionEvidence(item, addonBaseUrl, null)
+
+    internal fun showWithCollectionEvidence(item: MetaPreview, addonBaseUrl: String?,
+        evidence: (() -> com.nuvio.tv.ui.screens.collection.PersonalCollectionEvidence?)?) {
         val launchScope = this.scope ?: return
         showJob?.cancel()
+        dismissPersonalCollections()
+        collectionOwner = if (com.nuvio.tv.data.local.COLLECTION_PERSONAL_TITLES_HOMOLOGATED) personalCollections?.owner() else null
+        val owner = collectionOwner
+        collectionEvidence = evidence.takeIf { owner != null }
         showJob = launchScope.launch {
             val canonical = canonicalize(item)
             val isSeries = canonical.apiType.equals("series", ignoreCase = true) ||
@@ -155,6 +170,9 @@ class PosterOptionsController @Inject constructor(
             _state.update { current ->
                 current.copy(
                     target = canonical,
+                    personalCollectionAvailable = owner != null && personalCollections?.owner() == owner &&
+                        com.nuvio.tv.ui.screens.collection.collectionTitleRef(item) != null &&
+                        com.nuvio.tv.ui.screens.collection.collectionTitleRef(canonical) != null,
                     originalItemId = item.id,
                     addonBaseUrl = addonBaseUrl.orEmpty(),
                     isInLibrary = initialIsInLibrary,
@@ -202,10 +220,141 @@ class PosterOptionsController @Inject constructor(
     }
 
     fun dismiss() {
+        dismissPersonalCollections()
+        collectionOwner = null
+        collectionEvidence = null
         showJob?.cancel()
         showJob = null
         targetFlow.value = null
-        _state.update { it.copy(target = null) }
+        _state.update { it.copy(target = null, personalCollectionAvailable = false) }
+    }
+
+    fun openPersonalCollections() {
+        val access = personalCollections ?: return
+        val owner = collectionOwner ?: return
+        val current = _state.value
+        if (!current.personalCollectionAvailable || access.owner() != owner) return
+        val ref = current.target?.let { com.nuvio.tv.ui.screens.collection.collectionTitleRef(it) } ?: return
+        val picker = com.nuvio.tv.ui.screens.collection.PersonalCollectionPicker(owner, ref)
+        _state.update { it.copy(personalCollectionPicker = picker) }
+        loadPersonalDestinations(picker)
+    }
+
+    private fun loadPersonalDestinations(picker: com.nuvio.tv.ui.screens.collection.PersonalCollectionPicker,
+        edit: com.nuvio.tv.ui.screens.collection.PersonalCollectionDestination? = null,
+        create: (suspend () -> Pair<String,String>)? = null,
+        automaticEdit: (suspend () -> Pair<String,String>)? = null,
+        expectedAutomaticExclusion: Boolean = false) {
+        val access = personalCollections ?: return
+        val launchScope = scope ?: return
+        val editSession = collectionCreationSession
+        collectionPickerJob?.cancel()
+        collectionPickerJob = launchScope.launch {
+            try {
+                if (edit != null) access.toggle(picker, edit, checkNotNull(editSession)) {
+                    _state.value.personalCollectionPicker === picker
+                }
+                val created = create?.invoke()
+                val automatic = automaticEdit?.invoke()
+                val session = access.creationSession(picker.owner)
+                val destinations = access.destinations(picker.owner, picker.title, collectionEvidence?.invoke(),session)
+                if (_state.value.personalCollectionPicker === picker && access.owner() == picker.owner) {
+                    collectionCreationSession = session
+                    val confirmed = if (created != null) destinations.singleOrNull {
+                        it.collectionId == created.first && it.folderId == created.second && it.manuallyAdded
+                    } else edit?.let { changed -> destinations.firstOrNull {
+                        it.collectionId == changed.collectionId && it.folderId == changed.folderId &&
+                            it.manuallyAdded != changed.manuallyAdded
+                    } }
+                    val confirmedAutomatic = automatic?.let { ids -> destinations.singleOrNull {
+                        it.collectionId == ids.first && it.folderId == ids.second &&
+                            it.automaticallyExcluded == expectedAutomaticExclusion
+                    } }
+                    _state.update { it.copy(personalCollectionPicker = picker.copy(destinations = destinations, pending = false,
+                        confirmedEdit = confirmed, confirmedAutomaticEdit=confirmedAutomatic,
+                        failed = ((edit != null || create != null) && confirmed == null) ||
+                            (automaticEdit != null && confirmedAutomatic == null),
+                        creationTargets = session.collections.map { c -> c.id to c.title }, creationReady = true)) }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                if (_state.value.personalCollectionPicker === picker) {
+                    collectionCreationSession = null
+                    _state.update { it.copy(personalCollectionPicker = picker.copy(pending = false, failed = true,
+                        creationReady = false, confirmedEdit = null, confirmedAutomaticEdit=null)) }
+                }
+            }
+        }
+    }
+
+    fun changePersonalAutomaticExclusion(destination: com.nuvio.tv.ui.screens.collection.PersonalCollectionDestination) {
+        if (!com.nuvio.tv.data.local.COLLECTION_PERSONAL_TITLES_HOMOLOGATED) return
+        val access = personalCollections ?: return
+        val picker = _state.value.personalCollectionPicker ?: return
+        val session = collectionCreationSession ?: return
+        if (picker.pending || picker.failed || !picker.creationReady || destination !in picker.destinations ||
+            access.owner()!=picker.owner || (!destination.automaticallyPresent && !destination.automaticallyExcluded)) return
+        val exclude = !destination.automaticallyExcluded
+        val evidence = collectionEvidence?.invoke()
+        val pending = picker.copy(pending=true,failed=false,confirmedEdit=null,confirmedAutomaticEdit=null,creationReady=false)
+        collectionCreationSession = null
+        _state.update { it.copy(personalCollectionPicker=pending) }
+        loadPersonalDestinations(pending,automaticEdit={
+            access.changeAutomaticExclusion(picker,session,destination,exclude,evidence) {
+                _state.value.personalCollectionPicker === pending && (!exclude || collectionEvidence?.invoke()==evidence)
+            }
+        },expectedAutomaticExclusion=exclude)
+    }
+
+    fun refreshPersonalCollections() {
+        val picker = _state.value.personalCollectionPicker ?: return
+        if (picker.pending) return
+        val pending = picker.copy(pending=true,failed=false,confirmedEdit=null,confirmedAutomaticEdit=null,creationReady=false)
+        collectionCreationSession = null
+        _state.update { it.copy(personalCollectionPicker=pending) }
+        loadPersonalDestinations(pending)
+    }
+
+    fun createPersonalCollectionDestination(collectionId: String?, collectionName: String, folderName: String) {
+        if (!com.nuvio.tv.data.local.COLLECTION_PERSONAL_TITLES_HOMOLOGATED) return
+        val access = personalCollections ?: return
+        val picker = _state.value.personalCollectionPicker ?: return
+        val session = collectionCreationSession ?: return
+        if (picker.pending || picker.failed || !picker.creationReady || access.owner() != picker.owner ||
+            (collectionId != null && picker.creationTargets.none { it.first == collectionId })) return
+        val pending = picker.copy(pending=true,failed=false,confirmedEdit=null,confirmedAutomaticEdit=null,creationReady=false)
+        collectionCreationSession = null
+        _state.update { it.copy(personalCollectionPicker=pending) }
+        loadPersonalDestinations(pending,create={
+            access.createDestination(picker,session,collectionId,collectionName,folderName) {
+                _state.value.personalCollectionPicker === pending
+            }
+        })
+    }
+
+    fun togglePersonalCollection(destination: com.nuvio.tv.ui.screens.collection.PersonalCollectionDestination) {
+        val picker = _state.value.personalCollectionPicker ?: return
+        if (picker.pending || picker.failed || destination !in picker.destinations) return
+        val pending = picker.copy(pending = true, failed = false, confirmedEdit = null, confirmedAutomaticEdit=null)
+        _state.update { it.copy(personalCollectionPicker = pending) }
+        loadPersonalDestinations(pending, destination)
+    }
+
+    internal fun locatePersonalCollection(destination: com.nuvio.tv.ui.screens.collection.PersonalCollectionDestination):
+        com.nuvio.tv.ui.screens.collection.PersonalCollectionLocation? {
+        if (!com.nuvio.tv.data.local.COLLECTION_PERSONAL_TITLES_HOMOLOGATED) return null
+        val picker = _state.value.personalCollectionPicker ?: return null
+        val request = com.nuvio.tv.ui.screens.collection.personalCollectionLocation(picker,destination,personalCollections?.owner())
+            ?: return null
+        dismiss()
+        return request
+    }
+
+    fun dismissPersonalCollections() {
+        collectionPickerJob?.cancel()
+        collectionPickerJob = null
+        collectionCreationSession = null
+        _state.update { it.copy(personalCollectionPicker = null) }
     }
 
     fun toggleLibrary() {

@@ -89,6 +89,7 @@ import com.nuvio.tv.domain.model.TmdbCollectionMediaType
 import com.nuvio.tv.domain.model.TmdbCollectionSort
 import com.nuvio.tv.domain.model.TmdbCollectionSource
 import com.nuvio.tv.domain.model.TraktCollectionSource
+import com.nuvio.tv.domain.model.ScoutThemeCollectionSource
 import com.nuvio.tv.ui.components.LoadingIndicator
 import com.nuvio.tv.R
 import androidx.compose.ui.res.stringResource
@@ -390,7 +391,7 @@ fun FolderEditorContent(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .clip(RoundedCornerShape(NuvioTheme.radii.md)),
-                                    contentScale = ContentScale.FillBounds
+                                    contentScale = ContentScale.Fit
                                 )
                             }
                         }
@@ -473,7 +474,7 @@ fun FolderEditorContent(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .clip(RoundedCornerShape(NuvioTheme.radii.md)),
-                                contentScale = ContentScale.FillBounds
+                                contentScale = ContentScale.Fit
                             )
                         }
                     }
@@ -653,6 +654,7 @@ fun FolderEditorContent(
                 val addonSource = source as? AddonCatalogCollectionSource
                 val tmdbSource = source as? TmdbCollectionSource
                 val traktSource = source as? TraktCollectionSource
+                val themeSource = source as? ScoutThemeCollectionSource
                 val catalog = addonSource?.let { addon ->
                     uiState.availableCatalogs.find {
                         it.addonId == addon.addonId && catalogTypesMatch(it.type, addon.type) && it.catalogId == addon.catalogId
@@ -698,6 +700,7 @@ fun FolderEditorContent(
                                 text = catalog?.catalogName?.replaceFirstChar { it.uppercase() }
                                     ?: tmdbSource?.title
                                     ?: traktSource?.title
+                                    ?: themeSource?.let { stringResource(R.string.danplus_theme_reference_open) }
                                     ?: addonCatalogInfo?.catalogName?.replaceFirstChar { it.uppercase() }
                                     ?: addonSource?.catalogId
                                     ?: stringResource(R.string.collections_editor_source),
@@ -712,6 +715,7 @@ fun FolderEditorContent(
                                     addonSource != null && addonCatalogInfo != null -> "$addonTypeLabel - ${addonCatalogInfo.addonName}"
                                     tmdbSource != null -> tmdbSourceSubtitle(tmdbSource)
                                     traktSource != null -> traktSourceSubtitle(traktSource)
+                                    themeSource != null -> themeSource.themeId
                                     else -> stringResource(R.string.collections_editor_source)
                                 },
                                 style = MaterialTheme.typography.bodySmall,

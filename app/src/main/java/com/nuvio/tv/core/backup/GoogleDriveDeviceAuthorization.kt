@@ -31,7 +31,15 @@ internal class DriveDeviceTokens(
     val expiresInSeconds: Long
 )
 
-internal class DriveAuthorizationException(val status: Int) : Exception("Drive authorization failed (HTTP $status)")
+internal class DriveAuthorizationException(val status: Int, val oauthError: String? = null) :
+    Exception("Drive authorization failed (HTTP $status)") {
+    companion object {
+        fun safeError(value: String): String? = value.takeIf {
+            it in setOf("invalid_client", "unauthorized_client", "invalid_grant", "invalid_scope",
+                "access_denied", "unsupported_grant_type", "invalid_request", "expired_token")
+        }
+    }
+}
 
 /** The owner supplies the OAuth client privately. This protocol is independent of Play Services. */
 internal class GoogleDriveDeviceAuthorization(
@@ -43,7 +51,8 @@ internal class GoogleDriveDeviceAuthorization(
         val startedAt = monotonicMs()
         val response = api.start(clientId, DRIVE_FILE_SCOPE)
         val body = response.json()
-        if (!response.isSuccessful) throw DriveAuthorizationException(response.code())
+        if (!response.isSuccessful) throw DriveAuthorizationException(response.code(),
+            DriveAuthorizationException.safeError(body.optString("error")))
         val url = body.optString("verification_url").toHttpUrlOrNull()
         require(url != null && url.isHttps && url.host in setOf("google.com", "www.google.com", "accounts.google.com") &&
             url.username.isEmpty() && url.password.isEmpty())
@@ -57,22 +66,26 @@ internal class GoogleDriveDeviceAuthorization(
     }
 
     /** Null means the code expired. Denials and wrong scopes never yield tokens. */
-    suspend fun awaitGrant(clientId: String, clientSecret: String, code: DriveDeviceCode): DriveDeviceTokens? {
+    suspend fun awaitGrant(clientId: String, clientSecret: String, code: DriveDeviceCode,
+        isCurrent: () -> Boolean = { true }): DriveDeviceTokens? {
         require(clientId.isNotBlank() && clientSecret.isNotBlank())
         val remaining = code.expiresAtMs - monotonicMs()
-        if (remaining <= 0) return null
+        if (remaining <= 0 || !isCurrent()) return null
         return withTimeoutOrNull(remaining) {
             var interval = code.intervalMs
             while (true) {
                 delay(interval)
+                if (!isCurrent()) return@withTimeoutOrNull null
                 val response = api.poll(clientId, clientSecret, code.deviceCode, DEVICE_GRANT)
                 val body = response.json()
+                if (!isCurrent()) return@withTimeoutOrNull null
                 if (response.isSuccessful) return@withTimeoutOrNull body.tokens(response.code())
                 when (body.optString("error")) {
                     "authorization_pending" -> Unit
                     "slow_down" -> interval += 5_000L
                     "expired_token" -> return@withTimeoutOrNull null
-                    else -> throw DriveAuthorizationException(response.code())
+                    else -> throw DriveAuthorizationException(response.code(),
+                        DriveAuthorizationException.safeError(body.optString("error")))
                 }
             }
             @Suppress("UNREACHABLE_CODE")
@@ -80,11 +93,12 @@ internal class GoogleDriveDeviceAuthorization(
         }
     }
 
-    suspend fun refresh(clientId: String, refreshToken: String): DriveDeviceTokens {
-        require(clientId.isNotBlank() && refreshToken.isNotBlank())
-        val response = api.refresh(clientId, refreshToken, "refresh_token")
+    suspend fun refresh(clientId: String, clientSecret: String, refreshToken: String): DriveDeviceTokens {
+        require(clientId.isNotBlank() && clientSecret.isNotBlank() && refreshToken.isNotBlank())
+        val response = api.refresh(clientId, clientSecret, refreshToken, "refresh_token")
         val body = response.json()
-        if (!response.isSuccessful) throw DriveAuthorizationException(response.code())
+        if (!response.isSuccessful) throw DriveAuthorizationException(response.code(),
+            DriveAuthorizationException.safeError(body.optString("error")))
         return body.tokens(response.code(), refreshToken)
     }
 
@@ -149,6 +163,7 @@ internal interface DeviceAuthorizationApi {
     @POST("token")
     suspend fun refresh(
         @Field("client_id") clientId: String,
+        @Field("client_secret") clientSecret: String,
         @Field("refresh_token") refreshToken: String,
         @Field("grant_type") grantType: String
     ): Response<ResponseBody>

@@ -54,6 +54,7 @@ class SimklIdResolver @Inject constructor(
     private val animeSeasonCache = ConcurrentHashMap<String, List<AnimeSeasonEntry>>()
 
     suspend fun resolveIds(source: String, id: String, contentTypeHint: String? = null): ResolvedIds? {
+        if (!simklConfig.enabled) return null
         val cacheKey = if (contentTypeHint != null) "$source:$id:$contentTypeHint" else "$source:$id"
         idsCache[cacheKey]?.let { return it }
         if (clientId.isBlank()) return null
@@ -85,6 +86,7 @@ class SimklIdResolver @Inject constructor(
     }
 
     suspend fun getEpisodeMapping(simklId: Long, type: String = "anime"): List<EpisodeMapping> {
+        if (!simklConfig.enabled) return emptyList()
         episodeCache[simklId]?.let { return it }
         if (clientId.isBlank()) return emptyList()
 

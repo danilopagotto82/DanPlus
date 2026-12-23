@@ -51,8 +51,8 @@ class ScoutArtwork @Inject constructor(
                 item.withChosenArt(
                     imdb = imdb,
                     poster = addon?.poster,
-                    background = addon?.background ?: extra?.backdrop,
-                    logo = addon?.logo ?: extra?.logo,
+                    background = scoutArtworkFallback(addon?.background, extra?.backdrop),
+                    logo = scoutArtworkFallback(addon?.logo, extra?.logo),
                     runtime = extra?.runtimeMinutes?.toString(),
                     genres = extra?.genres.orEmpty()
                 ).withCustomPosterUrl(pattern)
@@ -99,6 +99,9 @@ class ScoutArtwork @Inject constructor(
 
     private fun MetaPreview.tmdbNumber(): Int? = id.removePrefix("tmdb:").takeIf { id.startsWith("tmdb:") }?.toIntOrNull()
 }
+
+internal fun scoutArtworkFallback(primary: String?, fallback: String?): String? =
+    primary?.takeIf(String::isNotBlank) ?: fallback?.takeIf(String::isNotBlank)
 
 internal fun MetaPreview.withChosenArt(
     imdb: String?,

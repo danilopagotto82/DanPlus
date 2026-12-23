@@ -64,7 +64,8 @@ fun LoadingOverlay(
     filename: String? = null,
     progress: Float? = null,
     modifier: Modifier = Modifier,
-    previewStatus: String? = null
+    previewStatus: String? = null,
+    selectionContent: (@Composable () -> Unit)? = null
 ) {
     AnimatedVisibility(
         visible = visible,
@@ -99,8 +100,7 @@ fun LoadingOverlay(
             val wide = maxWidth >= 600.dp
             val sideInset = if (wide) 58.dp else 24.dp
             val bottomInset = if (maxHeight >= 380.dp) 48.dp else 22.dp
-            Image(
-                painter = painterResource(R.drawable.danplus_startup_logo),
+            com.nuvio.tv.ui.components.BrandWordmark(
                 contentDescription = stringResource(R.string.app_name),
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
@@ -140,30 +140,34 @@ fun LoadingOverlay(
                         )
                     }
                 }
-                PlaybackLoadingBar(progress)
-                Text(
-                    text = message?.takeIf { it.isNotBlank() } ?: stringResource(R.string.danplus_loading_preparing),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = LoadingText,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                previewStatus?.let {
+                if (selectionContent != null) {
+                    selectionContent()
+                } else {
+                    PlaybackLoadingBar(progress)
                     Text(
-                        text = it, style = MaterialTheme.typography.labelMedium,
-                        color = LoadingGold, maxLines = 1, overflow = TextOverflow.Ellipsis
-                    )
-                }
-                val source = sourceLine?.takeIf { it.isNotBlank() }
-                    ?: filename?.takeIf { it.isNotBlank() }
-                if (source != null) {
-                    Text(
-                        text = source,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = LoadingText.copy(alpha = 0.7f),
-                        maxLines = 1,
+                        text = message?.takeIf { it.isNotBlank() } ?: stringResource(R.string.danplus_loading_preparing),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = LoadingText,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                    previewStatus?.let {
+                        Text(
+                            text = it, style = MaterialTheme.typography.labelMedium,
+                            color = LoadingGold, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    val source = sourceLine?.takeIf { it.isNotBlank() }
+                        ?: filename?.takeIf { it.isNotBlank() }
+                    if (source != null) {
+                        Text(
+                            text = source,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = LoadingText.copy(alpha = 0.7f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }

@@ -62,4 +62,10 @@ class ThumbSourcePolicyTest {
         assertFalse(handsPlayerBackOnRestart(failed to false, null, onMpv = false))
         assertFalse(handsPlayerBackOnRestart(failed to false, failed, onMpv = true))
     }
+    @Test fun adaptiveMimeParametersCannotDisguiseSegmentedSources() {
+        assertFalse(isThumbnailSource("https://media.example.com/play/abc", "application/dash+xml; charset=UTF-8"))
+        assertFalse(isThumbnailSource("https://media.example.com/play/abc", " Application/X-MPEGURL ; charset=UTF-8 "))
+        assertFalse(isThumbnailSource("https://media.example.com/play/abc", "application/vnd.ms-sstr+xml; version=1"))
+        assertTrue(isThumbnailSource("https://media.example.com/play/abc", "video/x-matroska; charset=UTF-8"))
+    }
 }

@@ -15,6 +15,14 @@ import org.junit.Test
 class SourceFailoverSelectionTest {
     private val key = "series|tt1:1:2|1|2"
 
+    @Test fun resolvedLinkCannotOverrideAnExplicitEpisodeMismatch() {
+        val source = stream(url = "https://cdn.example/show", clientResolve = torboxResolve())
+        assertTrue(SourceFailoverSelection.matchesEpisode(source, 1, 2))
+        assertFalse(SourceFailoverSelection.matchesEpisode(source, 2, 2))
+        assertFalse(SourceFailoverSelection.matchesEpisode(source, 1, 3))
+        assertFalse(SourceFailoverSelection.isAutoFailoverPlayable(source, 1, 3))
+    }
+
     private fun stream(
         url: String? = null,
         infoHash: String? = null,

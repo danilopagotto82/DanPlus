@@ -40,8 +40,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -107,11 +111,50 @@ fun FormatCheckScreen(onBackPress: () -> Unit) {
     val context = LocalContext.current
     val saved by remember { FormatCheckStore.results(context) }.collectAsState(initial = null)
     val runState by FormatCheckSession.state.collectAsState()
+    val deepReturnPending by FormatCheckSession.deepReturnPending.collectAsState()
+    var deepAutoStarted by remember { mutableStateOf(false) }
     var page by remember { mutableStateOf<FormatCheckPage?>(null) }
     val shown = page ?: if (saved != null) FormatCheckPage.RESULTS else FormatCheckPage.START
     val running = runState is FormatCheckRunState.Preparing || runState is FormatCheckRunState.Playing
-    BackHandler(enabled = !running && saved != null && shown != FormatCheckPage.RESULTS) { page = FormatCheckPage.RESULTS }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            // ON_DESTROY only fires when FormatCheckScreen itself is popped/destroyed,
+            // never when covered by Screen.Player during playback or after completion cleared pending.
+            if (event == Lifecycle.Event.ON_DESTROY && FormatCheckSession.deepReturnPending.value) {
+                FormatCheckSession.cancelDeepAssessmentHandoff()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    BackHandler(enabled = !running && deepReturnPending) {
+        FormatCheckSession.cancelDeepAssessmentHandoff()
+        onBackPress()
+    }
+    BackHandler(enabled = !running && !deepReturnPending && saved != null && shown != FormatCheckPage.RESULTS) { page = FormatCheckPage.RESULTS }
     LaunchedEffect(running) { if (running) page = null }
+    LaunchedEffect(deepReturnPending, running) {
+        if (!deepReturnPending || running || deepAutoStarted) return@LaunchedEffect
+        deepAutoStarted = true
+        val fp = formatAssessmentFingerprint(context)
+        val route = AudioOutputRouteDetector.detect(context)?.key
+        val currentSaved = FormatCheckStore.results(context).first()
+        val compatible = currentSaved?.takeIf {
+            it.withTvAnswers && fp != null && route != null &&
+                it.assessmentFingerprint == fp && it.audioRouteKey == route
+        }
+        if (compatible != null && FormatCheckSession.isCompleteFor(compatible, fp, route)) {
+            if (FormatCheckSession.completeDeepAssessment(compatible)) onBackPress()
+        } else {
+            val missing = if (compatible != null) {
+                FormatCheckCatalog.clips.map { it.id }.filter { id ->
+                    compatible.results.none { row -> row.clipId == id && row.verdict != FormatVerdict.NOT_TESTED }
+                }.toSet()
+            } else emptySet()
+            FormatCheckSession.requestStart(FormatCheckMode.FULL, missing.takeIf { it.isNotEmpty() })
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize().background(NuvioTheme.colors.Background)) {
         // Between clips this page shows behind the run panel; the last run's results would read as this one's.
@@ -1006,6 +1049,16 @@ private suspend fun currentCheckSettings(context: Context): FormatCheckSettings 
     )
 }
 
+/** Test evidence is scoped to the local connection, profile and relevant player settings. */
+internal suspend fun formatAssessmentFingerprint(context: Context): String? {
+    val route = com.nuvio.tv.core.assessment.AssessmentAudioInstallation.routeFingerprint(context) ?: return null
+    val profile = assessmentDataStore(context).activeProfileId
+    val settings = currentCheckSettings(context)
+    val raw = "$route|$profile|$settings"
+    return java.security.MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
+}
+
 private suspend fun runFormatCheck(context: Context, nav: NavController, start: FormatCheckStart) {
     val mode = start.mode
     val clips = FormatCheckCatalog.clips.filter { start.only == null || it.id in start.only }
@@ -1026,11 +1079,28 @@ private suspend fun runFormatCheck(context: Context, nav: NavController, start: 
     val results = mutableListOf<ClipResult>()
     val settings = currentCheckSettings(context)
     val closedAppLastRun = runCatching { FormatCheckStore.runningClip(context) }.getOrNull()
+    val initialRoute = AudioOutputRouteDetector.detect(context)?.key
+    val initialFingerprint = formatAssessmentFingerprint(context)
+    val earlier = FormatCheckStore.results(context).first()
+    val reusable = earlier?.takeIf { start.only != null && initialRoute != null &&
+        initialFingerprint != null && it.assessmentFingerprint == initialFingerprint &&
+        it.audioRouteKey == initialRoute && it.withTvAnswers == (mode == FormatCheckMode.FULL) }
+    fun checkpoint(): SavedFormatCheck {
+        val merged = if (reusable == null) results.toList() else FormatCheckRetest.merge(reusable.results, results)
+        val tested = merged.map { it.clipId }.toSet()
+        return SavedFormatCheck(System.currentTimeMillis(), mode == FormatCheckMode.FULL, initialRoute,
+            merged + FormatCheckCatalog.clips.filter { it.id !in tested }.map { ClipResult(it.id, FormatVerdict.NOT_TESTED) },
+            initialFingerprint)
+    }
+    suspend fun routeCurrent() = AudioOutputRouteDetector.detect(context)?.key == initialRoute &&
+        (initialFingerprint == null || formatAssessmentFingerprint(context) == initialFingerprint)
     try {
         for ((index, clip) in clips.withIndex()) {
+            if (!routeCurrent()) break
             if (clip.id == closedAppLastRun) {
                 results += FormatCheckVerdicts.skippedAfterAppClosed(clip.id)
-                FormatCheckSession.noteResult(clip.id, FormatVerdict.FAILED)
+                FormatCheckSession.noteResult(clip.id, FormatVerdict.NOT_TESTED)
+                FormatCheckStore.savePartialResults(context, checkpoint())
                 continue
             }
             runCatching { FormatCheckStore.setRunningClip(context, clip.id) }
@@ -1039,8 +1109,11 @@ private suspend fun runFormatCheck(context: Context, nav: NavController, start: 
             if (result.verdict == FormatVerdict.FAILED) {
                 result = playClip(nav, server, mode, clip, index, clips.size, settings) ?: break
             }
+            if (!routeCurrent()) break
             results += result.copy(settingNotes = FormatCheckSettingNotes.forClip(clip, settings))
             FormatCheckSession.noteResult(clip.id, result.verdict)
+            FormatCheckStore.savePartialResults(context, checkpoint())
+            FormatCheckStore.setRunningClip(context, null)
         }
     } finally {
         FormatCheckSession.setState(FormatCheckRunState.Idle)
@@ -1050,27 +1123,16 @@ private suspend fun runFormatCheck(context: Context, nav: NavController, start: 
         nav.popBackStack(Screen.FormatCheck.route, inclusive = false)
         withContext(NonCancellable) { runCatching { FormatCheckStore.setRunningClip(context, null) } }
     }
-    val earlier = FormatCheckStore.results(context).first()
-    if (start.only != null && earlier != null) {
-        if (results.isEmpty()) return
-        FormatCheckStore.saveResults(
-            context,
-            earlier.copy(atMs = System.currentTimeMillis(), results = FormatCheckRetest.merge(earlier.results, results))
-        )
-        return
+    if (results.isEmpty()) return
+    val saved = checkpoint()
+    if (routeCurrent() && results.size == clips.size && saved.results.none { it.verdict == FormatVerdict.NOT_TESTED }) {
+        FormatCheckStore.saveResults(context, saved)
+        if (FormatCheckSession.deepReturnPending.value && FormatCheckSession.completeDeepAssessment(saved)) {
+            nav.popBackStack(Screen.FormatCheck.route, inclusive = true)
+        }
+    } else {
+        FormatCheckStore.savePartialResults(context, saved)
     }
-    if (results.size < clips.size && earlier != null) return
-    val tested = results.map { it.clipId }.toSet()
-    val all = results + FormatCheckCatalog.clips.filter { it.id !in tested }.map { ClipResult(it.id, FormatVerdict.NOT_TESTED) }
-    FormatCheckStore.saveResults(
-        context,
-        SavedFormatCheck(
-            atMs = System.currentTimeMillis(),
-            withTvAnswers = mode == FormatCheckMode.FULL,
-            audioRouteKey = AudioOutputRouteDetector.detect(context)?.key,
-            results = all
-        )
-    )
 }
 
 /** Null means the person left the player, which stops the run. */

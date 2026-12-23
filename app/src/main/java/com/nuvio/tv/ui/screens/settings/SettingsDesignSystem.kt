@@ -685,6 +685,7 @@ internal fun SettingsGroupCard(
     modifier: Modifier = Modifier,
     title: String? = null,
     subtitle: String? = null,
+    signatureAccent: Color = Color(0xFFD4AF37),
     content: @Composable ColumnScope.() -> Unit
 ) {
     val v2 = LocalV2Appearance.current
@@ -698,9 +699,7 @@ internal fun SettingsGroupCard(
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             if (!title.isNullOrBlank()) {
-                Text(title, style = MaterialTheme.typography.labelMedium,
-                    letterSpacing = 1.4.sp, color = NuvioTheme.colors.TextTertiary,
-                    modifier = Modifier.padding(start = 14.dp))
+                SettingsSignatureHeading(title, accent = signatureAccent)
             }
             if (!subtitle.isNullOrBlank()) {
                 Text(subtitle, style = MaterialTheme.typography.bodySmall,
@@ -719,13 +718,7 @@ internal fun SettingsGroupCard(
             verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm)
         ) {
             if (!title.isNullOrBlank()) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.labelMedium,
-                    letterSpacing = 1.2.sp,
-                    color = NuvioTheme.colors.TextTertiary,
-                    modifier = Modifier.padding(start = NuvioTheme.spacing.lg)
-                )
+                SettingsSignatureHeading(title, accent = signatureAccent)
             }
             if (!subtitle.isNullOrBlank()) {
                 Text(
@@ -761,11 +754,7 @@ internal fun SettingsGroupCard(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (!title.isNullOrBlank()) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = NuvioTheme.colors.TextPrimary
-                )
+                SettingsSignatureHeading(title, accent = signatureAccent)
             }
             if (!subtitle.isNullOrBlank()) {
                 Text(
@@ -898,7 +887,9 @@ internal fun SettingsActionRow(
     valueColor: Color = NuvioTheme.colors.TextSecondary,
     annotatedTitle: AnnotatedString? = null,
     jumpAnchor: Boolean = true,
-    annotatedValue: AnnotatedString? = null
+    annotatedValue: AnnotatedString? = null,
+    @androidx.annotation.DrawableRes leadingDrawableRes: Int? = null,
+    signatureAccent: Color? = null
 ) {
     val contentAlpha = if (enabled) 1f else 0.4f
     var isFocused by remember { mutableStateOf(false) }
@@ -922,7 +913,10 @@ internal fun SettingsActionRow(
                     if (nowFocused) onFocused()
                 }
             },
-        colors = settingsRowColors(),
+        colors = if (signatureAccent == null) settingsRowColors() else CardDefaults.colors(
+            containerColor = signatureAccent.copy(alpha = 0.09f),
+            focusedContainerColor = if (isFlatSettingsStyle()) settingsFocusFillColor() else NuvioTheme.colors.Background
+        ),
         border = settingsRowBorder(contentAlpha, shape ?: settingsRowShape()),
         shape = CardDefaults.shape(shape ?: settingsRowShape()),
         scale = CardDefaults.scale(focusedScale = 1f, pressedScale = 1f)
@@ -941,6 +935,14 @@ internal fun SettingsActionRow(
                     modifier = Modifier
                         .size(leadingArtworkSize)
                         .alpha(contentAlpha),
+                    contentScale = ContentScale.Fit
+                )
+                Spacer(modifier = Modifier.width(NuvioTheme.spacing.lg))
+            } else if (leadingDrawableRes != null) {
+                Image(
+                    painter = androidx.compose.ui.res.painterResource(leadingDrawableRes),
+                    contentDescription = null,
+                    modifier = Modifier.size(leadingArtworkSize).alpha(contentAlpha),
                     contentScale = ContentScale.Fit
                 )
                 Spacer(modifier = Modifier.width(NuvioTheme.spacing.lg))
@@ -987,7 +989,7 @@ internal fun SettingsActionRow(
                 Spacer(modifier = Modifier.width(10.dp))
                 Text(
                     text = annotatedValue ?: AnnotatedString(value.orEmpty()),
-                    style = MaterialTheme.typography.labelLarge,
+                    style = if (signatureAccent != null) MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold) else MaterialTheme.typography.labelLarge,
                     color = valueColor.copy(alpha = contentAlpha),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

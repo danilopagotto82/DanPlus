@@ -36,6 +36,7 @@ import com.nuvio.tv.domain.model.WatchProgress
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -471,6 +472,7 @@ internal fun PlayerRuntimeController.startProgressUpdates() {
                         playerReportsLive = view.isLiveStreamNow() || mpvDurationGrowth.grew,
                         isPlaying = playingForWatchClock
                     )
+                    observeReplayMpv(view, pos, playerDuration, playingForWatchClock)
                     recordMpvSample(pos, cacheAheadMs, playingNow, cacheBuffering)
                     // Prefer the largest known duration; MPV can report a shorter one transiently.
                     // The playerDuration check stays: lastKnownDuration can still hold the previous
@@ -537,21 +539,33 @@ internal fun PlayerRuntimeController.startProgressUpdates() {
                     lastKnownDuration = playerDuration
                 }
                 // Placeholder duration backstop. Content-length was judged at READY;
-                // here the decoded duration is trustworthy. Guarded on a blank error so
-                // it fires once -- the reject sets error, and every later tick short-circuits.
+                // A previous file may have left a longer duration in the timeline.
+                // Check the current player and never publish a rejected clip as progress.
+                if (placeholderRejectedForCurrentStream) return@let
                 if (hasRenderedFirstFrame && _uiState.value.error.isNullOrBlank()) {
                     val placeholderDurationVerdict = PlaceholderStreamPolicy.evaluate(
                         contentLengthBytes = null,
-                        durationMs = getEffectiveDuration(pos),
+                        durationMs = playerDuration.takeIf { it > 0L } ?: getEffectiveDuration(pos),
                         expectedRuntimeMs = expectedRuntimeMinutes?.let { it * 60_000L }
                     )
                     if (discPlaybackSession?.feature == null && placeholderDurationVerdict is PlaceholderStreamPolicy.Verdict.Reject &&
                         placeholderDurationVerdict.reason == PlaceholderStreamPolicy.Reason.ImplausibleDuration
                     ) {
                         rejectPlaceholderStream(placeholderDurationVerdict)
+                        return@let
+                    }
+                    if ((sourceFailoverWindow != null || sourceSwitchStartPositionMs != null) &&
+                        discPlaybackSession == null && _exoPlayer === player && feedbackOwnerCurrent() &&
+                        PlayerStartupPlaybackPolicy.acceptsRecoveryFrame(hasRenderedFirstFrame, tunneledFirstFrameAssumed,
+                            isPlaceholderPlayback(), playerDuration, player.isPlaying && pos > (sourceSwitchStartPositionMs ?: 0L))) {
+                        tunneledFirstFrameAssumed = false
+                        sourceSwitchStartPositionMs = null
+                        finishSourceFailover()
+                        _uiState.update { it.copy(showLoadingOverlay = false, loadingMessage = null) }
                     }
                 }
 
+                observeReplayExo(player, pos, playerDuration)
                 val displayPosition = previewDisplayPosition() ?: pos
                 publishPlaybackTimeline(
                     currentPosition = displayPosition,
@@ -1204,7 +1218,21 @@ emitCompletionScrobble(progressPercent = 99.5f)
  * fatal player error is shown. Callers should also clear [PlayerUiState.playbackEnded]
  * and [PlayerUiState.postPlayMode] in the same state update as the error message.
  */
+internal fun PlayerRuntimeController.cancelCinemaEpisodeLoad() {
+    if (!hasCinemaRoute) return
+    if (episodeStreamsJob?.isActive == true || _uiState.value.postPlayMode is PostPlayMode.AutoPlay)
+        cinemaCancelledNextVideoId = nextEpisodeVideo?.id
+    if (episodeStreamsJob?.isActive == true) episodeStreamsCacheRequestKey = null
+    episodeStreamsScope?.cancel()
+    episodeStreamsScope = null
+    episodeStreamsJob = null
+    episodeStreamsActiveRequestKey = null
+    episodeStreamsAdvanceSignal = null
+    _uiState.update { it.copy(postPlayMode = null, isLoadingEpisodeStreams = false) }
+}
+
 internal fun PlayerRuntimeController.cancelNextEpisodeAutoPlayOnFatalError() {
+    cancelCinemaEpisodeLoad()
     nextEpisodeAutoPlayJob?.cancel()
     nextEpisodeAutoPlayJob = null
     stillWatchingPromptJob?.cancel()
@@ -1234,6 +1262,7 @@ internal fun PlayerRuntimeController.currentWatchProgress(
 )
 
 internal fun PlayerRuntimeController.saveWatchProgressInternal(position: Long, duration: Long, syncRemote: Boolean = true) {
+    if (!allowsSharedTimeline) return
     if (isPlayingDiscExtra) return
     if (contentType.equals("cloud", ignoreCase = true)) {
         saveCloudLibraryProgress(position, duration, completed = false)
@@ -1353,6 +1382,7 @@ internal fun PlayerRuntimeController.refreshScrobbleItem() {
 }
 
 internal fun PlayerRuntimeController.buildScrobbleItem(): TrackingMediaReference? {
+    if (!allowsSharedTimeline) return null
     val rawContentId = contentId ?: return null
     val isServerItem = ServerItemRef.isServerId(rawContentId)
     val parentMetaId = if (isServerItem) serverImdbId(rawContentId) ?: return null else rawContentId
@@ -2471,6 +2501,7 @@ fun PlayerRuntimeController.onEvent(
         PlayerEvent.OnNextChapter -> jumpChapter(forward = true)
         PlayerEvent.OnPreviousChapter -> jumpChapter(forward = false)
         PlayerEvent.OnBackFromEpisodeStreams -> {
+            cancelCinemaEpisodeLoad()
             _uiState.update {
                 it.copy(
                     showEpisodeStreams = false,
@@ -2624,6 +2655,8 @@ fun PlayerRuntimeController.onEvent(
             playNextEpisode(userInitiated = true)
         }
         PlayerEvent.OnDismissNextEpisodeCard -> {
+            if (hasCinemaRoute) cinemaCancelledNextVideoId = nextEpisodeVideo?.id
+            cancelCinemaEpisodeLoad()
             nextEpisodeAutoPlayJob?.cancel()
             nextEpisodeAutoPlayJob = null
             _uiState.update {
@@ -3316,3 +3349,202 @@ private fun PlayerRuntimeController.autoSpeedupKeeper(): com.nuvio.tv.core.playe
 }
 
 private const val FULL_MARGIN_BYTES = 2 * 1024 * 1024
+
+/** In-memory only; never persist stream URL or player references. */
+internal class ReplayExoObservation(
+    val player: androidx.media3.exoplayer.ExoPlayer,
+    val generation: Long,
+    val contentId: String,
+    val videoId: String?,
+    val season: Int?,
+    val episode: Int?,
+    val source: String,
+    val mediaIdentity: String?,
+    val evidence: com.nuvio.tv.core.scout.ReplayPlaybackEvidence
+) {
+    val continuation = ReplayContinuationAdmission()
+}
+
+internal class ReplayContinuationAdmission {
+    var checked = false
+    var loading = false
+    var saved: com.nuvio.tv.core.scout.ReplayPlaybackEvidence.Continuation? = null
+    var lastPersistMs = -1L
+
+    // Do not feed a pre-admission, duration-unknown sample into the terminal evidence guard.
+    fun acceptsSample(playing: Boolean, durationMs: Long): Boolean =
+        checked || (playing && durationMs > 0L)
+}
+private fun PlayerRuntimeController.admitReplayContinuation(
+    admission: ReplayContinuationAdmission,
+    evidence: com.nuvio.tv.core.scout.ReplayPlaybackEvidence,
+    mediaIdentity: String?, position: Long, duration: Long, playing: Boolean,
+    stillCurrent: () -> Boolean
+): Boolean {
+    if (!admission.acceptsSample(playing, duration)) return false
+    if (!admission.checked && playing && duration > 0L) {
+        admission.checked = true
+        val mayResume = !navigationArgs.startFromBeginning && mediaIdentity != null && position > 2000L
+        admission.loading = mayResume
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            val saved = takeReplayContinuation()
+            if (mayResume && stillCurrent()) admission.saved = saved
+            admission.loading = false
+        }
+    }
+    if (admission.loading) return false
+    if (playing && duration > 0L) {
+        val saved = admission.saved
+        admission.saved = null
+        if (saved != null && mediaIdentity != null)
+            evidence.resumeFrom(saved, mediaIdentity, position, duration, 15000L)
+    }
+    return true
+}
+private fun PlayerRuntimeController.persistReplayCheckpoint(
+    admission: ReplayContinuationAdmission,
+    evidence: com.nuvio.tv.core.scout.ReplayPlaybackEvidence,
+    mediaIdentity: String?, now: Long
+) {
+    if (mediaIdentity == null || isPlaceholderPlayback() || admission.loading ||
+        (admission.lastPersistMs >= 0L && now - admission.lastPersistMs < 10000L)) return
+    val checkpoint = evidence.checkpoint(mediaIdentity) ?: return
+    admission.lastPersistMs = now
+    retainReplayContinuation(checkpoint)
+}
+
+private fun PlayerRuntimeController.replayMediaIdentity(): String? {
+    if (!isTorrentStream) return null
+    val stream = torrentService.state.value as? com.nuvio.tv.core.torrent.TorrentState.Streaming ?: return null
+    return stream.replayFileIdentity?.takeIf { stream.localUrl == currentStreamUrl }
+}
+
+internal fun PlayerRuntimeController.beginReplayExo(player: androidx.media3.exoplayer.ExoPlayer, generation: Long) {
+    replayObservation = null
+    val owner = replayOwner ?: return
+    if (!replayOwnerCurrent() || !feedbackOwnerCurrent() || !allowsSharedTimeline || isPlayingDiscExtra) return
+    val id = contentId?.takeIf { it.isNotBlank() } ?: return
+    val movie = contentType == "movie"
+    if (!movie && contentType !in listOf("series", "tv")) return
+    if (movie && (currentSeason != null || currentEpisode != null)) return
+    if (!movie && (currentSeason == null || currentEpisode == null || currentVideoId.isNullOrBlank())) return
+    replayObservation = ReplayExoObservation(player, generation, id, currentVideoId, currentSeason, currentEpisode,
+        currentStreamUrl, replayMediaIdentity(),
+        com.nuvio.tv.core.scout.ReplayPlaybackEvidence(owner, id, movie, currentSeason, currentEpisode))
+}
+private fun PlayerRuntimeController.replayObservationCurrent(obs: ReplayExoObservation, player: androidx.media3.exoplayer.ExoPlayer): Boolean =
+    obs.player === player && _exoPlayer === player && obs.generation == playbackRecoveryGate.generation &&
+        obs.contentId == contentId && obs.videoId == currentVideoId && obs.season == currentSeason &&
+        obs.episode == currentEpisode && obs.source == currentStreamUrl &&
+        obs.mediaIdentity == replayMediaIdentity() && feedbackOwnerCurrent() && replayOwnerCurrent() &&
+        allowsSharedTimeline && !isPlayingDiscExtra && !isReleasingPlayer && !player.isCurrentMediaItemLive &&
+        !_playbackTimeline.value.isLive && _uiState.value.error.isNullOrBlank()
+
+internal fun PlayerRuntimeController.observeReplayExo(player: androidx.media3.exoplayer.ExoPlayer, pos: Long, duration: Long) {
+    val obs = replayObservation ?: return
+    if (!replayObservationCurrent(obs, player)) { obs.evidence.invalidate(); return }
+    if (!hasRenderedFirstFrame) return
+    if (!admitReplayContinuation(obs.continuation, obs.evidence, obs.mediaIdentity,
+            pos, duration, player.isPlaying) { replayObservation === obs && replayObservationCurrent(obs, player) }) return
+    val now = android.os.SystemClock.elapsedRealtime()
+    obs.evidence.sample(pos, duration, now, player.isPlaying, player.playbackParameters.speed)
+    if (player.isPlaying) persistReplayCheckpoint(obs.continuation, obs.evidence, obs.mediaIdentity, now)
+}
+
+internal fun PlayerRuntimeController.finishReplayExo(player: androidx.media3.exoplayer.ExoPlayer) {
+    val obs = replayObservation ?: return
+    if (!replayObservationCurrent(obs, player) || player.playbackState != Player.STATE_ENDED ||
+        isPlaceholderPlayback() || !shouldTreatAsNaturalPlaybackCompletion(hasRenderedFirstFrame,
+            !_uiState.value.error.isNullOrBlank(), player.duration)) return
+    val event = obs.evidence.finish(player.currentPosition, player.duration, System.currentTimeMillis()) ?: return
+    // Clear before enqueue; only one event from this observed opening.
+    replayObservation = null
+    saveReplayEvent(event)
+}
+
+/** Native MPV observation is separate from Exo and bound to one native entry. */
+internal class ReplayMpvObservation(
+    val view: NuvioMpvSurfaceView,
+    val identity: com.nuvio.tv.core.scout.ReplayMpvIdentity,
+    val content: String,
+    val video: String?,
+    val season: Int?,
+    val episode: Int?,
+    val source: String,
+    val mediaIdentity: String?,
+    val evidence: com.nuvio.tv.core.scout.ReplayPlaybackEvidence
+) {
+    val continuation = ReplayContinuationAdmission()
+}
+
+internal fun PlayerRuntimeController.beginReplayMpv(entry: Long?) {
+    replayMpvObservation = null
+    val owner = replayOwner ?: return
+    val view = mpvView ?: return
+    if (entry == null || !isUsingMpvEngine() || !replayOwnerCurrent() || !feedbackOwnerCurrent() ||
+        !allowsSharedTimeline || isPlayingDiscExtra || currentStreamUrl.isBlank()) return
+    val id = contentId?.takeIf { it.isNotBlank() } ?: return
+    val movie = contentType == "movie"
+    if (!movie && contentType !in listOf("series", "tv")) return
+    if (movie && (currentSeason != null || currentEpisode != null)) return
+    if (!movie && (currentSeason == null || currentEpisode == null || currentVideoId.isNullOrBlank())) return
+    replayMpvObservation = ReplayMpvObservation(view,
+        com.nuvio.tv.core.scout.ReplayMpvIdentity(mpvEventRelayEpoch, playbackRecoveryGate.generation, entry),
+        id, currentVideoId, currentSeason, currentEpisode, currentStreamUrl, replayMediaIdentity(),
+        com.nuvio.tv.core.scout.ReplayPlaybackEvidence(owner, id, movie, currentSeason, currentEpisode))
+}
+
+private fun PlayerRuntimeController.replayMpvCurrent(obs: ReplayMpvObservation): Boolean =
+    isUsingMpvEngine() && mpvView === obs.view &&
+        obs.identity.matches(mpvEventRelayEpoch, playbackRecoveryGate.generation, mpvActivePlaylistEntryId) &&
+        obs.content == contentId && obs.video == currentVideoId && obs.season == currentSeason &&
+        obs.episode == currentEpisode && obs.source == currentStreamUrl &&
+        obs.mediaIdentity == replayMediaIdentity() && replayOwnerCurrent() && feedbackOwnerCurrent() && allowsSharedTimeline && !isPlayingDiscExtra &&
+        !isReleasingPlayer && !_playbackTimeline.value.isLive && _uiState.value.error.isNullOrBlank()
+
+internal fun PlayerRuntimeController.observeReplayMpv(view: NuvioMpvSurfaceView, pos: Long, duration: Long, playing: Boolean) {
+    val obs = replayMpvObservation ?: return
+    if (!replayMpvCurrent(obs) || obs.view !== view || view.isLiveStreamNow() ||
+        mpvLastFileError != null || isMpvHttpErrorFresh(mpvLastHttpErrorAtMs, android.os.SystemClock.elapsedRealtime())) {
+        obs.evidence.invalidate(); return
+    }
+    if (!view.isPositionFromRequestedMedia() || !hasRenderedFirstFrame) return
+    if (view.isSeekingNow()) { obs.evidence.discontinuity(); return }
+    val speed = view.mpv.getPropertyDouble("speed")?.toFloat() ?: return
+    if (!admitReplayContinuation(obs.continuation, obs.evidence, obs.mediaIdentity,
+            pos, duration, playing) { replayMpvObservation === obs && replayMpvCurrent(obs) }) return
+    val now = android.os.SystemClock.elapsedRealtime()
+    obs.evidence.sample(pos, duration, now, playing, speed)
+    if (playing) persistReplayCheckpoint(obs.continuation, obs.evidence, obs.mediaIdentity, now)
+}
+
+internal fun PlayerRuntimeController.retainCurrentReplayObservation() {
+    if (!hasRenderedFirstFrame || isPlaceholderPlayback() || !replayOwnerCurrent()) return
+    replayObservation?.let { obs ->
+        if (obs.mediaIdentity != null && replayObservationCurrent(obs, obs.player))
+            obs.evidence.checkpoint(obs.mediaIdentity)?.let(retainReplayContinuation)
+    }
+    replayMpvObservation?.let { obs ->
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (obs.mediaIdentity != null && replayMpvCurrent(obs) && !obs.view.isSeekingNow() &&
+            !obs.view.isLiveStreamNow() && mpvLastFileError == null &&
+            !isMpvHttpErrorFresh(mpvLastHttpErrorAtMs, now))
+            obs.evidence.checkpoint(obs.mediaIdentity)?.let(retainReplayContinuation)
+    }
+}
+
+internal fun PlayerRuntimeController.finishReplayMpv(event: MpvEndFile) {
+    val obs = replayMpvObservation ?: return
+    if (event.playlistEntryId != obs.identity.entry) {
+        if (event.playlistEntryId == null) replayMpvObservation = null
+        return
+    }
+    replayMpvObservation = null
+    val now = android.os.SystemClock.elapsedRealtime()
+    if (!obs.identity.exactEof(event.reason, event.playlistEntryId, event.fileError) ||
+        !replayMpvCurrent(obs) || !hasRenderedFirstFrame || isPlaceholderPlayback() ||
+        mpvLastFileError != null || isMpvHttpErrorFresh(mpvLastHttpErrorAtMs, now) ||
+        obs.view.isLiveStreamNow() || obs.view.isSeekingNow()) return
+    val saved = obs.evidence.finishObservedEof(now, System.currentTimeMillis()) ?: return
+    saveReplayEvent(saved)
+}

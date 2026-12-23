@@ -166,7 +166,8 @@ class ScoutPicksBuilder @Inject constructor(
         val limited = scoutLimitDuplicates(ranked, all)
         val ordered = scoutAddStretch(limited, all, vector).take(POOL).map { scoutWithReason(it, all[it.key], vector, frequency) }
         if (!isCurrent()) return null
-        val picked = ai.get().sort(ordered, now, profileId, isCurrent)
+        // Signature Essencial: keep the locally ranked recommendations independent of an external AI service.
+        val picked = ordered
         if (!isCurrent()) return null
 
         val groups = scoutTasteGroups(items)

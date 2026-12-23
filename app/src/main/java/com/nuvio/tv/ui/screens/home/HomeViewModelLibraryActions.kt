@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 
 internal fun HomeViewModel.observeLibraryState() {
     viewModelScope.launch {
@@ -340,6 +341,35 @@ fun HomeViewModel.togglePosterMovieWatched(item: MetaPreview) {
             state.copy(movieWatchedPending = state.movieWatchedPending - statusKey)
         }
     }
+}
+
+internal suspend fun HomeViewModel.signatureToggleLibrary(
+    owner: HomeSignatureReactionOwner, item: MetaPreview, addonBaseUrl: String, expected: Boolean
+): Boolean = profileManager.selectionMutex.withLock {
+    if (signatureReactionOwner() != owner || profileManager.savedActiveProfileId() != owner.profileId ||
+        libraryRepository.sourceMode.first() != LibrarySourceMode.LOCAL) return@withLock false
+    val actual = libraryRepository.isInLibrary(item.id, item.apiType).first()
+    if (actual != expected || signatureReactionOwner() != owner) return@withLock false
+    libraryRepository.toggleDefault(item.toLibraryEntryInput(addonBaseUrl))
+    signatureReactionOwner() == owner &&
+        libraryRepository.isInLibrary(item.id, item.apiType).first() != expected
+}
+
+internal suspend fun HomeViewModel.signatureToggleWatched(
+    owner: HomeSignatureReactionOwner, item: MetaPreview, expected: Boolean
+): Boolean {
+    if (!item.apiType.equals("movie", ignoreCase = true) || signatureReactionOwner() != owner) return false
+    val actual = watchProgressRepository.isWatched(item.id, videoId = item.imdbId).first()
+    if (actual != expected || signatureReactionOwner() != owner) return false
+    if (actual) {
+        if (!watchProgressRepository.removeMovieFromHistoryOwned(item.id, item.imdbId,
+                owner.profileId, owner.revision, owner.generation)) return false
+    } else {
+        watchProgressRepository.markAsCompleted(buildCompletedMovieProgress(item),
+            profileId = owner.profileId, broadcastTrackingHistory = true)
+    }
+    return signatureReactionOwner() == owner &&
+        watchProgressRepository.isWatched(item.id, videoId = item.imdbId).first() != expected
 }
 
 private fun buildCompletedMovieProgress(item: MetaPreview): WatchProgress {

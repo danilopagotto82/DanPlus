@@ -75,6 +75,9 @@ class ProfileManager @Inject constructor(
     val canCreateProfile: Boolean
         get() = profiles.value.size < MAX_PROFILES
 
+    // Simkl uses the selection lock for short, profile-owned persistence operations.
+    internal val selectionMutex get() = snapshotStorage.lifecycleMutex
+
     suspend fun savedActiveProfileId(): Int = profileDataStore.activeProfileId.first()
 
     suspend fun setActiveProfile(id: Int) = snapshotStorage.lifecycleMutex.withLock {

@@ -10,6 +10,7 @@ import com.nuvio.tv.ui.v2.components.nuvioV2Focus
 import com.nuvio.tv.ui.v2.components.GlassRole
 import com.nuvio.tv.ui.theme.NuvioTheme
 import com.nuvio.tv.ui.screens.home.HeroBackdropState
+import com.nuvio.tv.ui.screens.detail.requestFocusAfterFrames
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -44,6 +45,7 @@ import com.nuvio.tv.ui.theme.NuvioColors
 fun DiscoverScreen(
     viewModel: SearchViewModel = hiltViewModel(),
     showBuiltInHeader: Boolean = true,
+    onCinemaThemes: (() -> Unit)? = null,
     onNavigateToDetail: (String, String, String) -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -61,6 +63,14 @@ fun DiscoverScreen(
     var discoverFocusedItemIndex by rememberSaveable { mutableStateOf(0) }
     var restoreDiscoverFocus by rememberSaveable { mutableStateOf(false) }
     var pendingDiscoverRestoreOnResume by rememberSaveable { mutableStateOf(false) }
+    val cinemaThemesFocus = remember { FocusRequester() }
+    val ordemCertaFocus = remember { FocusRequester() }
+    val openOrdemCerta = com.nuvio.tv.ui.screens.ordemcerta.LocalOcOpenEntry.current
+    val ordemCertaEnabled = com.nuvio.tv.core.ordemcerta.ORDEM_CERTA_NATIVE_HOMOLOGATED &&
+        com.nuvio.tv.ui.screens.ordemcerta.LocalOcProtectedSession.current?.authorizedNow() == true
+    var restoreOrdemCerta by rememberSaveable { mutableStateOf(false) }
+    var pendingThemesRestoreOnResume by rememberSaveable { mutableStateOf(false) }
+    var restoreThemesFocus by rememberSaveable { mutableStateOf(false) }
 
     val posterCardStyle = rememberPosterCardStyle(uiState.posterCardWidthDp, uiState.posterCardCornerRadiusDp)
 
@@ -71,15 +81,29 @@ fun DiscoverScreen(
     }
 
     val latestPendingDiscoverRestore by rememberUpdatedState(pendingDiscoverRestoreOnResume)
+    val latestPendingThemesRestore by rememberUpdatedState(pendingThemesRestoreOnResume)
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && latestPendingDiscoverRestore) {
+            if (event == Lifecycle.Event.ON_RESUME && latestPendingThemesRestore) {
+                restoreThemesFocus = true
+                pendingThemesRestoreOnResume = false
+            } else if (event == Lifecycle.Event.ON_RESUME && latestPendingDiscoverRestore) {
                 restoreDiscoverFocus = true
                 pendingDiscoverRestoreOnResume = false
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(restoreThemesFocus, uiState.discoverLocation, onCinemaThemes != null) {
+        if (restoreThemesFocus) {
+            if (uiState.discoverLocation != DiscoverLocation.OFF) {
+                if (restoreOrdemCerta && ordemCertaEnabled) ordemCertaFocus.requestFocusAfterFrames()
+                else if (onCinemaThemes != null) cinemaThemesFocus.requestFocusAfterFrames()
+            }
+            restoreThemesFocus = false
+        }
     }
 
     Box(
@@ -107,7 +131,8 @@ fun DiscoverScreen(
                 firstItemFocusRequester = discoverFirstItemFocusRequester,
                 focusedItemIndex = discoverFocusedItemIndex,
                 shouldRestoreFocusedItem = restoreDiscoverFocus,
-                blockFilterFocus = restoreDiscoverFocus || pendingDiscoverRestoreOnResume,
+                blockFilterFocus = restoreDiscoverFocus || pendingDiscoverRestoreOnResume ||
+                    restoreThemesFocus || pendingThemesRestoreOnResume,
                 onRestoreFocusedItemHandled = { restoreDiscoverFocus = false },
                 onNavigateToDetail = { itemId, itemType, addonBaseUrl ->
                     pendingDiscoverRestoreOnResume = true
@@ -148,7 +173,21 @@ fun DiscoverScreen(
                     viewModel.posterOptions.show(item, addonBaseUrl)
                 },
                 modifier = Modifier.sidebarPageContent().padding(top = NuvioTheme.spacing.lg),
-                showFocusDock = true
+                showFocusDock = true,
+                cinemaThemesFocusRequester = cinemaThemesFocus,
+                ordemCertaFocusRequester = ordemCertaFocus,
+                onOrdemCerta = if (ordemCertaEnabled) ({
+                    restoreOrdemCerta = true
+                    pendingThemesRestoreOnResume = true
+                    openOrdemCerta("menu", "", "")
+                }) else null,
+                onCinemaThemes = onCinemaThemes?.let { open ->
+                    {
+                        restoreOrdemCerta = false
+                        pendingThemesRestoreOnResume = true
+                        open()
+                    }
+                }
             )
         }
 

@@ -22,7 +22,8 @@ internal data class SettingsSearchEntry(
     val modes: SettingsSearchModes = SettingsSearchModes.BOTH,
     val literalTitle: String? = null,
     val keywords: List<String> = emptyList(),
-    val look: SettingsSearchLook = SettingsSearchLook.BOTH
+    val look: SettingsSearchLook = SettingsSearchLook.BOTH,
+    @param:StringRes val focusTitle: Int = 0
 )
 
 internal fun SettingsSearchEntry.availableIn(isEssentialMode: Boolean): Boolean = when (modes) {
@@ -112,6 +113,7 @@ internal fun SettingsCategory.searchTitle(): Int = when (this) {
     SettingsCategory.PLAYBACK -> R.string.settings_playback
     SettingsCategory.SCOUT -> R.string.scout_title
     SettingsCategory.INTEGRATION -> R.string.settings_integration
+    SettingsCategory.ORDEM_CERTA -> R.string.oc_addon_settings_title
     SettingsCategory.TRACKING -> R.string.settings_tracking_title
     SettingsCategory.ADVANCED -> R.string.settings_advanced
     SettingsCategory.BACKUP -> R.string.backup_title

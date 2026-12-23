@@ -31,6 +31,8 @@ class TraktProgressServiceSavedMoviesTest {
     private val kid = TraktAuthState(accessToken = "b", refreshToken = "s", userSlug = "kid")
     private val storage = FakeTraktWatchedMoviesStorage()
     private val currentProfile = MutableStateFlow(1)
+    private val profileRevision = MutableStateFlow(0L)
+    private val historyGeneration = MutableStateFlow(0L)
     private val authByProfile = mutableMapOf(1 to MutableStateFlow(sam), 2 to MutableStateFlow(kid))
     private val fetches = AtomicInteger()
 
@@ -88,6 +90,8 @@ class TraktProgressServiceSavedMoviesTest {
         val collector = launch { service.observeAllWatchedMovieIds().collect { seen.value = it } }
         try {
             withTimeout(5_000) { fetchStarted.await() }
+            profileRevision.value++
+            historyGeneration.value++
             currentProfile.value = 2
             delay(100)
             trakt.complete(Unit)
@@ -133,6 +137,8 @@ class TraktProgressServiceSavedMoviesTest {
         val profileManager = mockk<ProfileManager>(relaxed = true) {
             every { activeProfileId } returns currentProfile
             every { activeProfileReady } returns MutableStateFlow(true)
+            every { profileSelectionRevision } returns profileRevision
+            every { profileHistoryGenerationChanges } returns historyGeneration
         }
         val authStore = mockk<TraktAuthDataStore>(relaxed = true) {
             every { state } returns currentProfile.flatMapLatest { authByProfile.getValue(it) }

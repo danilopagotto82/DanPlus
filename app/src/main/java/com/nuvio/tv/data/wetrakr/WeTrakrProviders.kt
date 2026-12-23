@@ -5,6 +5,7 @@ import com.nuvio.tv.core.tracking.TrackingCapability
 import com.nuvio.tv.core.tracking.TrackingExternalIds
 import com.nuvio.tv.core.tracking.TrackingHistoryItem
 import com.nuvio.tv.core.tracking.TrackingHistoryWriter
+import com.nuvio.tv.core.tracking.LibraryMembershipLookup
 import com.nuvio.tv.core.tracking.TrackingLibraryProvider
 import com.nuvio.tv.core.tracking.TrackingMediaKind
 import com.nuvio.tv.core.tracking.TrackingMediaReference
@@ -291,6 +292,20 @@ internal fun WeTrakrSnapshot.listsOf(contentId: String, contentType: String): Se
     }.keys
 }
 
+// The existing poster-options contract excludes watched-only entries and does not
+// count custom-list-only entries as default membership. Keep the same typed aliases.
+internal fun WeTrakrSnapshot.savedMarkerLookup(): LibraryMembershipLookup {
+    val savedLists = weTrakrTabDefinitions.filter { it.key != "wetrakr:status:watched" }
+        .flatMap { it.lists }.toSet()
+    val keys = lists.filterKeys { it in savedLists }.values.flatten().flatMap { entry ->
+        entry.title.ids.aliases().map { alias -> entry.title.type to alias }
+    }.toHashSet()
+    return LibraryMembershipLookup { id, type ->
+        val mediaType = if (type.lowercase() in setOf("movie", "film")) WeTrakrType.MOVIE else WeTrakrType.SHOW
+        (mediaType to id) in keys
+    }
+}
+
 @Singleton
 class WeTrakrTrackingLibraryProvider @Inject constructor(
     private val sync: WeTrakrSyncRepository,
@@ -324,6 +339,18 @@ class WeTrakrTrackingLibraryProvider @Inject constructor(
         weTrakrTabDefinitions.any { it.key == key } || key.startsWith(WETRAKR_CUSTOM_LIST_PREFIX)
 
     override fun countsAsInLibrary(listKey: String): Boolean = listKey != "wetrakr:status:watched"
+
+    override fun observeMembershipLookup(): Flow<LibraryMembershipLookup> =
+        combine(sync.state, isAuthenticated) { state, authenticated ->
+            val snapshot = state.snapshot
+            val owner = state.scope
+            val lookup = snapshot?.savedMarkerLookup()
+            LibraryMembershipLookup { id, type ->
+                authenticated && snapshot != null && owner != null &&
+                    runCatching { sync.currentScope() == owner }.getOrDefault(false) &&
+                    sync.currentSnapshot() === snapshot && lookup?.contains(id, type) == true
+            }
+        }.onStart { sync.refreshAsync(TrackingRefreshIntent.AUTOMATIC) }
 
     override fun observeMembership(itemId: String, itemType: String): Flow<Set<String>> = sync.state.map { state ->
         val lists = state.snapshot?.listsOf(itemId, itemType).orEmpty()

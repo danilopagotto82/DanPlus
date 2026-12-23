@@ -36,9 +36,15 @@ class ScoutCatalogProviderTest {
         pool: ScoutPool? = fullPool,
         profile: ScoutProfile = ScoutProfile(),
         hide: Set<String> = emptySet(),
-        resolver: com.nuvio.tv.core.tmdb.TmdbCollectionSourceResolver = mockk()
+        resolver: com.nuvio.tv.core.tmdb.TmdbCollectionSourceResolver = mockk(),
+        themeFilter: com.nuvio.tv.domain.model.CollectionWatchedFilter? = null,
+        artNames: List<String> = emptyList()
     ): ScoutCatalogProvider {
+        val assetManager = mockk<android.content.res.AssetManager>(relaxed = true) {
+            every { list("scout_art") } returns artNames.toTypedArray()
+        }
         val context = mockk<Context>(relaxed = true) {
+            every { assets } returns assetManager
             every { getString(any()) } returns "text"
             every { getString(any(), *anyVararg()) } returns "text"
         }
@@ -58,8 +64,14 @@ class ScoutCatalogProviderTest {
         val folders = mockk<ScoutFolderSupport> {
             every { changes } returns kotlinx.coroutines.flow.emptyFlow()
             coEvery { withoutSeen(any()) } answers { firstArg<List<MetaPreview>>().filterNot { it.id in hide } }
+            every { themeVisibility(any(),any()) } returns flowOf(
+                ScoutWatchVisibility(owner,true,ScoutWatchedMovies(setOf("tt1")),emptySet(),
+                    themeFilter=themeFilter,inheritedThemeFilter=com.nuvio.tv.domain.model.CollectionWatchedFilter.UNWATCHED))
         }
-        return ScoutCatalogProvider(artwork, context, engine, store, resolver, folders, mockk(relaxed = true), mockk(relaxed = true))
+        val layout = mockk<com.nuvio.tv.data.local.LayoutPreferenceDataStore> {
+            every { watchedTitlesModeForProfile(any()) } returns flowOf(com.nuvio.tv.domain.model.WatchedTitlesMode.HIDE)
+        }
+        return ScoutCatalogProvider(artwork, context, engine, store, resolver, folders, mockk(relaxed = true), mockk(relaxed = true), layout)
     }
 
     private val artwork = mockk<ScoutArtwork> { coEvery { withPattern(any(), any()) } answers { firstArg() } }
@@ -81,6 +93,15 @@ class ScoutCatalogProviderTest {
 
     private fun ScoutCatalogProvider.catalogIds(profile: ScoutProfile, pool: ScoutPool? = fullPool) =
         addonsFor(pool, profile).flatMap { addon -> addon.catalogs.map { it.id } }
+
+    @Test
+    fun mosaicHeaderRespectsProfileEmojiPreference() {
+        val enabled = ScoutProfile(settings = ScoutSettings(tilesRow = true, listEmojis = true))
+        val disabled = enabled.copy(settings = enabled.settings.copy(listEmojis = false))
+        val p = provider()
+        assertEquals("🧭 text", p.tilesFor(fullPool, enabled).single().title)
+        assertEquals("text", p.tilesFor(fullPool, disabled).single().title)
+    }
 
     @Test
     fun `all rows show by default`() {
@@ -169,6 +190,18 @@ class ScoutCatalogProviderTest {
     }
 
     @Test
+    fun `custom mosaic preserves chosen order and action tiles`() {
+        val ids = ScoutSlices.homeTiles.reversed().take(3)
+        val folders = provider().tilesFor(fullPool, ScoutProfile(settings = ScoutSettings(tilesRow = true,
+            mosaicThemeIds = ids))).single().folders
+        assertEquals(ids, folders.drop(1).dropLast(1).map { it.id })
+        assertEquals(ScoutCatalogProvider.FOLDER_SURPRISE, folders.first().id)
+        assertEquals(ScoutCatalogProvider.FOLDER_MORE, folders.last().id)
+        assertEquals(2, provider().tilesFor(fullPool, ScoutProfile(settings = ScoutSettings(tilesRow = true,
+            mosaicThemeIds = emptyList()))).single().folders.size)
+    }
+
+    @Test
     fun `the home tile row starts off`() {
         assertFalse(ScoutSettings().tilesRow)
         assertTrue(provider().tilesFor(fullPool, ScoutProfile()).isEmpty())
@@ -194,6 +227,17 @@ class ScoutCatalogProviderTest {
         ).single().folders
         assertEquals("own art", folders.single { it.id == korea.id }.heroBackdropUrl)
         assertNull(folders.single { it.id == "mood_feel_good" }.heroBackdropUrl)
+    }
+
+    @Test
+    fun `bundled cover survives direct folder and mosaic routes`() {
+        val provider = provider(artNames = listOf("mood_laugh.webp", "length_complete_series.webp"))
+        val laugh = ScoutSlices.byId("mood_laugh")!!
+        val complete = ScoutSlices.byId("complete_series")!!
+        assertEquals("file:///android_asset/scout_art/mood_laugh.webp", provider.folderFor(laugh, "fallback").coverImageUrl)
+        assertEquals("file:///android_asset/scout_art/length_complete_series.webp", provider.folderForThemeId(complete.id)?.coverImageUrl)
+        assertEquals("file:///android_asset/scout_art/mood_laugh.webp", provider.allSlicesCollection().folders.single { it.id == laugh.id }.coverImageUrl)
+        assertEquals("fallback", provider.folderFor(ScoutSlices.byId("mood_dark")!!, "fallback").coverImageUrl)
     }
 
     @Test
@@ -280,5 +324,28 @@ class ScoutCatalogProviderTest {
     fun `with nothing saved the genre places start at the top in scout order`() {
         val order = com.nuvio.tv.core.catalog.BuiltInCatalogs(setOf(provider(tastePool))).withDefaultFirst(emptyList())
         assertEquals(provider(tastePool).defaultFirstKeys, order)
+    }
+    @Test fun canonicalDynamicRecipeResolvesToItsOwnFolderWithoutChangingFixedMosaic() {
+        val provider = provider()
+        val recipe = ScoutAnswers(watch=ScoutWatch.MOVIE,mood=ScoutMood.LAUGH,time=ScoutTime.UNDER_90).encode()
+        val folder = checkNotNull(provider.folderForThemeId(recipe))
+        assertEquals(recipe,folder.id)
+        assertTrue(folder.sources.isNotEmpty())
+        assertTrue(provider.allSlicesCollection().folders.none { it.id == recipe })
+        assertNull(provider.folderForThemeId("unknown-destination"))
+    }
+    @Test fun savedThemeUsesItsOwnWatchFilterRatherThanDiscoveryExclusions() {
+        val raw = mockk<com.nuvio.tv.domain.model.CatalogRow> {
+            every { items } returns listOf(titleWith("tt1","a"),titleWith("tt2","b"))
+        }
+        val resolver = mockk<com.nuvio.tv.core.tmdb.TmdbCollectionSourceResolver> {
+            every { resolve(any(),any()) } returns flowOf(com.nuvio.tv.core.network.NetworkResult.Success(raw))
+        }
+        val id = ScoutCatalogProvider.CATALOG_SAVED + ScoutAnswers(watch=ScoutWatch.MOVIE,mood=ScoutMood.LAUGH).encode()
+        val watched = com.nuvio.tv.domain.model.CollectionWatchedFilter.WATCHED
+        val all = com.nuvio.tv.domain.model.CollectionWatchedFilter.ALL
+        assertEquals(listOf("tt1"),provider(hide=setOf("tt1"),resolver=resolver,themeFilter=watched).row(id).items.map { it.id })
+        assertEquals(listOf("tt1","tt2"),provider(resolver=resolver,themeFilter=all).row(id).items.map { it.id })
+        assertEquals(listOf("tt2"),provider(resolver=resolver).row(id).items.map { it.id })
     }
 }

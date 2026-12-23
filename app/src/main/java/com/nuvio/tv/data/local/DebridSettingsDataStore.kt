@@ -31,6 +31,9 @@ import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** In-memory playback provenance: never a portable credential or persisted cache key. */
+internal data class CinemaCacheOwner(val profileId: Int, val revision: Long, val stableId: String?, val generation: Long)
+
 @Singleton
 class DebridSettingsDataStore @Inject constructor(
     private val factory: ProfileDataStoreFactory,
@@ -64,6 +67,21 @@ class DebridSettingsDataStore @Inject constructor(
     private val streamDescriptionTemplateKey = stringPreferencesKey("debrid_stream_description_template")
 
     val settings: Flow<DebridSettings> = profileManager.activeProfileId.flatMapLatest(::settingsForProfile)
+
+    internal fun captureCinemaCacheOwner(): CinemaCacheOwner? {
+        if (!profileManager.activeProfileReady.value) return null
+        val id = profileManager.activeProfileId.value
+        val revision = profileManager.profileSelectionRevision.value
+        val generation = profileManager.profileHistoryGenerationChanges.value
+        val profile = profileManager.activeProfile?.takeIf { it.id == id } ?: return null
+        return CinemaCacheOwner(id, revision, profile.serverProfileId, generation).takeIf(::cinemaCacheOwnerCurrent)
+    }
+
+    internal fun cinemaCacheOwnerCurrent(owner: CinemaCacheOwner): Boolean =
+        profileManager.activeProfileReady.value && profileManager.activeProfileId.value == owner.profileId &&
+            profileManager.profileSelectionRevision.value == owner.revision &&
+            profileManager.profileHistoryGenerationChanges.value == owner.generation &&
+            profileManager.activeProfile?.let { it.id == owner.profileId && it.serverProfileId == owner.stableId } == true
 
     private fun readStreamPreferences(prefs: Preferences): DebridStreamPreferences =
         parseStreamPreferences(prefs[streamPreferencesKey])

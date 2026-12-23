@@ -23,6 +23,19 @@ internal fun shouldShowDiscoverInSearch(
 @Immutable
 enum class DiscoverWatchFilter { ALL, WATCHED, UNWATCHED }
 
+/** User preferences affect search only, never the global integrations. */
+@Immutable
+data class SearchSourceAvailability(val addons: Boolean = true, val tmdb: Boolean = true) {
+    init { require(addons || tmdb) }
+    fun allows(source: SearchSource): Boolean = when (source) {
+        SearchSource.ADDONS -> addons
+        SearchSource.TMDB -> tmdb
+        SearchSource.BOTH -> addons && tmdb
+    }
+    fun constrain(source: SearchSource): SearchSource = if (allows(source)) source
+        else if (tmdb) SearchSource.TMDB else SearchSource.ADDONS
+}
+
 data class SearchUiState(
     val query: String = "",
     val submittedQuery: String = "",
@@ -58,8 +71,15 @@ data class SearchUiState(
     val posterCardHeightDp: Int = 189,
     val posterCardCornerRadiusDp: Int = 12,
     val recentSearches: List<String> = emptyList(),
-    val suggestions: List<String> = emptyList()
-)
+    val suggestions: List<String> = emptyList(),
+    val universalSearchAvailable: Boolean = false,
+    val searchSource: SearchSource = if (universalSearchAvailable) SearchSource.TMDB else SearchSource.ADDONS,
+    val tmdbFirst: Boolean = true,
+    val sourceAvailability: SearchSourceAvailability = SearchSourceAvailability(),
+    val nativeSearch: NativeSearchState = NativeSearchState()
+) {
+    val searchAddonsEnabled: Boolean get() = searchSource != SearchSource.TMDB
+}
 
 @Immutable
 data class DiscoverCatalog(

@@ -1,6 +1,16 @@
 package com.nuvio.tv.ui.screens.settings
 
+import com.nuvio.tv.core.player.CinemaPresetProposal
+import com.nuvio.tv.core.player.CinemaQuality
+import com.nuvio.tv.core.player.CinemaRemuxReadiness
+import com.nuvio.tv.core.player.cinemaRemuxReadiness
+import com.nuvio.tv.core.player.CINEMA_AUTOMATIC_HOMOLOGATED
+import com.nuvio.tv.domain.model.DebridStreamPreferences
 import com.nuvio.tv.core.assessment.AssessmentSourceField
+import com.nuvio.tv.core.assessment.AssessmentAudioTopology
+import com.nuvio.tv.core.assessment.AssessmentAudioInstallation
+import com.nuvio.tv.data.local.DeviceLocalPlayerPreferences
+import com.nuvio.tv.core.assessment.AssessmentAudioPreset
 import com.nuvio.tv.data.local.DebridSettingsDataStore
 import kotlinx.coroutines.flow.first
 import android.app.Activity
@@ -9,6 +19,8 @@ import com.nuvio.tv.core.network.displayMessage
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -78,7 +91,14 @@ import kotlinx.coroutines.launch
 internal interface AssessmentDataStoreEntryPoint {
     fun playerSettingsDataStore(): com.nuvio.tv.data.local.PlayerSettingsDataStore
     fun debridSettingsDataStore(): DebridSettingsDataStore
+    fun deviceLocalPlayerPreferences(): DeviceLocalPlayerPreferences
+    fun cinemaSettingsStore(): com.nuvio.tv.data.local.CinemaSettingsStore
 }
+
+internal fun assessmentDeviceLocalStore(context: Context): DeviceLocalPlayerPreferences =
+    dagger.hilt.android.EntryPointAccessors.fromApplication(
+        context.applicationContext, AssessmentDataStoreEntryPoint::class.java
+    ).deviceLocalPlayerPreferences()
 
 internal fun assessmentDataStore(context: Context): com.nuvio.tv.data.local.PlayerSettingsDataStore =
     dagger.hilt.android.EntryPointAccessors.fromApplication(
@@ -107,9 +127,16 @@ internal class DeviceAssessmentState {
         result = null; selectedProfile = null; runError = null; applyArmed = false; assessedProfileId = null
         networkIdentity = null; assessedNetwork = null; appliedCount = null
         assessedInputs = null; inputIdentity = null; deviceFactsCurrent = null; networkLabel = null
-        sourceFields = emptySet(); profileCurrent = null
+        sourceFields = emptySet(); profileCurrent = null; assessedAudioRoute = null
+        cinemaPreview = null
     }
+    var cinemaPreview by mutableStateOf<CinemaPresetProposal?>(null)
+    var cinemaApplied by mutableStateOf<CinemaPresetProposal?>(null)
+    var cinemaNotice by mutableStateOf<String?>(null)
     var includeSources by mutableStateOf(false)
+    var audioInstallation by mutableStateOf(AssessmentAudioInstallation())
+    var audioInstallationReady by mutableStateOf(true)
+    var assessedAudioRoute: String? = null
     var sourceFields by mutableStateOf<Set<AssessmentSourceField>>(emptySet())
     var profileCurrent: (() -> Boolean)? = null
     var sweepState by mutableStateOf("")
@@ -146,6 +173,7 @@ internal class DeviceAssessmentState {
         cancel(); runError = context.getString(R.string.assessment_inputs_changed)
     }
     var appliedCount by mutableStateOf<Int?>(null)
+    var manualRestored by mutableStateOf(false)
 }
 
 /** A copy for the test run only; the saved diagnostics never hold these headers. */
@@ -174,9 +202,12 @@ internal fun runDeviceAssessment(
     deviceFactsCurrent: ((AssessmentDeviceFacts) -> Boolean)? = null,
     networkLabel: String? = null,
     extraHeaders: Map<String, String> = emptyMap(),
-    profileCurrent: (() -> Boolean)? = null
+    profileCurrent: (() -> Boolean)? = null,
+    deepEvidence: com.nuvio.tv.core.formatcheck.SavedFormatCheck? = null
 ) {
-    if (state.running || state.applying) return
+    if (state.running || state.applying || !state.audioInstallationReady) return
+    state.cinemaPreview = null
+    state.cinemaNotice = null
     state.networkIdentity = networkIdentity
     state.assessedNetwork = networkIdentity?.invoke()
     if (!state.networkValid()) {
@@ -191,6 +222,10 @@ internal fun runDeviceAssessment(
     state.profileCurrent = profileCurrent
     state.sourceFields = emptySet()
     val includeSources = state.includeSources
+    val route = AssessmentAudioInstallation.routeFingerprint(context)
+    val audioInstallation = state.audioInstallation.forRoute(route)
+    state.audioInstallation = audioInstallation
+    state.assessedAudioRoute = route
     state.passRows = emptyList()
     state.passNotes = emptyMap()
     state.sweepState = ""
@@ -213,6 +248,11 @@ internal fun runDeviceAssessment(
                 state.cancel(); state.runError = context.getString(R.string.assessment_profile_changed)
                 return@execute
             }
+            if (deepEvidence != null && !com.nuvio.tv.core.assessment.AssessmentDeepEvidence.usable(
+                    deepEvidence, formatAssessmentFingerprint(context))) {
+                state.runError = context.getString(R.string.assessment_deep_stale)
+                return@execute
+            }
             val outcome = DeviceAssessmentEngine.run(
                 context = context,
                 activity = context.findActivity(),
@@ -226,8 +266,16 @@ internal fun runDeviceAssessment(
                     state.passRows = state.passRows.map { if (it.first == label) label to mbps else it }
                     if (note != null) state.passNotes = state.passNotes + (label to note)
                 } },
-                sourcePreferences = sourcePreferences
+                sourcePreferences = sourcePreferences,
+                audioInstallation = audioInstallation,
+                deepEvidence = deepEvidence
             )
+            if (current() && deepEvidence != null && !com.nuvio.tv.core.assessment.AssessmentDeepEvidence.usable(
+                    deepEvidence, formatAssessmentFingerprint(context))) {
+                state.cancel()
+                state.runError = context.getString(R.string.assessment_deep_stale)
+                return@execute
+            }
             if (current() && profileCurrent?.invoke() == false) {
                 state.cancel(); state.runError = context.getString(R.string.assessment_profile_changed)
             } else if (current() && !state.networkValid()) { state.invalidateNetwork(context) }
@@ -240,6 +288,130 @@ internal fun runDeviceAssessment(
             }
         } catch (e: DiagnosticRunCoordinator.Unavailable) {
             if (current()) state.runError = e.displayMessage(context)
+        }
+    }
+}
+
+/** Separate action: does not alter the existing player assessment transaction or its rollback. */
+internal fun runCinemaPresetAction(
+    scope: CoroutineScope, context: Context, state: DeviceAssessmentState,
+    owner: () -> Pair<Int, Long>?, liveSources: () -> DebridStreamPreferences?,
+    requested: CinemaQuality? = null, confirm: Boolean = false, revert: Boolean = false
+) {
+    if (!CINEMA_AUTOMATIC_HOMOLOGATED || state.running || state.applying) return
+    val identity = owner() ?: return
+    val result = state.result
+    val plan = result?.sourcePlan
+    val store = dagger.hilt.android.EntryPointAccessors.fromApplication(
+        context.applicationContext, AssessmentDataStoreEntryPoint::class.java).cinemaSettingsStore()
+    val preview = state.cinemaPreview
+    val applied = state.cinemaApplied
+    if (revert && applied == null) return
+    if (confirm && preview == null) return
+    fun assessmentCurrent(): Boolean =
+        result != null && plan != null && state.result === result &&
+            (!confirm || state.cinemaPreview === preview) &&
+            state.assessedProfileId == identity.first && owner() == identity &&
+            state.profileCurrent?.invoke() == true && state.networkIdentity != null &&
+            state.inputIdentity != null && state.deviceFactsCurrent != null &&
+            state.networkValid() && state.inputsValid() && state.factsValid(result) &&
+            state.assessedAudioRoute != null &&
+            state.assessedAudioRoute == AssessmentAudioInstallation.routeFingerprint(context) &&
+            liveSources() == plan.before &&
+            (System.currentTimeMillis() - result.timestampMs) in 0L..600_000L
+    state.cinemaNotice = null
+    state.mutation.start(scope) { current ->
+        try {
+            if (revert && applied != null) {
+                val ok = store.revertAssessedPreset(applied, true) { owner().takeIf { current() } }
+                if (current()) {
+                    if (ok) state.cinemaApplied = null
+                    state.cinemaNotice = context.getString(if (ok) R.string.cinema_preset_reverted else R.string.cinema_preset_stale)
+                }
+            } else if (!assessmentCurrent() || plan == null ||
+                assessmentDebridStore(context).settingsForProfile(identity.first).first().streamPreferences != plan.before) {
+                if (current()) { state.cinemaPreview = null; state.cinemaNotice = context.getString(R.string.cinema_preset_stale) }
+            } else if (confirm && preview != null) {
+                val ok = store.applyAssessedPreset(preview, true, { owner().takeIf { current() } }, ::assessmentCurrent)
+                if (current()) {
+                    state.cinemaPreview = null
+                    if (ok) state.cinemaApplied = preview
+                    state.cinemaNotice = context.getString(if (ok) R.string.cinema_preset_applied else R.string.cinema_preset_stale)
+                }
+            } else if (requested != null) {
+                val before = store.preferences(identity.first).first()
+                if (current() && assessmentCurrent()) {
+                    state.cinemaPreview = CinemaPresetProposal.fromAssessment(identity.first, identity.second, before, plan, requested)
+                        ?.takeIf { it.before != it.after }
+                    if (state.cinemaPreview == null) state.cinemaNotice = context.getString(R.string.cinema_preset_unavailable)
+                }
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            if (current()) { state.cinemaPreview = null; state.cinemaNotice = context.getString(R.string.cinema_preset_stale) }
+        }
+    }
+}
+
+@Composable
+internal fun CinemaAssessmentPresetRows(
+    state: DeviceAssessmentState, onPreview: (CinemaQuality) -> Unit,
+    onConfirm: () -> Unit, onRevert: () -> Unit
+) {
+    if (!CINEMA_AUTOMATIC_HOMOLOGATED) return
+    val preview = state.cinemaPreview
+    val ready = !state.running && !state.applying
+    SettingsGroupCard(modifier = Modifier.fillMaxWidth(), title = stringResource(R.string.cinema_preset_title)) {
+        if (state.result?.sourcePlan != null) {
+            SettingsActionRow(title = stringResource(R.string.cinema_preset_economy),
+                subtitle = stringResource(R.string.cinema_preset_economy_sub), enabled = ready,
+                onClick = { onPreview(CinemaQuality.ECONOMY) })
+            SettingsActionRow(title = stringResource(R.string.cinema_preset_balanced),
+                subtitle = stringResource(R.string.cinema_preset_balanced_sub), enabled = ready,
+                onClick = { onPreview(CinemaQuality.BALANCED) })
+        }
+        if (preview != null) {
+            SettingsActionRow(title = stringResource(R.string.cinema_preset_confirm),
+                subtitle = stringResource(if (preview.after.quality == CinemaQuality.ECONOMY)
+                    R.string.cinema_preset_economy_sub else R.string.cinema_preset_balanced_sub),
+                enabled = ready, onClick = onConfirm)
+            SettingsActionRow(title = stringResource(R.string.action_cancel), subtitle = null, enabled = ready,
+                onClick = { state.cinemaPreview = null })
+        }
+        if (state.cinemaApplied != null) SettingsActionRow(title = stringResource(R.string.cinema_preset_revert),
+            subtitle = stringResource(R.string.cinema_preset_revert_sub), enabled = ready, onClick = onRevert)
+        state.cinemaNotice?.let { Text(it, modifier = Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall) }
+        val assessed = state.result?.takeIf {
+            !state.running && state.profileCurrent?.invoke() == true && state.networkValid() &&
+                (System.currentTimeMillis() - it.timestampMs) in 0L..600_000L
+        }
+        val remux = cinemaRemuxReadiness(assessed?.sourcePlan, assessed?.stabilityAssessment,
+            assessed?.audioTransportEvidence)
+        val message = when (remux) {
+            CinemaRemuxReadiness.NO_ASSESSMENT -> R.string.cinema_remux_readiness_no_assessment
+            CinemaRemuxReadiness.RESOLUTION_NOT_PROVEN -> R.string.cinema_remux_readiness_resolution
+            CinemaRemuxReadiness.FILTER_BLOCKED -> R.string.cinema_remux_readiness_filter
+            CinemaRemuxReadiness.NETWORK_UNMEASURED -> R.string.cinema_remux_readiness_unmeasured
+            CinemaRemuxReadiness.NETWORK_LIMITED -> R.string.cinema_remux_readiness_network
+            CinemaRemuxReadiness.AUDIO_NOT_DETECTED -> R.string.cinema_remux_readiness_audio
+            CinemaRemuxReadiness.CANDIDATE -> R.string.cinema_remux_readiness_candidate
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(stringResource(if (remux == CinemaRemuxReadiness.CANDIDATE)
+                R.string.cinema_remux_candidate_title else R.string.cinema_remux_evidence_title),
+                color = if (remux == CinemaRemuxReadiness.CANDIDATE) Color(0xFF83DFA2) else Color(0xFFF3E5AB),
+                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(stringResource(message), color = NuvioTheme.colors.TextSecondary,
+                style = MaterialTheme.typography.bodyMedium)
+            assessed?.measuredBaselineMbps?.takeIf { it.isFinite() && it > 0.0 }?.let { speed ->
+                Text(stringResource(R.string.cinema_remux_measured_speed, speed),
+                    color = NuvioTheme.colors.TextSecondary, style = MaterialTheme.typography.labelMedium)
+            }
+            if (remux == CinemaRemuxReadiness.CANDIDATE) Text(
+                stringResource(R.string.cinema_remux_candidate_limit),
+                color = NuvioTheme.colors.TextSecondary, style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -273,7 +445,9 @@ internal fun runApplyAssessment(
     val factsCheck = state.deviceFactsCurrent
     val observedFacts = if (factsCheck != null) res.deviceFacts else null
     fun inputsCurrent() = inputIdentity == null || (observedInputs != null && observedInputs.sameAs(inputIdentity()))
-    fun factsCurrent() = factsCheck == null || (observedFacts != null && runCatching { factsCheck(observedFacts) }.getOrDefault(false))
+    val observedAudioRoute = state.assessedAudioRoute
+    fun factsCurrent() = (factsCheck == null || (observedFacts != null && runCatching { factsCheck(observedFacts) }.getOrDefault(false))) &&
+        (observedAudioRoute == null || observedAudioRoute == AssessmentAudioInstallation.routeFingerprint(context))
     fun ownerCurrent() = profileId == dataStore.activeProfileId && scopeCurrent?.invoke() != false
     fun stillCurrent() = ownerCurrent() && networkCurrent() && inputsCurrent() && factsCurrent()
     val sourcePlan = if (state.includeSources) {
@@ -282,6 +456,7 @@ internal fun runApplyAssessment(
     val selectedProfile = res.profiles.firstOrNull { it.kind == state.selectedProfile }
     state.runError = null
     state.appliedCount = null
+    state.manualRestored = false
     state.applyArmed = false
     state.mutation.start(scope) { current ->
         try {
@@ -345,15 +520,26 @@ internal fun runRevertAssessment(
     fun ownerCurrent() = profileId == dataStore.activeProfileId && profileCurrent?.invoke() != false
     state.runError = null
     state.appliedCount = null
+    state.manualRestored = false
     state.applyArmed = false
     state.mutation.start(scope) { current ->
         try {
             if (!ownerCurrent()) {
                 state.runError = context.getString(R.string.assessment_profile_changed)
             } else {
-                if (sourceStore == null) DeviceAssessmentApplier.revert(dataStore, profileId)
+                val restored = if (sourceStore == null) DeviceAssessmentApplier.revert(dataStore, profileId)
                 else DeviceAssessmentApplier.revertWithSources(dataStore, sourceStore, profileId, ::ownerCurrent)
-                if (current()) state.appliedCount = null
+                if (current()) {
+                    if (restored) {
+                        state.appliedCount = null
+                        state.selectedProfile = null
+                        state.applyArmed = false
+                        state.result = null
+                        state.manualRestored = true
+                    } else {
+                        state.runError = context.getString(R.string.assessment_restore_manual_unavailable)
+                    }
+                }
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
@@ -372,21 +558,79 @@ internal fun LazyListScope.deviceAssessmentItems(
     onRun: () -> Unit,
     onCancel: () -> Unit,
     onApply: () -> Unit,
-    onRevert: () -> Unit
+    onRevert: () -> Unit,
+    onAudioInstallationChanged: (AssessmentAudioInstallation) -> Unit = {},
+    onIncludeSourcesChanged: (Boolean) -> Unit = {},
+    onDeepRun: (com.nuvio.tv.core.formatcheck.SavedFormatCheck) -> Unit = {}
 ) {
+    item(key = "signature_quick_calibration") { SignatureCalibrationSettingsRow(!state.running && !state.applying) }
     item(key = "format_check") { FormatCheckAssessmentRow() }
+    item(key = "assessment_deep") {
+        val context = LocalContext.current
+        val saved by remember(context) { com.nuvio.tv.core.formatcheck.FormatCheckStore.results(context) }
+            .collectAsState(initial = null)
+        val deepCompleted by com.nuvio.tv.core.formatcheck.FormatCheckSession.deepCompletedEvidence.collectAsState()
+        var currentFingerprint by remember(context) { mutableStateOf<String?>(null) }
+        var currentRouteKey by remember(context) { mutableStateOf<String?>(null) }
+        LaunchedEffect(context, state.audioInstallation, state.audioInstallationReady) {
+            currentFingerprint = formatAssessmentFingerprint(context)
+            currentRouteKey = com.nuvio.tv.ui.screens.player.AudioOutputRouteDetector.detect(context)?.key
+        }
+        val full = saved?.takeIf {
+            com.nuvio.tv.core.formatcheck.FormatCheckSession.isCompleteFor(it, currentFingerprint, currentRouteKey)
+        }
+        LaunchedEffect(deepCompleted, state.running, state.applying, state.audioInstallationReady) {
+            if (deepCompleted != null && !state.running && !state.applying && state.audioInstallationReady) {
+                val fp = formatAssessmentFingerprint(context)
+                val route = com.nuvio.tv.ui.screens.player.AudioOutputRouteDetector.detect(context)?.key
+                currentFingerprint = fp
+                currentRouteKey = route
+                val candidate = com.nuvio.tv.core.formatcheck.FormatCheckSession.consumeDeepCompletedEvidence()
+                if (com.nuvio.tv.core.formatcheck.FormatCheckSession.isCompleteFor(candidate, fp, route)) {
+                    onDeepRun(requireNotNull(candidate))
+                }
+            }
+        }
+        SettingsGroupCard(modifier = Modifier.fillMaxWidth()) {
+            SettingsActionRow(
+                title = stringResource(R.string.assessment_deep_title),
+                subtitle = stringResource(R.string.assessment_deep_subtitle),
+                enabled = !state.running && !state.applying && state.audioInstallationReady,
+                onClick = {
+                    if (full == null) com.nuvio.tv.core.formatcheck.FormatCheckSession.requestOpenForDeepAssessment()
+                    else onDeepRun(full)
+                }
+            )
+        }
+    }
     item(key = "assessment_include_sources") {
         SettingsGroupCard(modifier = Modifier.fillMaxWidth()) {
             SettingsToggleRow(
                 title = stringResource(R.string.assessment_include_sources),
                 subtitle = stringResource(R.string.assessment_include_sources_sub),
                 checked = state.includeSources,
-                enabled = !state.running && !state.applying,
+                enabled = !state.running && !state.applying && state.audioInstallationReady,
                 onToggle = {
                     state.cancel()
                     state.includeSources = !state.includeSources
+                    onIncludeSourcesChanged(state.includeSources)
                 }
             )
+        }
+    }
+    item(key = "assessment_audio_topology") {
+        val context = LocalContext.current
+        AssessmentAudioInstallationRows(state.audioInstallation,
+            !state.running && !state.applying && state.audioInstallationReady) { value, explicitTopology ->
+            val route = AssessmentAudioInstallation.routeFingerprint(context)
+            val current = state.audioInstallation
+            val next = if (route != current.routeFingerprint) {
+                AssessmentAudioInstallation(routeFingerprint = route,
+                    topology = if (explicitTopology) value.topology else AssessmentAudioTopology.UNKNOWN)
+            } else value.copy(routeFingerprint = route)
+            state.cancel()
+            state.audioInstallation = next
+            onAudioInstallationChanged(next)
         }
     }
     item(key = "assessment_run") {
@@ -407,7 +651,7 @@ internal fun LazyListScope.deviceAssessmentItems(
                     ) + if (hasStream) "\n" + stringResource(R.string.diagnostic_comparison_limits) else ""
                 },
                 value = if (state.running && state.sweepState.isNotBlank()) state.sweepState else null,
-                enabled = true,
+                enabled = state.running || (!state.applying && state.audioInstallationReady),
                 onClick = if (state.running) onCancel else onRun
             )
         }
@@ -638,6 +882,9 @@ internal fun LazyListScope.deviceAssessmentItems(
                     )
                 }
                 val suggested = res.suggestedProfile == profile.kind
+                if (suggested) Text(stringResource(R.string.assessment_profile_suggested_tag),
+                    color = Color(0xFFD4AF37), style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
                 SettingsToggleRow(
                     title = if (suggested) {
                         profile.title + " \u00b7 " + stringResource(R.string.assessment_profile_suggested_tag)
@@ -646,6 +893,8 @@ internal fun LazyListScope.deviceAssessmentItems(
                     },
                     subtitle = profile.subtitle + "\n" + values,
                     expandSubtitleOnFocus = true,
+                    titleTrailingIcon = if (suggested) Icons.Default.CheckCircle else null,
+                    titleTrailingIconTint = Color(0xFFD4AF37),
                     checked = state.selectedProfile == profile.kind,
                     onToggle = {
                         state.selectedProfile =
@@ -654,7 +903,8 @@ internal fun LazyListScope.deviceAssessmentItems(
                 )
             }
             run {
-                val cov = res.stabilityCoV
+                val measured = res.stabilityAssessment?.stabilityMeasured ?: (res.stabilityPassCount >= 2)
+                val cov = res.stabilityCoV?.takeIf { measured }
                 Text(
                     text = if (cov != null) {
                         stringResource(
@@ -679,23 +929,47 @@ internal fun LazyListScope.deviceAssessmentItems(
         }
     }
 
+    if (res.applyPlan.audioPreset != null) {
+        item(key = "assessment_pcm_recommendation") {
+            SettingsGroupCard(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    Text(stringResource(R.string.assessment_audio_pcm_title), color = Color(0xFFD4AF37),
+                        style = MaterialTheme.typography.titleMedium)
+                    Text(stringResource(R.string.assessment_audio_pcm_sub), color = NuvioTheme.colors.TextSecondary,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
     res.sourcePlan?.let { plan ->
         item(key = "assessment_sources_review") {
             SettingsGroupCard(modifier = Modifier.fillMaxWidth(), title = stringResource(R.string.assessment_sources_review)) {
-                if (plan.fields.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.assessment_sources_keep),
-                        modifier = Modifier.padding(NuvioTheme.spacing.sm)
-                    )
-                }
-                plan.fields.forEach { field ->
+                AssessmentSourceField.entries.filter { it.ordinal < 4 || it in plan.fields }.forEach { field ->
                     val title = when (field) {
                         AssessmentSourceField.RESOLUTION -> R.string.assessment_sources_resolution
                         AssessmentSourceField.VIDEO_FORMAT -> R.string.assessment_sources_video_format
                         AssessmentSourceField.VIDEO_CODEC -> R.string.assessment_sources_video_codec
                         AssessmentSourceField.AUDIO_FORMAT -> R.string.assessment_sources_audio_format
+                        AssessmentSourceField.RESOLUTION_LIMIT -> R.string.signature_calibration_resolution
+                        AssessmentSourceField.QUALITY -> R.string.signature_calibration_quality
+                        AssessmentSourceField.CACHE -> R.string.signature_calibration_cache
                     }
-                    SettingsToggleRow(
+                    if (field !in plan.fields) {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                            Text(stringResource(title), style = MaterialTheme.typography.bodyMedium,
+                                color = NuvioTheme.colors.TextPrimary)
+                            Text(plan.currentLabels(field).joinToString(", "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = NuvioTheme.colors.TextSecondary)
+                            val evaluated = field in plan.evaluatedFields
+                            Text(
+                                stringResource(if (evaluated) R.string.assessment_already_set
+                                    else R.string.assessment_source_not_evaluated),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (evaluated) NuvioTheme.colors.Success else NuvioTheme.colors.TextSecondary
+                            )
+                        }
+                    } else SettingsToggleRow(
                         title = stringResource(title),
                         subtitle = stringResource(
                             R.string.assessment_sources_order,
@@ -748,9 +1022,31 @@ private fun LazyListScope.assessmentMutationItems(
         val snapshotJson by dataStore.assessmentRevertSnapshot.collectAsStateWithLifecycle(
             initialValue = null
         )
+        val ciAuraActive by dataStore.ciAuraActive.collectAsStateWithLifecycle(
+            initialValue = false
+        )
+        val hasValidManualSnapshot = remember(snapshotJson) {
+            DeviceAssessmentApplier.hasValidManualSnapshot(snapshotJson)
+        }
         val res = state.result
-        if (res != null || snapshotJson != null || state.appliedCount != null) {
+        if (res != null || hasValidManualSnapshot || ciAuraActive || state.appliedCount != null || state.manualRestored) {
             SettingsGroupCard(modifier = Modifier.fillMaxWidth()) {
+                if (ciAuraActive && hasValidManualSnapshot) {
+                    Text(
+                        text = stringResource(R.string.assessment_ci_aura_active_tag),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFD4AF37),
+                        modifier = Modifier.padding(horizontal = NuvioTheme.spacing.sm, vertical = NuvioTheme.spacing.xs)
+                    )
+                }
+                if (state.manualRestored && !hasValidManualSnapshot && !ciAuraActive) {
+                    Text(
+                        text = stringResource(R.string.assessment_restore_manual_done),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = NuvioTheme.colors.Success,
+                        modifier = Modifier.padding(horizontal = NuvioTheme.spacing.sm, vertical = NuvioTheme.spacing.xs)
+                    )
+                }
                 if (res == null) state.appliedCount?.let {
                     Text(text = stringResource(R.string.assessment_apply_done_sub, it), style = MaterialTheme.typography.bodySmall)
                 }
@@ -777,10 +1073,10 @@ private fun LazyListScope.assessmentMutationItems(
                         }
                     )
                 }
-                if (snapshotJson != null) {
+                if (hasValidManualSnapshot) {
                     SettingsActionRow(
-                        title = stringResource(R.string.assessment_revert_title),
-                        subtitle = stringResource(R.string.assessment_revert_sub),
+                        title = stringResource(R.string.assessment_restore_manual_title),
+                        subtitle = stringResource(R.string.assessment_restore_manual_sub),
                         enabled = !state.applying,
                         onClick = onRevert
                     )

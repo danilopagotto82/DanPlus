@@ -45,15 +45,27 @@ class ScoutRatingViewModel @Inject constructor(
         .map { it.isAuthenticated }
         .let { flows -> if (flows.isEmpty()) flowOf(false) else combine(flows) { states -> states.any { it } } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
-    val pendingAsk: StateFlow<ScoutAskTarget?> = store.pendingAsk
+    val pendingAsk: StateFlow<ScoutAskTarget?> = combine(
+        store.pendingAsk, profileManager.scoutSelections(), profileManager.activeProfileReady
+    ) { target, _, _ -> target?.takeIf(store::askOwnerCurrent) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    init {
+        viewModelScope.launch {
+            combine(profileManager.scoutSelections(),profileManager.activeProfileReady) { _, _ -> Unit }.collect {
+                store.pendingAsk.value?.takeUnless(store::askOwnerCurrent)?.let { store.clearAsk(it) }
+            }
+        }
+    }
 
     internal val cinemaAttendance = combine(
         store.cinemaPresence.pending, profileManager.scoutSelections(), profileManager.profileHistoryGenerationChanges
     ) { pending, owner, generation ->
-        pending?.takeIf { it.owner == owner && it.historyGeneration == generation }
+        pending?.takeIf { com.nuvio.tv.core.scout.FAMILY_MATCH_HOMOLOGATED && it.owner == owner && it.historyGeneration == generation }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     internal suspend fun enterCinemaPlayback(contentId: String): CinemaPresenceTicket? {
+        if (!com.nuvio.tv.core.scout.FAMILY_MATCH_HOMOLOGATED) return null
         val owner = profileManager.scoutSelection()
         val generation = profileManager.profileHistoryGenerationChanges.value
         val title = store.cinemaPresence.armedTitle(owner, generation, android.os.SystemClock.elapsedRealtime()) ?: return null
@@ -70,10 +82,12 @@ class ScoutRatingViewModel @Inject constructor(
     }
 
     internal fun finishCinemaPlayback(ticket: CinemaPresenceTicket?, contentId: String?, completed: Boolean) {
+        if (!com.nuvio.tv.core.scout.FAMILY_MATCH_HOMOLOGATED) return
         store.cinemaPresence.finish(ticket, profileManager.scoutSelection(), profileManager.profileHistoryGenerationChanges.value, contentId, completed)
     }
 
     internal fun answerCinemaAttendance(ticket: CinemaPresenceTicket, selected: Set<Int>, guest: Boolean) {
+        if (!com.nuvio.tv.core.scout.FAMILY_MATCH_HOMOLOGATED) return
         if (!store.cinemaPresence.consume(ticket, profileManager.scoutSelection(), profileManager.profileHistoryGenerationChanges.value)) return
         if (selected.isEmpty() && !guest) return
         viewModelScope.launch {
@@ -91,9 +105,21 @@ class ScoutRatingViewModel @Inject constructor(
         viewModelScope.launch { store.setRating(title, rating) }
     }
 
+    internal suspend fun toggleSignatureLike(title: ScoutTitle, profileId: Int,
+        revision: Long, generation: Long, expected: ScoutRating?): Boolean =
+        store.toggleSignatureLike(title, profileId, revision, generation, expected)
+
     fun updateSettings(transform: (ScoutSettings) -> ScoutSettings) {
         viewModelScope.launch { store.update(transform) }
     }
+
+    internal val mosaicSelection = profileManager.scoutSelections()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), profileManager.scoutSelection())
+
+    internal suspend fun openMosaicDraft(owner: com.nuvio.tv.core.scout.ScoutSelection) = store.openMosaicDraft(owner)
+
+    internal suspend fun saveMosaicDraft(draft: com.nuvio.tv.core.scout.ScoutMosaicDraft, reset: Boolean): Boolean =
+        store.saveMosaicDraft(draft, reset)
 
     fun observeShowWatched(profileId: Int) = store.observeShowWatched(profileId)
 
@@ -106,16 +132,20 @@ class ScoutRatingViewModel @Inject constructor(
     }
 
     fun answerAsk(target: ScoutAskTarget, rating: ScoutRating?) {
-        store.clearAsk()
+        if (!store.askOwnerCurrent(target) || !store.clearAsk(target)) return
         viewModelScope.launch {
-            store.markAsked(target.askKey)
-            if (rating != null) store.setRating(target.title, rating)
+            try { store.answerOwnedAsk(target,rating) }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { /* Optional feedback cannot change playback or another profile. */ }
         }
     }
 
-    suspend fun shouldAsk(target: ScoutAskTarget): Boolean = scoutShouldAsk(store.current(), target)
+    suspend fun shouldAsk(target: ScoutAskTarget): Boolean {
+        val id = target.ownerProfileId ?: return false
+        return store.askOwnerCurrent(target) && scoutShouldAsk(store.profileOf(id),target) && store.askOwnerCurrent(target)
+    }
 
-    fun dropAsk() = store.clearAsk()
+    fun dropAsk(target: ScoutAskTarget) { store.clearAsk(target) }
 
     suspend fun genres(): Map<Int, String> = runCatching {
         resolver.genres(com.nuvio.tv.domain.model.TmdbCollectionMediaType.MOVIE) +

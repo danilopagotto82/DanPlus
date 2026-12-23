@@ -73,6 +73,7 @@ class SimklRelatedService @Inject constructor(
         fallbackItemType: String? = null,
         forceRefresh: Boolean = false
     ): List<MetaPreview> = withContext(Dispatchers.IO) {
+        if (!SIMKL_RELEASE_ENABLED) return@withContext emptyList()
         val resolved = resolveSimklTarget(meta, fallbackItemId)
             ?: return@withContext emptyList()
         val cacheKey = "${resolved.type}|${resolved.simklId}"

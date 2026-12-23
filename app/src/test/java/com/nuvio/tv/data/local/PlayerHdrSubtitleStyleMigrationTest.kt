@@ -36,6 +36,8 @@ class PlayerHdrSubtitleStyleMigrationTest {
     private fun withSettings(initial: Preferences, block: suspend (PlayerSettingsDataStore, MemoryStore) -> Unit) = runBlocking {
         val manager = mockk<ProfileManager>()
         every { manager.activeProfileId } returns MutableStateFlow(0)
+        every { manager.activeProfileReady } returns MutableStateFlow(true)
+        every { manager.profileSelectionRevision } returns MutableStateFlow(0L)
         val store = MemoryStore(initial)
         val factory = mockk<ProfileDataStoreFactory>()
         every { factory.get(any(), "player_settings") } returns store

@@ -21,13 +21,23 @@ class AssessmentInputsTest {
         val captured = AssessmentInputs.capture(settings, source)
         changes.forEach { assertFalse(captured.matches(it, source)) }
     }
-    @Test fun `audio format settings do not expire inputs`() {
+    // Audio presets are now part of the assessment's apply/undo plan. A changed
+    // format switch must invalidate the old plan, just like a changed buffer.
+    @Test fun `audio format settings invalidate the previous recommendation`() {
         val captured = AssessmentInputs.capture(settings, source)
-        listOf(settings.copy(allowTruehdPassthrough = !settings.allowTruehdPassthrough),
+        listOf(settings.copy(allowAc3Passthrough = !settings.allowAc3Passthrough),
+            settings.copy(allowEac3Passthrough = !settings.allowEac3Passthrough),
+            settings.copy(allowTruehdPassthrough = !settings.allowTruehdPassthrough),
+            settings.copy(allowDtsPassthrough = !settings.allowDtsPassthrough),
             settings.copy(allowDtshdPassthrough = !settings.allowDtshdPassthrough),
-            settings.copy(deniedCodecHandling = DeniedCodecHandling.TRANSCODE_AC3),
-            settings.copy(surroundFormatMode = SurroundFormatMode.MANUAL))
-            .forEach { assertTrue(captured.matches(it, source)) }
+            settings.copy(useSystemPassthrough = !settings.useSystemPassthrough),
+            settings.copy(dtsHdTvPassthrough = !settings.dtsHdTvPassthrough),
+            settings.copy(surroundTvArcSoundbar = !settings.surroundTvArcSoundbar),
+            settings.copy(surroundChannelTarget = SurroundChannelTarget.entries.first { it != settings.surroundChannelTarget }),
+            settings.copy(deniedCodecHandling = DeniedCodecHandling.entries.first { it != settings.deniedCodecHandling }),
+            settings.copy(surroundFormatMode = SurroundFormatMode.entries.first { it != settings.surroundFormatMode }))
+            .forEach { changed -> assertFalse("Stale audio plan must not be accepted", captured.matches(changed, source)) }
+        assertTrue(captured.matches(settings.copy(), source.copy()))
     }
     @Test fun `rewind and startup buffer intent changes expire inputs`() {
         val captured = AssessmentInputs.capture(settings, source)

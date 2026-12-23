@@ -6,6 +6,32 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlayerStartupPlaybackPolicyTest {
+    @Test fun advancingNoticeCannotCompleteRecoveryEvenAfterAnEarlierLongFile() {
+        fun accepted(duration: Long, rejected: Boolean, tunnel: Boolean): Boolean {
+            val notice = isPlaceholderPlayback(rejected, true, duration, 5_400_000L, 5_400_000L)
+            return PlayerStartupPlaybackPolicy.acceptsRecoveryFrame(true, tunnel, notice, duration, true)
+        }
+        for (tunnel in listOf(false, true)) {
+            assertFalse(accepted(8_000L, false, tunnel))
+            assertFalse(accepted(130_000L, false, tunnel))
+            assertFalse(accepted(5_400_000L, true, tunnel))
+            assertTrue(accepted(5_400_000L, false, tunnel))
+        }
+    }
+
+    @Test fun recoveryRequiresAFrameAndContentEvidence() {
+        fun accepts(rendered: Boolean = true, tunnel: Boolean = false, rejected: Boolean = false,
+            duration: Long = 600000L, advancing: Boolean = false) =
+            PlayerStartupPlaybackPolicy.acceptsRecoveryFrame(rendered, tunnel, rejected, duration, advancing)
+        assertFalse(accepts(rendered = false, advancing = true))
+        assertFalse(accepts(tunnel = true))
+        assertFalse(accepts(duration = 0))
+        assertFalse(accepts(rejected = true, duration = 10000, advancing = true))
+        assertTrue(accepts())
+        assertTrue(accepts(tunnel = true, advancing = true))
+        assertTrue(accepts(duration = -1, advancing = true))
+    }
+
 
     private fun baseState(
         shouldEnforceAutoplayOnFirstReady: Boolean = true,

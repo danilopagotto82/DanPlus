@@ -19,7 +19,8 @@ data class SavedFormatCheck(
     val atMs: Long,
     val withTvAnswers: Boolean,
     val audioRouteKey: String?,
-    val results: List<ClipResult>
+    val results: List<ClipResult>,
+    val assessmentFingerprint: String? = null
 )
 
 /** Results and rules describe this box and its audio chain, so they stay out of profile sync. */
@@ -28,9 +29,19 @@ object FormatCheckStore {
     private val rulesKey = stringPreferencesKey("stream_rules")
     private val appliedAudioKey = stringPreferencesKey("applied_audio")
     private val runningClipKey = stringPreferencesKey("running_clip")
+    private val partialResultsKey = stringPreferencesKey("partial_results")
 
     fun results(context: Context): Flow<SavedFormatCheck?> =
-        context.formatCheckDataStore.data.map { prefs -> prefs[resultsKey]?.let(::decodeResults) }
+        context.formatCheckDataStore.data.map { prefs ->
+            val partial = prefs[partialResultsKey]?.let(::decodeResults)
+            val complete = prefs[resultsKey]?.let(::decodeResults)
+            if (partial != null && (complete == null || partial.atMs >= complete.atMs)) partial else complete
+        }
+
+    /** Never destroy the last completed run when recording interrupted or partial evidence. */
+    suspend fun savePartialResults(context: Context, saved: SavedFormatCheck) {
+        context.formatCheckDataStore.edit { it[partialResultsKey] = encodeResults(saved) }
+    }
 
     fun rules(context: Context): Flow<Map<FormatFamily, StreamAction>> =
         context.formatCheckDataStore.data.map { prefs -> prefs[rulesKey]?.let(::decodeRules).orEmpty() }
@@ -49,7 +60,10 @@ object FormatCheckStore {
     }
 
     suspend fun saveResults(context: Context, saved: SavedFormatCheck) {
-        context.formatCheckDataStore.edit { it[resultsKey] = encodeResults(saved) }
+        context.formatCheckDataStore.edit {
+            it[resultsKey] = encodeResults(saved)
+            it.remove(partialResultsKey)
+        }
     }
 
     suspend fun saveRules(context: Context, rules: Map<FormatFamily, StreamAction>, appliedAudio: List<String>) {
@@ -63,6 +77,7 @@ object FormatCheckStore {
         put("atMs", saved.atMs)
         put("withTvAnswers", saved.withTvAnswers)
         saved.audioRouteKey?.let { put("audioRouteKey", it) }
+        saved.assessmentFingerprint?.let { put("assessmentFingerprint", it) }
         put("results", JSONArray().apply {
             saved.results.forEach { r ->
                 put(JSONObject().apply {
@@ -86,13 +101,16 @@ object FormatCheckStore {
             atMs = json.getLong("atMs"),
             withTvAnswers = json.optBoolean("withTvAnswers"),
             audioRouteKey = json.optString("audioRouteKey").takeIf { it.isNotBlank() },
+            assessmentFingerprint = json.optString("assessmentFingerprint").takeIf { it.matches(Regex("[0-9a-f]{64}")) },
             results = (0 until rows.length()).mapNotNull { i ->
                 val row = rows.getJSONObject(i)
                 val verdict = FormatVerdict.entries.firstOrNull { it.name == row.optString("verdict") }
                     ?: return@mapNotNull null
                 ClipResult(
                     clipId = row.getString("id"),
-                    verdict = verdict,
+                    verdict = if (verdict == FormatVerdict.FAILED &&
+                        row.optJSONArray("notes")?.toStrings().orEmpty().contains(FormatSettingNote.CLOSED_APP_LAST_RUN.name))
+                        FormatVerdict.NOT_TESTED else verdict,
                     decoder = row.optString("decoder").takeIf { it.isNotBlank() },
                     droppedFrames = row.optInt("dropped"),
                     passthrough = if (row.has("passthrough")) row.getBoolean("passthrough") else null,

@@ -2,6 +2,8 @@
 
 package com.nuvio.tv.ui.screens.home
 
+import com.nuvio.tv.ui.components.LibraryMarker
+import com.nuvio.tv.ui.components.LocalLibraryMembershipLookup
 import androidx.compose.ui.unit.Constraints
 import com.nuvio.tv.ui.v2.components.v2FocusDrawsOwnEdge
 import kotlin.math.roundToInt
@@ -587,6 +589,8 @@ private fun ModernCatalogRowItem(
 
     val metaPreview = item.metaPreview
     val isWatched = metaPreview?.let { isCatalogItemWatched(it) } ?: false
+    val membershipLookup = LocalLibraryMembershipLookup.current.value
+    val isInLibrary = metaPreview?.let { membershipLookup.contains(it.id, it.apiType) } ?: false
     val enrichedMeta by remember((payload as? ModernPayload.Catalog)?.itemId) {
         derivedStateOf { (payload as? ModernPayload.Catalog)?.itemId?.let { enrichedPreviews.value.map[it] } }
     }
@@ -688,6 +692,15 @@ private fun ModernCatalogRowItem(
         )
     }
 
+    val signatureReactionScope = LocalSignatureReactionScope.current
+    val signatureMovie = item.metaPreview?.takeIf { it.apiType.equals("movie", ignoreCase = true) }
+    val signatureAddon = (payload as? ModernPayload.Catalog)?.takeUnless {
+        it.itemId.startsWith("__placeholder_")
+    }?.addonBaseUrl
+    val onSignatureReaction: ((HomeSignatureReactionOwner) -> Unit)? =
+        if (signatureReactionScope != null && signatureMovie != null && signatureAddon != null) {
+            { owner -> signatureReactionScope.open(signatureMovie, signatureAddon, owner) }
+        } else null
     ModernCarouselCard(
         item = item,
         useLandscapeOverlayTreatment = item.usesLandscapeCardTreatment(useLandscapePosters, addonLandscapeBackdropLogo),
@@ -705,6 +718,7 @@ private fun ModernCatalogRowItem(
         trailerPreviewUrl = trailerPreviewUrl,
         trailerPreviewAudioUrl = trailerPreviewAudioUrl,
         isWatched = isWatched,
+        isInLibrary = isInLibrary,
         enrichedLogoUrl = enrichedLogoUrl,
         enrichedBackdropUrl = enrichedBackdropUrl,
         focusRequester = requester,
@@ -744,6 +758,7 @@ private fun ModernCatalogRowItem(
             }
         },
         onLongPress = onLongPress,
+        onSignatureReaction = onSignatureReaction,
         onBackdropInteraction = onBackdropInteraction,
         onTrailerEnded = { onExpandedCatalogFocusKeyChange(null) }
     )
@@ -1410,6 +1425,10 @@ internal fun ModernRowSection(
                                         Unit
                                     }
                                 }
+                                payload is ModernPayload.CollectionFolder -> {
+                                    val organize = LocalOrganizeFolder.current
+                                    remember(organize, payload) { { organize(payload.collectionId, payload.folderId) } }
+                                }
                                 else -> remember(Unit) { {} }
                             }
                             val expandedFocusKey = when (payload) {
@@ -1525,6 +1544,7 @@ private fun ModernCarouselCard(
     trailerPreviewUrl: String?,
     trailerPreviewAudioUrl: String?,
     isWatched: Boolean,
+    isInLibrary: Boolean,
     enrichedLogoUrl: String? = null,
     enrichedBackdropUrl: String? = null,
     focusRequester: FocusRequester,
@@ -1532,6 +1552,7 @@ private fun ModernCarouselCard(
     onFocusStateChanged: (Boolean) -> Unit = {},
     onClick: () -> Unit,
     onLongPress: () -> Unit,
+    onSignatureReaction: ((HomeSignatureReactionOwner) -> Unit)? = null,
     onBackdropInteraction: () -> Unit,
     onTrailerEnded: () -> Unit,
     modifier: Modifier = Modifier
@@ -1584,7 +1605,8 @@ private fun ModernCarouselCard(
         frozenLogoUrl.value = item.heroPreview.logo
     }
     // A frozen logo that failed to load gives way to the enriched one, so the card shows the logo the hero shows.
-    var landscapeLogoLoadFailed by remember(frozenLogoUrl.value) { mutableStateOf(false) }
+    val personalArt = com.nuvio.tv.ui.components.rememberPersonalArtwork(item.metaPreview?.id, item.metaPreview?.type, item.metaPreview?.imdbId)
+    var landscapeLogoLoadFailed by remember(frozenLogoUrl.value, personalArt.logo) { mutableStateOf(false) }
     if (!enrichedLogoUrl.isNullOrBlank() && frozenLogoUrl.value != enrichedLogoUrl) {
         // Outside landscape we always pick up the enriched URL so manual artwork
         // updates land instantly. Inside landscape we still adopt the enriched
@@ -1597,7 +1619,8 @@ private fun ModernCarouselCard(
             frozenLogoUrl.value = enrichedLogoUrl
         }
     }
-    val effectiveLogoUrl = frozenLogoUrl.value?.takeIf { !it.isPlaceholder() }
+    val originalLogoUrl = frozenLogoUrl.value?.takeIf { !it.isPlaceholder() }
+    val effectiveLogoUrl = personalArt.preview(com.nuvio.tv.core.tmdb.ArtworkKind.LOGO, originalLogoUrl)
     // Freeze the backdrop URL for landscape cards - prevents image reload when enrichment updates backdrop.
     val dataFrozenBackdrop = item.heroPreview.frozenBackdropUrl?.takeIf { !it.isPlaceholder() }
     val frozenBackdropUrl = remember(item.key) { mutableStateOf(dataFrozenBackdrop ?: item.heroPreview.backdrop?.takeIf { !it.isPlaceholder() }) }
@@ -1630,12 +1653,18 @@ private fun ModernCarouselCard(
         item.collapsedArtworkUrl(useLandscapeOverlayTreatment, effectiveBackdropUrl, alwaysShowLandscapeClearlogo)
     }
     val mixRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val imageUrl = when {
+    val originalImageUrl = when {
         payload?.scoutMix != null -> (if (mixRtl) payload.scoutMix.deckMirrored else payload.scoutMix.deck) ?: baseImageUrl
         payload == null -> baseImageUrl
         !payload.focusGifEnabled -> baseImageUrl
         else -> baseImageUrl
     }
+    val imageUrl = if (payload == null) personalArt.preview(
+        if (useLandscapeOverlayTreatment || (focusedPosterBackdropExpandEnabled && isBackdropExpanded))
+            com.nuvio.tv.core.tmdb.ArtworkKind.BACKDROP else com.nuvio.tv.core.tmdb.ArtworkKind.POSTER,
+        originalImageUrl
+    ) else originalImageUrl
+    val personalFallback = originalImageUrl?.takeIf { it != imageUrl && it.isNotBlank() }
     // GIF overlay: shown on top of the base image only when focused and loaded
     val focusGifUrl = when {
         payload == null -> null
@@ -1689,7 +1718,7 @@ private fun ModernCarouselCard(
     }
     val imageModel = remember(
         context, imageUrl, requestWidthPx, requestHeightPx, revalidationKey, homeImagePriority, posterAttempt,
-        showsLandscapeArtwork, lateFallbackUrl
+        showsLandscapeArtwork, lateFallbackUrl, personalFallback
     ) {
         imageUrl?.let {
             val builder = ImageRequest.Builder(context)
@@ -1704,7 +1733,9 @@ private fun ModernCarouselCard(
             if (revalidationKey > 0) {
                 builder.placeholderMemoryCacheKey(homePosterCacheKey(it, requestWidthPx, requestHeightPx, revalidationKey - 1))
             }
-            val fallbackExtras = item.customPosterCacheExtras(it, showsLandscapeArtwork)
+            val fallbackExtras = personalFallback?.let { url ->
+                mapOf(com.nuvio.tv.core.image.CustomPosterFallbackInterceptor.FALLBACK_URL_KEY to url)
+            } ?: item.customPosterCacheExtras(it, showsLandscapeArtwork)
             if (fallbackExtras.isNotEmpty()) builder.memoryCacheKeyExtras(fallbackExtras)
             builder.build()
         }
@@ -1747,6 +1778,18 @@ private fun ModernCarouselCard(
     val hasLandscapeLogo = showTitleOverlay && !effectiveLogoUrl.isNullOrBlank() && !landscapeLogoLoadFailed
     var longPressTriggered by remember { mutableStateOf(false) }
     val longPressKeyTracker = rememberLongPressKeyTracker()
+    val signatureContext = LocalSignatureReactionScope.current
+    val signatureTap = remember(item) { SignatureTapArbiter() }
+    val signatureCoroutine = rememberCoroutineScope()
+    val latestSignatureClick = rememberUpdatedState(onClick)
+    val latestSignatureReaction = rememberUpdatedState(onSignatureReaction)
+    var signatureSingleJob by remember(item) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    fun cancelSignatureTap() {
+        signatureSingleJob?.cancel()
+        signatureSingleJob = null
+        signatureTap.cancel()
+    }
+    DisposableEffect(signatureTap) { onDispose { cancelSignatureTap() } }
     val backgroundCardColor = NuvioTheme.colors.BackgroundCard
     val titleMedium = MaterialTheme.typography.titleMedium
     val backgroundPainter = remember(backgroundCardColor) { ColorPainter(backgroundCardColor) }
@@ -1815,6 +1858,7 @@ private fun ModernCarouselCard(
     ) {
         NuvioCard(
             onClick = {
+                cancelSignatureTap()
                 if (longPressTriggered) {
                     longPressTriggered = false
                 } else {
@@ -1832,6 +1876,7 @@ private fun ModernCarouselCard(
                 .focusRequester(focusRequester)
                 .onFocusChanged {
                     isFocused = it.isFocused
+                    if (!it.isFocused) cancelSignatureTap()
                     onFocusStateChanged(it.isFocused)
                     if (it.isFocused) {
                         onFocused()
@@ -1839,17 +1884,29 @@ private fun ModernCarouselCard(
                 }
                 .onPreviewKeyEvent { event ->
                     val native = event.nativeKeyEvent
+                    val select = isSelectKey(native.keyCode)
+                    val signatureEnabled = signatureContext != null && onSignatureReaction != null &&
+                        (signatureTap.active || signatureContext.capture() != null)
+                    if (native.action == AndroidKeyEvent.ACTION_DOWN && !select) cancelSignatureTap()
+                    if (signatureEnabled && select && native.action == AndroidKeyEvent.ACTION_DOWN &&
+                        native.repeatCount == 0) {
+                        signatureSingleJob?.cancel()
+                        signatureSingleJob = null
+                        signatureTap.down(signatureContext?.capture(), native.eventTime)
+                    }
                     if (native.action == AndroidKeyEvent.ACTION_DOWN) {
                         if (focusedPosterBackdropExpandEnabled && shouldResetBackdropTimer(event.key)) {
                             onBackdropInteraction()
                         }
                         if (native.keyCode == AndroidKeyEvent.KEYCODE_MENU) {
+                            cancelSignatureTap()
                             longPressTriggered = true
                             onLongPress()
                             return@onPreviewKeyEvent true
                         }
                     }
                     if (longPressKeyTracker.handle(native, ::isSelectKey) {
+                            cancelSignatureTap()
                             longPressTriggered = true
                             onLongPress()
                         }
@@ -1865,6 +1922,29 @@ private fun ModernCarouselCard(
                     ) {
                         longPressTriggered = false
                         return@onPreviewKeyEvent true
+                    }
+                    if (signatureEnabled && select) {
+                        when (native.action) {
+                            AndroidKeyEvent.ACTION_DOWN -> return@onPreviewKeyEvent true
+                            AndroidKeyEvent.ACTION_UP -> {
+                                val result = signatureTap.up(native.eventTime)
+                                if (result != null && signatureContext?.current(result.owner) == true) {
+                                    if (result.double) {
+                                        cancelSignatureTap()
+                                        latestSignatureReaction.value?.invoke(result.owner)
+                                    } else {
+                                        signatureSingleJob = signatureCoroutine.launch {
+                                            delay(SignatureTapArbiter.WINDOW_MS)
+                                            if (signatureTap.takeSingle(result.owner) &&
+                                                isFocused && signatureContext?.current(result.owner) == true) {
+                                                latestSignatureClick.value.invoke()
+                                            }
+                                        }
+                                    }
+                                } else cancelSignatureTap()
+                                return@onPreviewKeyEvent true
+                            }
+                        }
                     }
                     false
                 },
@@ -2034,13 +2114,16 @@ private fun ModernCarouselCard(
                 }
 
                 if (hasLandscapeLogo) {
-                    val logoModel = remember(context, effectiveLogoUrl, maxLogoWidthPx, logoHeightPx) {
+                    val logoModel = remember(context, effectiveLogoUrl, originalLogoUrl, maxLogoWidthPx, logoHeightPx) {
                         effectiveLogoUrl?.let {
                             ImageRequest.Builder(context)
                                 .data(it)
                                 .crossfade(false)
                                 .memoryCacheKey("${it}_${maxLogoWidthPx}x${logoHeightPx}")
                                 .size(width = maxLogoWidthPx, height = logoHeightPx)
+                                .apply { originalLogoUrl?.takeIf { url -> url != it && url.isNotBlank() }?.let { url ->
+                                    memoryCacheKeyExtras(mapOf(com.nuvio.tv.core.image.CustomPosterFallbackInterceptor.FALLBACK_URL_KEY to url))
+                                } }
                                 .build()
                         }
                     }
@@ -2121,6 +2204,13 @@ private fun ModernCarouselCard(
                 }
                 if (isWatched) {
                     WatchedMarker(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(end = NuvioTheme.spacing.sm, top = NuvioTheme.spacing.sm)
+                            .zIndex(2f)
+                    )
+                } else if (isInLibrary) {
+                    LibraryMarker(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(end = NuvioTheme.spacing.sm, top = NuvioTheme.spacing.sm)

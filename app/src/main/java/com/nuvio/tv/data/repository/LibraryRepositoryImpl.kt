@@ -1,5 +1,7 @@
 package com.nuvio.tv.data.repository
 
+import kotlinx.coroutines.flow.catch
+import com.nuvio.tv.core.tracking.LibraryMembershipLookup
 import android.util.Log
 import com.nuvio.tv.R
 import com.nuvio.tv.core.auth.AuthManager
@@ -155,6 +157,25 @@ class LibraryRepositoryImpl @Inject constructor(
     ) { tabs -> tabs.flatMap { it } }
         .distinctUntilChanged()
 
+    override val membershipLookup: Flow<LibraryMembershipLookup> = combine(
+        profileManager.activeProfileId, profileManager.profileSelectionRevision, sourceMode
+    ) { profileId, revision, mode -> Triple(profileId, revision, mode) }
+        .flatMapLatest { (profileId, revision, mode) ->
+            val provider = mode.providerId?.let(trackingProviders::provider)
+            val lookup = provider?.observeMembershipLookup()
+                ?: libraryPreferences.markerItemsForProfile(profileId).map { items ->
+                    val keys = items.mapTo(HashSet()) { it.type.lowercase() to it.id }
+                    LibraryMembershipLookup { id, type -> (type.lowercase() to id) in keys }
+                }
+            lookup.map { membership ->
+                LibraryMembershipLookup { id, type ->
+                    profileManager.activeProfileId.value == profileId &&
+                        profileManager.profileSelectionRevision.value == revision &&
+                        membership.contains(id, type)
+                }
+            }.onStart { emit(LibraryMembershipLookup { _, _ -> false }) }
+        }
+
     override fun isInLibrary(itemId: String, itemType: String): Flow<Boolean> {
         return sourceMode.flatMapLatest { mode ->
             val provider = mode.providerId?.let(trackingProviders::provider)
@@ -166,6 +187,62 @@ class LibraryRepositoryImpl @Inject constructor(
             }
         }.distinctUntilChanged()
     }
+
+    override fun confirmedListNames(itemId: String, itemType: String): Flow<List<String>> =
+        combine(profileManager.activeProfileId, profileManager.profileSelectionRevision,
+            profileManager.activeProfileReady, profileManager.profileHistoryGenerationChanges
+        ) { id, revision, ready, generation -> Triple(id, revision, generation).takeIf { ready } }
+            .flatMapLatest { owner ->
+                if (owner == null) return@flatMapLatest flowOf(emptyList<String>())
+                val local = libraryPreferences.markerItemsForProfile(owner.first).map { items ->
+                    items.any { it.id == itemId && it.type.equals(itemType, ignoreCase = true) }
+                }
+                val trakt = trackingProviders.providers().filterIsInstance<TraktTrackingLibraryProvider>().singleOrNull()
+                val names = trakt?.isAuthenticated?.flatMapLatest { enabled ->
+                    if (enabled) trakt.confirmedNames(itemId, itemType).onStart { emit(emptyList()) }
+                    else flowOf(emptyList<String>())
+                }?.catch { emit(emptyList()) } ?: flowOf(emptyList<String>())
+                combine(local, names) { saved, remote ->
+                    if (!profileManager.activeProfileReady.value || owner.first != profileManager.activeProfileId.value ||
+                        owner.second != profileManager.profileSelectionRevision.value ||
+                        owner.third != profileManager.profileHistoryGenerationChanges.value) emptyList()
+                    else buildList {
+                        if (saved) add(appContext.getString(com.nuvio.tv.R.string.library_watchlist))
+                        remote.forEach { add("$it · Trakt") }
+                    }
+                }.onStart { emit(emptyList()) }.catch { emit(emptyList()) }
+            }.distinctUntilChanged()
+
+    override fun confirmedDetailLists(itemId: String, itemType: String):
+        Flow<List<com.nuvio.tv.domain.repository.ConfirmedDetailList>> =
+        combine(profileManager.activeProfileId, profileManager.profileSelectionRevision,
+            profileManager.activeProfileReady, profileManager.profileHistoryGenerationChanges
+        ) { id, revision, ready, generation -> Triple(id, revision, generation).takeIf { ready } }
+            .flatMapLatest { owner ->
+                if (owner == null) return@flatMapLatest flowOf(emptyList<com.nuvio.tv.domain.repository.ConfirmedDetailList>())
+                val local = libraryPreferences.markerItemsForProfile(owner.first).map { items ->
+                    if (items.none { it.id == itemId && it.type.equals(itemType, ignoreCase = true) }) emptyList()
+                    else listOf(com.nuvio.tv.domain.repository.ConfirmedDetailList(
+                        "local|" + LOCAL_LIBRARY_LIST_KEY, appContext.getString(R.string.library_watchlist),
+                        items.map { saved -> LibraryEntry(
+                            id = saved.id, type = saved.type, name = saved.name, poster = saved.poster,
+                            posterShape = saved.posterShape, background = saved.background, logo = saved.logo,
+                            description = saved.description, releaseInfo = saved.releaseInfo, imdbRating = saved.imdbRating,
+                            genres = saved.genres, addonBaseUrl = saved.addonBaseUrl, listedAt = saved.addedAt
+                        ) }))
+                }
+                val trakt = trackingProviders.providers().filterIsInstance<TraktTrackingLibraryProvider>().singleOrNull()
+                val remote = trakt?.isAuthenticated?.flatMapLatest { enabled ->
+                    if (enabled) trakt.confirmedDetailLists(itemId, itemType)
+                    else flowOf(emptyList<com.nuvio.tv.domain.repository.ConfirmedDetailList>())
+                }?.catch { emit(emptyList()) } ?: flowOf(emptyList<com.nuvio.tv.domain.repository.ConfirmedDetailList>())
+                combine(local, remote) { saved, external ->
+                    if (!profileManager.activeProfileReady.value || owner.first != profileManager.activeProfileId.value ||
+                        owner.second != profileManager.profileSelectionRevision.value ||
+                        owner.third != profileManager.profileHistoryGenerationChanges.value) emptyList()
+                    else saved + external
+                }.catch { emit(emptyList()) }
+            }.distinctUntilChanged()
 
     override fun isInWatchlist(itemId: String, itemType: String): Flow<Boolean> {
         return sourceMode.flatMapLatest { mode ->

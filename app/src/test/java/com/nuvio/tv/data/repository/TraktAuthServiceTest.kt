@@ -127,6 +127,28 @@ class TraktAuthServiceTest {
         coVerify(exactly = 0) { notice.markTraktAuthenticated() }
     }
 
+    @Test
+    fun `a profile switch during device code polling cannot authorize another profile`() = runTest {
+        var profileId = 1
+        val flow = TraktAuthState(deviceCode = "device-code")
+        val store = mockk<TraktAuthDataStore>()
+        every { store.activeProfileId } answers { profileId }
+        coEvery { store.getCurrentState(1) } returns flow
+        coEvery { store.finishDeviceFlow(1, flow, any()) } returns false
+        val api = mockk<TraktApi>()
+        coEvery { api.requestDeviceToken(any()) } coAnswers {
+            profileId = 2
+            Response.success(TraktTokenResponseDto("token", "bearer", 3600, "refresh", createdAt = 2L))
+        }
+        val notice = mockk<AuthSessionNoticeDataStore>()
+        val service = spyk(TraktAuthService(mockk(relaxed = true), api, store, notice))
+        every { service.hasRequiredCredentials() } returns true
+        val result = service.pollDeviceToken()
+        assertEquals(true, result is TraktTokenPollResult.Failed)
+        coVerify(exactly = 0) { store.saveToken(any()) }
+        coVerify(exactly = 0) { notice.markTraktAuthenticated() }
+    }
+
     private fun authenticatedState(): TraktAuthState {
         return TraktAuthState(
             accessToken = "access-token",

@@ -1,5 +1,7 @@
 package com.nuvio.tv.data.simkl
 
+import com.nuvio.tv.core.tracking.LibraryMembershipLookup
+import kotlinx.coroutines.flow.combine
 import com.nuvio.tv.core.tracking.TrackingExternalIds
 import com.nuvio.tv.core.tracking.TrackingLibraryProvider
 import com.nuvio.tv.core.tracking.TrackingListStatus
@@ -41,6 +43,15 @@ class SimklLibraryService @Inject constructor(
     }.distinctUntilChanged()
 
     override fun recognizesListKey(key: String): Boolean = simklLibraryStatusDefinition(key) != null
+
+    override fun observeMembershipLookup(): Flow<LibraryMembershipLookup> =
+        combine(syncRepository.projection, authStorage.state, syncRepository.state) { projection, _, _ ->
+            val owner = authStorage.currentScope()
+            LibraryMembershipLookup { id, type ->
+                syncRepository.isMarkerProjectionCurrent(projection, owner) &&
+                    projection.membershipKey(id, type.normalizedContentType()) != null
+            }
+        }.onStart { syncRepository.refreshAsync(TrackingRefreshIntent.AUTOMATIC) }
 
     override fun observeMembership(itemId: String, itemType: String): Flow<Set<String>> =
         syncRepository.projection.map { projection ->
@@ -84,17 +95,9 @@ class SimklLibraryService @Inject constructor(
         changes: ListMembershipChanges,
         destructiveRemovalConfirmed: Boolean
     ) {
-        require(authStorage.state.value.isAuthenticated) { "Simkl authentication is required" }
-        syncRepository.ensureLoaded()
-        val snapshot = syncRepository.state.value.snapshot
-        val entryIndex = syncRepository.currentEntryIndex()
-        val currentEntry = if (entryIndex != null) {
-            entryIndex.firstMatchingContentId(snapshot.entries, item.itemId)
-        } else {
-            snapshot.entries.firstOrNull { candidate ->
-                candidate.matchesSimklContentId(item.itemId)
-            }
-        }
+        val owner = syncRepository.requireActionOwner()
+        val (snapshot, entryIndex) = syncRepository.snapshotForAction(owner)
+        val currentEntry = entryIndex.firstMatchingContentId(snapshot.entries, item.itemId)
         val currentDefinition = currentEntry?.status?.let { status ->
             simklLibraryStatusDefinitions.firstOrNull { it.status == status }
         }
@@ -135,9 +138,10 @@ class SimklLibraryService @Inject constructor(
         val result = when (mutation) {
             is SimklLibraryMutation.Move -> mutationService.moveToList(
                 listOf(reference),
-                mutation.destination
+                mutation.destination,
+                owner
             )
-            SimklLibraryMutation.Remove -> mutationService.removeFromList(listOf(reference))
+            SimklLibraryMutation.Remove -> mutationService.removeFromList(listOf(reference), owner)
         }
         check(result.isComplete) {
             "Simkl could not match ${result.notFoundCount} of ${result.attemptedCount} library items"

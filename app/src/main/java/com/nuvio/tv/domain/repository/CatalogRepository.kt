@@ -4,7 +4,12 @@ import com.nuvio.tv.core.network.NetworkResult
 import com.nuvio.tv.domain.model.CatalogRow
 import kotlinx.coroutines.flow.Flow
 
+data class EditorialDocument(val status: Int, val headers: okhttp3.Headers, val body: String?)
+
 interface CatalogRepository {
+    /** Read a bounded JSON extension without lossy conversion to a Home row. */
+    suspend fun readEditorialDocument(url: String): EditorialDocument? = null
+
     fun getCatalog(
         addonBaseUrl: String,
         addonId: String,
