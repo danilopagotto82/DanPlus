@@ -20,6 +20,103 @@ internal object SourceFailoverSelection {
     private val defaultFacts = DebridStreamPreferences()
 
     /**
+     * Tier order inside the same quality/resolution band during source fallback:
+     * 1. Cached Debrid (never uncached/checking/unknown)
+     * 2. Direct HTTP(S) / media server
+     * 3. Usenet (playable HTTP(S) bridge link)
+     * 4. P2P (plain torrent/magnet, never an uncached Debrid entry)
+     */
+    internal enum class FailoverSourceTier {
+        DEBRID_CACHED,
+        HTTP_DIRECT,
+        USENET,
+        P2P
+    }
+
+    /**
+     * Classifies a candidate for quality-first fallback across addons.
+     * Returns null for uncached Debrid entries, external browser links, or episode mismatches.
+     */
+    fun classifyForQualityFailover(stream: Stream, season: Int?, episode: Int?): FailoverSourceTier? {
+        if (stream.isExternal() || !matchesEpisode(stream, season, episode)) return null
+        when (stream.debridCacheStatus?.state) {
+            StreamDebridCacheState.CHECKING,
+            StreamDebridCacheState.NOT_CACHED,
+            StreamDebridCacheState.UNKNOWN -> return null
+            null, StreamDebridCacheState.CACHED -> Unit
+        }
+        val resolve = stream.clientResolve
+        if (resolve != null && resolve.type.equals("debrid", ignoreCase = true) && resolve.isCached != true) {
+            return null
+        }
+        if (isUsenet(stream)) {
+            return if (addressKey(stream.getStreamUrl()) != null) FailoverSourceTier.USENET else null
+        }
+        if (stream.isDirectDebrid() || stream.debridCacheStatus?.state == StreamDebridCacheState.CACHED) {
+            val url = stream.getStreamUrl()?.takeIf(String::isNotBlank)
+            return if (stream.isDirectDebrid() || (url != null && addressKey(url) != null)) {
+                FailoverSourceTier.DEBRID_CACHED
+            } else {
+                null
+            }
+        }
+        if (stream.serverTarget != null) return FailoverSourceTier.HTTP_DIRECT
+        val url = stream.getStreamUrl()?.takeIf(String::isNotBlank)
+        if (url != null) {
+            return if (addressKey(url) != null) FailoverSourceTier.HTTP_DIRECT else null
+        }
+        if (stream.isTorrent() && stream.debridCacheStatus == null && stream.clientResolve == null) {
+            return FailoverSourceTier.P2P
+        }
+        return null
+    }
+
+    /**
+     * Selects the next fallback source across ALL addons by exhausting the current quality/resolution
+     * band first (Debrid Cached -> HTTP Direct -> Usenet -> P2P) before stepping down to lower quality.
+     * Never selects uncached Debrid entries; returns null when exhausted so UI returns to the source list.
+     */
+    fun selectNextByQualityAndTier(
+        streams: List<Stream>,
+        currentStream: Stream,
+        triedKeys: Set<String>,
+        season: Int?,
+        episode: Int?,
+        preferences: DebridStreamPreferences = defaultFacts,
+        predicate: (Stream) -> Boolean = { true }
+    ): Stream? {
+        val currentKey = failoverKey(currentStream)
+        val currentAddress = addressKey(currentStream.getStreamUrl())
+        val currentDebridKey = debridKey(currentStream)
+        val currentResRank = DirectDebridStreamFilter.factsFor(currentStream, preferences).resolutionRank
+
+        val eligible = streams.mapIndexedNotNull { idx, candidate ->
+            if (candidate == currentStream) return@mapIndexedNotNull null
+            if (!predicate(candidate)) return@mapIndexedNotNull null
+            val tier = classifyForQualityFailover(candidate, season, episode) ?: return@mapIndexedNotNull null
+            val key = failoverKey(candidate) ?: return@mapIndexedNotNull null
+            val address = addressKey(candidate.getStreamUrl())
+            val dKey = debridKey(candidate)
+            if (key == currentKey || key in triedKeys) return@mapIndexedNotNull null
+            if (address != null && (address == currentAddress || address in triedKeys)) return@mapIndexedNotNull null
+            if (dKey != null && (dKey == currentDebridKey || dKey in triedKeys)) return@mapIndexedNotNull null
+            val facts = DirectDebridStreamFilter.factsFor(candidate, preferences)
+            Triple(candidate, tier, Triple(facts.resolutionRank, facts.qualityRank, idx))
+        }
+        if (eligible.isEmpty()) return null
+
+        return eligible.minWithOrNull(
+            compareBy<Triple<Stream, FailoverSourceTier, Triple<Int, Int, Int>>> { (_, _, meta) ->
+                if (meta.first <= currentResRank) 0 else 1
+            }
+                .thenBy { (_, _, meta) -> meta.first }
+                .thenBy { (_, tier, _) -> tier.ordinal }
+                .thenBy { (_, _, meta) -> meta.second }
+                .thenBy { (_, _, meta) -> meta.third }
+        )?.first
+    }
+
+    /**
      * The server version, the link, or for a debrid entry not prepared yet its torrent and file,
      * so a failed entry is not tried twice.
      */

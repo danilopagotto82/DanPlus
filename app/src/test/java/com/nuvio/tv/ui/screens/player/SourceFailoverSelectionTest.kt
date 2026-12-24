@@ -329,4 +329,68 @@ class SourceFailoverSelectionTest {
         // Only Usenet left: nothing is picked, so the error shows and the user chooses.
         assertNull(SourceFailoverSelection.selectNext(streams.take(3), 0, key, key, emptySet(), null, null))
     }
+
+    @Test
+    fun qualityFirstFailoverExhaustsSameResolutionAcrossAddonsAndTierOrderBeforeSteppingDown() {
+        val failed4k = stream(
+            url = "https://debrid-a.example/4k.mkv",
+            clientResolve = torboxResolve(season = null, episode = null),
+            cacheState = StreamDebridCacheState.CACHED,
+            name = "Movie 2160p REMUX"
+        ).copy(addonName = "AddonA")
+        val addonA1080 = stream(
+            url = "https://debrid-a.example/1080p.mkv",
+            clientResolve = torboxResolve(season = null, episode = null).copy(fileIdx = 10),
+            cacheState = StreamDebridCacheState.CACHED,
+            name = "Movie 1080p WEB-DL"
+        ).copy(addonName = "AddonA")
+        val addonB4kDebridCached = stream(
+            url = "https://debrid-b.example/4k.mkv",
+            clientResolve = torboxResolve(season = null, episode = null).copy(fileIdx = 11),
+            cacheState = StreamDebridCacheState.CACHED,
+            name = "Movie 2160p WEB-DL"
+        ).copy(addonName = "AddonB")
+        val addonC4kHttp = stream(
+            url = "https://http-c.example/4k.mkv",
+            name = "Movie 2160p WEB-DL"
+        ).copy(addonName = "AddonC")
+        val addonD4kUsenet = stream(
+            url = "https://aio.example/usenet/4k.mkv",
+            name = "NZBgeek 2160p"
+        ).copy(addonName = "AddonD")
+        val addonE4kP2p = stream(
+            infoHash = "1111111111111111111111111111111111111111",
+            name = "Movie 2160p P2P"
+        ).copy(addonName = "AddonE")
+        val addonF4kDebridUncached = stream(
+            url = "https://debrid-f.example/uncached-4k.mkv",
+            clientResolve = torboxResolve(season = null, episode = null, cached = false).copy(fileIdx = 12),
+            cacheState = StreamDebridCacheState.NOT_CACHED,
+            name = "Movie 2160p REMUX"
+        ).copy(addonName = "AddonF")
+
+        val pool = listOf(
+            failed4k,
+            addonA1080,
+            addonF4kDebridUncached,
+            addonE4kP2p,
+            addonD4kUsenet,
+            addonC4kHttp,
+            addonB4kDebridCached
+        )
+
+        val tried = mutableSetOf<String>()
+        val order = listOf(addonB4kDebridCached, addonC4kHttp, addonD4kUsenet, addonE4kP2p, addonA1080)
+        for (expected in order) {
+            val pick = SourceFailoverSelection.selectNextByQualityAndTier(pool, failed4k, tried, null, null)
+            assertSame(expected, pick)
+            tried += listOfNotNull(
+                SourceFailoverSelection.failoverKey(expected),
+                SourceFailoverSelection.addressKey(expected.getStreamUrl()),
+                SourceFailoverSelection.debridKey(expected)
+            )
+        }
+        // Only uncached Debrid remains -> must return null so UI returns to source search window.
+        assertNull(SourceFailoverSelection.selectNextByQualityAndTier(pool, failed4k, tried, null, null))
+    }
 }

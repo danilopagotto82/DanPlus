@@ -108,7 +108,7 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 
 private const val TAG = "StreamScreenViewModel"
-private const val MAX_NOT_CACHED_FALLBACKS = 3
+private const val MAX_NOT_CACHED_FALLBACKS = 8
 private const val DIRECT_AUTOPLAY_HARD_TIMEOUT_MS = 60_000L
 private const val STREAM_FILTER_PAGE_SIZE = 100
 private const val BADGE_PUBLISH_INTERVAL_NS = 300_000_000L
@@ -2179,58 +2179,35 @@ class StreamScreenViewModel @Inject constructor(
                 null
             }
             DirectDebridResolveResult.NotCached -> {
-                val tried = triedKeys + listOfNotNull(SourceFailoverSelection.failoverKey(stream))
-                val next = if (strictCinema) nextStrictCinemaSource(stream, tried) else nextCachedSourceAfter(stream, tried)
-                if (strictCinema && !cinemaScopeCurrent()) return null
-                if (next != null && tried.size <= MAX_NOT_CACHED_FALLBACKS) {
-                    Log.i(TAG, "resolveStreamForPlayback: not cached, trying the next cached source")
-                    updateUiStateIfChanged {
-                        it.copy(directAutoPlayMessage = context.getString(R.string.debrid_not_cached_trying_next), selectedSourceLine = null)
-                    }
-                    resolveStreamForPlayback(next, tried, strictCinema = strictCinema)?.takeIf {
-                        !strictCinema || cinemaScopeCurrent()
-                    }?.also {
-                        if (playedFallbackSource == null) playedFallbackSource = next
-                        updateUiStateIfChanged { state ->
-                            if (state.isDirectAutoPlayFlow) state.copy(directAutoPlayMessage = null)
-                            else state.copy(showDirectAutoPlayOverlay = false, directAutoPlayMessage = null)
-                        }
-                    }
-                } else {
-                    showDirectDebridPlaybackError(context.getString(R.string.debrid_not_cached), refreshStreams = false)
-                    null
-                }
+                tryNextAutoFailoverSource(
+                    stream = stream,
+                    triedKeys = triedKeys,
+                    strictCinema = strictCinema,
+                    logReason = "not cached",
+                    exhaustedMessage = context.getString(R.string.debrid_not_cached)
+                )
             }
             DirectDebridResolveResult.Stale -> {
-                val tried = triedKeys + listOfNotNull(SourceFailoverSelection.failoverKey(stream))
-                val next = if (strictCinema) nextStrictCinemaSource(stream, tried) else nextCachedSourceAfter(stream, tried)
-                if (strictCinema && !cinemaScopeCurrent()) return null
-                if (next != null && tried.size <= MAX_NOT_CACHED_FALLBACKS) {
-                    Log.i(TAG, "resolveStreamForPlayback: stale source, trying the next cached source")
-                    updateUiStateIfChanged {
-                        it.copy(directAutoPlayMessage = context.getString(R.string.debrid_not_cached_trying_next), selectedSourceLine = null)
-                    }
-                    resolveStreamForPlayback(next, tried, strictCinema = strictCinema)?.takeIf {
-                        !strictCinema || cinemaScopeCurrent()
-                    }?.also {
-                        if (playedFallbackSource == null) playedFallbackSource = next
-                        updateUiStateIfChanged { state ->
-                            if (state.isDirectAutoPlayFlow) state.copy(directAutoPlayMessage = null)
-                            else state.copy(showDirectAutoPlayOverlay = false, directAutoPlayMessage = null)
-                        }
-                    }
-                } else {
-                    showDirectDebridPlaybackError(context.getString(R.string.debrid_stale_stream), refreshStreams = true)
-                    null
-                }
+                tryNextAutoFailoverSource(
+                    stream = stream,
+                    triedKeys = triedKeys,
+                    strictCinema = strictCinema,
+                    logReason = "stale source",
+                    exhaustedMessage = context.getString(R.string.debrid_stale_stream)
+                )
             }
             is DirectDebridResolveResult.Busy -> {
                 showDirectDebridPlaybackError(context.getString(R.string.debrid_busy, result.httpStatus), refreshStreams = false)
                 null
             }
             DirectDebridResolveResult.Error -> {
-                showDirectDebridPlaybackError(context.getString(R.string.debrid_resolution_failed), refreshStreams = false)
-                null
+                tryNextAutoFailoverSource(
+                    stream = stream,
+                    triedKeys = triedKeys,
+                    strictCinema = strictCinema,
+                    logReason = "debrid resolution error",
+                    exhaustedMessage = context.getString(R.string.debrid_resolution_failed)
+                )
             }
         }
     }
@@ -2451,23 +2428,59 @@ class StreamScreenViewModel @Inject constructor(
             cinemaDebridPreferences == preferences && it in _uiState.value.allStreams }
     }
 
-    /** The next entry in the list, after [stream], that is a ready link or a cached debrid source. */
-    private fun nextCachedSourceAfter(stream: Stream, tried: Set<String>): Stream? {
-        val streams = _uiState.value.filteredStreams
-        val index = streams.indexOfFirst { it == stream }.takeIf { it >= 0 }
-            ?: SourceFailoverSelection.failoverKey(stream)?.let { key ->
-                streams.indexOfFirst { SourceFailoverSelection.failoverKey(it) == key }
+    private suspend fun tryNextAutoFailoverSource(
+        stream: Stream,
+        triedKeys: Set<String>,
+        strictCinema: Boolean,
+        logReason: String,
+        exhaustedMessage: String
+    ): StreamPlaybackInfo? {
+        val tried = triedKeys + listOfNotNull(
+            SourceFailoverSelection.failoverKey(stream),
+            SourceFailoverSelection.addressKey(stream.getStreamUrl()),
+            SourceFailoverSelection.debridKey(stream)
+        )
+        val next = if (strictCinema) nextStrictCinemaSource(stream, tried) else nextCachedSourceAfter(stream, tried)
+        if (strictCinema && !cinemaScopeCurrent()) return null
+        if (next != null && tried.size <= MAX_NOT_CACHED_FALLBACKS * 3) {
+            Log.i(TAG, "resolveStreamForPlayback: $logReason, trying next source (${next.addonName})")
+            updateUiStateIfChanged {
+                it.copy(directAutoPlayMessage = context.getString(R.string.debrid_not_cached_trying_next), selectedSourceLine = null)
             }
-            ?: -1
-        val startIndex = if (index >= 0) index + 1 else 0
+            return resolveStreamForPlayback(next, tried, strictCinema = strictCinema)?.takeIf {
+                !strictCinema || cinemaScopeCurrent()
+            }?.also {
+                if (playedFallbackSource == null) playedFallbackSource = next
+                updateUiStateIfChanged { state ->
+                    if (state.isDirectAutoPlayFlow) state.copy(directAutoPlayMessage = null)
+                    else state.copy(showDirectAutoPlayOverlay = false, directAutoPlayMessage = null)
+                }
+            }
+        }
+        showDirectDebridPlaybackError(exhaustedMessage, refreshStreams = false)
+        return null
+    }
+
+    /**
+     * Picks the next eligible source across ALL addons keeping the same quality/resolution first
+     * (Debrid Cached -> HTTP Direct -> Usenet -> P2P) before stepping down in quality.
+     * Never selects uncached Debrid entries; returns null to return cleanly to the source list.
+     */
+    private fun nextCachedSourceAfter(stream: Stream, tried: Set<String>): Stream? {
+        val streams = _uiState.value.allStreams.ifEmpty { _uiState.value.filteredStreams }
         val movie = contentType.equals("movie", ignoreCase = true)
         val knownTitle = contentName ?: title
         val currentCut = if (movie) stream.filmCutEvidence(knownTitle) else null
-        return streams.drop(startIndex).firstOrNull { candidate ->
+        return SourceFailoverSelection.selectNextByQualityAndTier(
+            streams = streams,
+            currentStream = stream,
+            triedKeys = tried,
+            season = season,
+            episode = episode,
+            preferences = latestDebridStreamPreferences
+        ) { candidate ->
             (currentCut == null || FilmCutFallbackPolicy.permits(currentCut, candidate.filmCutEvidence(knownTitle))) &&
-                matchesSessionLanguage(candidate) &&
-                SourceFailoverSelection.isAutoFailoverPlayable(candidate, season, episode) &&
-                SourceFailoverSelection.failoverKey(candidate)?.let { it !in tried } == true
+                matchesSessionLanguage(candidate)
         }
     }
 
