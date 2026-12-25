@@ -2325,12 +2325,22 @@ private suspend fun PlayerRuntimeController.resolveDirectDebridStreamIfNeeded(
  * Results are stored in [StreamSearchSessionCache] so that the subsequent
  * [playNextEpisode] call hits the cache and plays instantly.
  */
+private const val NEXT_EPISODE_PRELOAD_MIN_AVAIL_MB_MODEST = 180L
+
+internal fun canPreloadNextEpisodeForMemory(availMb: Long?, is64Bit: Boolean): Boolean =
+    is64Bit || availMb == null || availMb >= NEXT_EPISODE_PRELOAD_MIN_AVAIL_MB_MODEST
+
 internal fun PlayerRuntimeController.preloadNextEpisodeSources() {
     if (nextEpisodePreloadTriggered) return
     val nextVideo = nextEpisodeVideo ?: return
     val type = contentType ?: return
     val nextInfo = _uiState.value.nextEpisode ?: return
     if (!nextInfo.hasAired) return
+    val memSnapshot = com.nuvio.tv.core.player.BufferSizing.read(context)
+    if (!canPreloadNextEpisodeForMemory(memSnapshot?.availMb, com.nuvio.tv.core.player.BufferSizing.is64BitPlaybackProcess)) {
+        Log.d(PlayerRuntimeController.TAG, "Skipping next-episode preload on modest device due to low free RAM (${memSnapshot?.availMb}MB)")
+        return
+    }
 
     nextEpisodePreloadTriggered = true
     nextEpisodePreloadJob?.cancel()

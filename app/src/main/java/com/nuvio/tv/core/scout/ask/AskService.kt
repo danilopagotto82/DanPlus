@@ -345,4 +345,15 @@ class AskService @Inject constructor(
         val locale = if (tag.isNullOrEmpty()) Locale.getDefault() else Locale.forLanguageTag(tag)
         return locale.getDisplayLanguage(Locale.ENGLISH).ifBlank { "English" }
     }
+
+    /**
+     * DP-EXP-07: Closed PT-BR prompt for "Lembrar onde parei" without spoilers past [stoppedAt].
+     * Reuses the existing AskService/vault without creating a parallel AI client.
+     */
+    fun buildNoSpoilerRecapPrompt(title: String, stoppedAt: String): String {
+        val safeTitle = title.trim().take(120)
+        val safeStop = stoppedAt.trim().take(48)
+        return "Resuma em exatamente 3 tópicos curtos em português brasileiro o que aconteceu em " +
+            "\"$safeTitle\" até o ponto \"$safeStop\". Não revele nenhum spoiler ou acontecimento posterior."
+    }
 }

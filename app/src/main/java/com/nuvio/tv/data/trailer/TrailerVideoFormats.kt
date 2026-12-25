@@ -50,8 +50,9 @@ internal fun isHdrTrailerFormat(mimeType: String, qualityLabel: String?, transfe
 /**
  * The video streams a trailer may use on this device. A stream the device has no decoder for
  * is never used: it would play as audio over a black screen, while the HLS manifest or a
- * progressive file still works. The other limits are given up one at a time (HDR, then size)
- * so a trailer still plays.
+ * progressive file still works. SDR streams are always preferred first (even on HDR displays)
+ * so the TV does not flash black switching into HDR/Dolby Vision just for a short trailer.
+ * The other limits are given up one at a time (SDR-only, then size) so a trailer still plays.
  */
 internal fun trailerVideoCandidates(
     candidates: List<StreamCandidate>,
@@ -61,13 +62,13 @@ internal fun trailerVideoCandidates(
         val codecs = candidate.codecs ?: return@filter true
         limits.canDecode(codecs, candidate.width, candidate.height, candidate.fps)
     }
-    fun allowed(size: Boolean, hdr: Boolean) = decodable.filter { candidate ->
+    fun allowed(size: Boolean, sdrOnly: Boolean) = decodable.filter { candidate ->
         (!size || (candidate.height <= limits.maxHeight && candidate.width <= limits.maxWidth)) &&
-            (!hdr || limits.hdrDisplay || !candidate.isHdr)
+            (!sdrOnly || !candidate.isHdr)
     }
-    return allowed(size = true, hdr = true)
-        .ifEmpty { allowed(size = true, hdr = false) }
-        .ifEmpty { allowed(size = false, hdr = true) }
+    return allowed(size = true, sdrOnly = true)
+        .ifEmpty { allowed(size = true, sdrOnly = false) }
+        .ifEmpty { allowed(size = false, sdrOnly = true) }
         .ifEmpty { decodable }
 }
 

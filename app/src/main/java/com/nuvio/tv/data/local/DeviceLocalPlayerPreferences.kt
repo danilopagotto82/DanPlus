@@ -48,6 +48,10 @@ class DeviceLocalPlayerPreferences @Inject constructor(
     private val playerStatsHudButtonEnabledKey = booleanPreferencesKey("player_stats_hud_enabled")
     private val playerStatsHudActiveKey = booleanPreferencesKey("player_stats_hud_active")
     private val releaseDecoderOnBackgroundKey = booleanPreferencesKey("release_decoder_on_background")
+    private val permanentPlaybackLanguageKey = stringPreferencesKey("permanent_playback_language")
+    private val resumeRewindSecondsKey = androidx.datastore.preferences.core.intPreferencesKey("resume_rewind_seconds")
+    private val doubleBackToExitPlayerKey = booleanPreferencesKey("double_back_to_exit_player")
+    private val nightModeLfeReductionKey = booleanPreferencesKey("night_mode_lfe_reduction")
     private val tunnelFrameReportDecodersKey = stringSetPreferencesKey("tunnel_frame_report_decoders")
     private val remoteButtonsKey = stringPreferencesKey("remote_buttons")
     private val assessmentInstallationKey = stringPreferencesKey("assessment_installation_v1")
@@ -160,6 +164,110 @@ class DeviceLocalPlayerPreferences @Inject constructor(
     suspend fun setReleaseDecoderOnBackground(enabled: Boolean) {
         store.edit { prefs ->
             prefs[releaseDecoderOnBackgroundKey] = enabled
+        }
+    }
+
+    /**
+     * Device-local permanent playback language choice (never synced between TVs).
+     * Values: [PERMANENT_LANGUAGE_ASK] (default), [PERMANENT_LANGUAGE_DUBBED], [PERMANENT_LANGUAGE_SUBTITLED].
+     */
+    val permanentPlaybackLanguage: Flow<String> = store.data.map { prefs ->
+        normalizePermanentLanguage(prefs[permanentPlaybackLanguageKey])
+    }
+
+    suspend fun setPermanentPlaybackLanguage(mode: String) {
+        val normalized = normalizePermanentLanguage(mode)
+        store.edit { prefs ->
+            prefs[permanentPlaybackLanguageKey] = normalized
+        }
+    }
+
+    val resumeRewindSeconds: Flow<Int> = store.data.map { prefs ->
+        normalizeResumeRewindSeconds(prefs[resumeRewindSecondsKey] ?: 0)
+    }
+
+    suspend fun setResumeRewindSeconds(seconds: Int) {
+        store.edit { prefs ->
+            prefs[resumeRewindSecondsKey] = normalizeResumeRewindSeconds(seconds)
+        }
+    }
+
+    val doubleBackToExitPlayer: Flow<Boolean> = store.data.map { prefs ->
+        prefs[doubleBackToExitPlayerKey] ?: false
+    }
+
+    suspend fun setDoubleBackToExitPlayer(enabled: Boolean) {
+        store.edit { prefs ->
+            prefs[doubleBackToExitPlayerKey] = enabled
+        }
+    }
+
+    /**
+     * DP-NOV-01 (delta): Separate LFE/bass reduction toggle inside Night Mode
+     * (useful for AVR like Denon and soundbars like Samsung HW-Q600F).
+     */
+    val nightModeLfeReduction: Flow<Boolean> = store.data.map { prefs ->
+        prefs[nightModeLfeReductionKey] ?: false
+    }
+
+    suspend fun setNightModeLfeReduction(enabled: Boolean) {
+        store.edit { prefs ->
+            prefs[nightModeLfeReductionKey] = enabled
+        }
+    }
+
+    companion object {
+        const val PERMANENT_LANGUAGE_ASK = "ASK"
+        const val PERMANENT_LANGUAGE_DUBBED = "DUBBED"
+        const val PERMANENT_LANGUAGE_SUBTITLED = "SUBTITLED"
+        const val RESUME_REWIND_MIN_PAUSE_MS = 30_000L
+        const val DOUBLE_BACK_EXIT_WINDOW_MS = 2_500L
+        val RESUME_REWIND_OPTIONS_SECONDS = listOf(0, 3, 5, 10, 15, 30)
+
+        fun normalizeResumeRewindSeconds(raw: Int): Int =
+            if (raw in RESUME_REWIND_OPTIONS_SECONDS) raw else 0
+
+        fun computeResumeRewindPositionMs(
+            currentPositionMs: Long,
+            pausedDurationMs: Long,
+            rewindSeconds: Int
+        ): Long? {
+            val safeRewind = normalizeResumeRewindSeconds(rewindSeconds)
+            if (safeRewind <= 0 || pausedDurationMs < RESUME_REWIND_MIN_PAUSE_MS) return null
+            return (currentPositionMs - safeRewind * 1_000L).coerceAtLeast(0L)
+        }
+
+        fun shouldExitOnBackPress(
+            doubleBackEnabled: Boolean,
+            lastBackPressElapsedMs: Long,
+            nowElapsedMs: Long
+        ): Boolean = !doubleBackEnabled ||
+            (lastBackPressElapsedMs > 0L && (nowElapsedMs - lastBackPressElapsedMs) <= DOUBLE_BACK_EXIT_WINDOW_MS)
+
+        @Volatile
+        private var pendingOneShotLanguage: String? = null
+
+        fun normalizePermanentLanguage(raw: String?): String = when (raw?.trim()?.uppercase()) {
+            PERMANENT_LANGUAGE_DUBBED -> PERMANENT_LANGUAGE_DUBBED
+            PERMANENT_LANGUAGE_SUBTITLED -> PERMANENT_LANGUAGE_SUBTITLED
+            else -> PERMANENT_LANGUAGE_ASK
+        }
+
+        fun alternatePermanentLanguage(current: String): String? = when (normalizePermanentLanguage(current)) {
+            PERMANENT_LANGUAGE_DUBBED -> PERMANENT_LANGUAGE_SUBTITLED
+            PERMANENT_LANGUAGE_SUBTITLED -> PERMANENT_LANGUAGE_DUBBED
+            else -> null
+        }
+
+        fun setOneShotLanguageOverride(mode: String?) {
+            pendingOneShotLanguage = mode?.let(::normalizePermanentLanguage)
+                ?.takeUnless { it == PERMANENT_LANGUAGE_ASK }
+        }
+
+        fun consumeOneShotLanguageOverride(): String? {
+            val value = pendingOneShotLanguage
+            pendingOneShotLanguage = null
+            return value
         }
     }
 }

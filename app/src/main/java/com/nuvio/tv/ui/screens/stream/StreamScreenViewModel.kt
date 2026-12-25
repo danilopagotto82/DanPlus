@@ -147,7 +147,8 @@ class StreamScreenViewModel @Inject constructor(
     private val ratingLimits: com.nuvio.tv.core.ratinglimit.RatingLimitGate,
     private val profileSync: com.nuvio.tv.core.sync.ProfileSyncService,
     private val profileLocks: com.nuvio.tv.data.local.ProfileLockStateDataStore,
-    private val cinemaSettingsStore: com.nuvio.tv.data.local.CinemaSettingsStore
+    private val cinemaSettingsStore: com.nuvio.tv.data.local.CinemaSettingsStore,
+    private val deviceLocalPlayerPreferences: com.nuvio.tv.data.local.DeviceLocalPlayerPreferences
 ) : ViewModel() {
 
     private val _mixHasNoSources = MutableStateFlow(false)
@@ -432,6 +433,23 @@ class StreamScreenViewModel @Inject constructor(
             } else null
             cinemaSession = cinema
             val explicit = savedStateHandle.get<String>("requestLanguage") == "true"
+            val oneShotLocal = com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.consumeOneShotLanguageOverride()
+            if (chosenLanguage == null && oneShotLocal != null && filmCutOwner == null && !returningFromRestrictedPlayer) {
+                chosenLanguage = when (oneShotLocal) {
+                    com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_DUBBED -> PlaybackLanguageChoice.DUBBED
+                    com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_SUBTITLED -> PlaybackLanguageChoice.SUBTITLED
+                    else -> null
+                }
+            }
+            if (chosenLanguage == null && !explicit && filmCutOwner == null && !returningFromRestrictedPlayer) {
+                val localPermanent = deviceLocalPlayerPreferences.permanentPlaybackLanguage.first()
+                when (localPermanent) {
+                    com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_DUBBED ->
+                        chosenLanguage = PlaybackLanguageChoice.DUBBED
+                    com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_SUBTITLED ->
+                        chosenLanguage = PlaybackLanguageChoice.SUBTITLED
+                }
+            }
             val settings = if (chosenLanguage == null && !explicit)
                 playerSettingsDataStore.playerSettingsForProfile(playbackProfileId).first() else null
             val fixed = settings?.preferredSessionLanguage?.takeIf { it.usesSessionTracks }
@@ -2477,7 +2495,7 @@ class StreamScreenViewModel @Inject constructor(
             triedKeys = tried,
             season = season,
             episode = episode,
-            preferences = latestDebridStreamPreferences
+            preferences = latestDebridStreamPreferences ?: com.nuvio.tv.domain.model.DebridStreamPreferences()
         ) { candidate ->
             (currentCut == null || FilmCutFallbackPolicy.permits(currentCut, candidate.filmCutEvidence(knownTitle))) &&
                 matchesSessionLanguage(candidate)

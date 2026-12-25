@@ -1047,4 +1047,44 @@ internal fun PlaybackLanguageRow(
             previewOpen = false
             onUpdate { savePreviewLanguage(current, value) }
         }, width = 460.dp, maxHeight = 320.dp)
+
+    val permanentLanguage by viewModel.permanentPlaybackLanguage.collectAsStateWithLifecycle(
+        initialValue = com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_ASK
+    )
+    var permanentOpen by remember { mutableStateOf(false) }
+    val permanentOptions = listOf(
+        SettingsPickerOption(
+            com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_ASK,
+            "Perguntar sempre",
+            "Mant\u00e9m a escolha r\u00e1pida ao clicar em Assistir (padr\u00e3o)."
+        ),
+        SettingsPickerOption(
+            com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_DUBBED,
+            "Sempre Dublado",
+            "Pula a pergunta neste aparelho e abre direto em Dublado."
+        ),
+        SettingsPickerOption(
+            com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_SUBTITLED,
+            "Sempre Legendado",
+            "Pula a pergunta neste aparelho e abre direto em Legendado."
+        )
+    )
+    SettingsActionRow(
+        title = "Tornar idioma permanente?",
+        subtitle = "Salvo localmente s\u00f3 neste aparelho (n\u00e3o sincroniza entre TVs). Segure OK em Assistir para alternar.",
+        value = permanentOptions.firstOrNull { it.value == permanentLanguage }?.title ?: "Perguntar sempre",
+        onClick = { permanentOpen = true }
+    )
+    if (permanentOpen) SettingsSingleChoiceDialog(
+        title = "Tornar idioma permanente?",
+        options = permanentOptions,
+        selectedValue = permanentLanguage,
+        onDismiss = { permanentOpen = false },
+        onOptionSelected = { value ->
+            permanentOpen = false
+            onUpdate { setPermanentPlaybackLanguage(value) }
+        },
+        width = 480.dp,
+        maxHeight = 320.dp
+    )
 }

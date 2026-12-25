@@ -1271,6 +1271,7 @@ class PlayerRuntimeController internal constructor(
         startupLoadingReportJob?.cancel()
         vodTelemetryJob?.cancel()
         mediaSourceFactory.shutdown()
+        com.nuvio.tv.core.image.PictureMemoryRelease.releaseAfterPlayback(context)
         sourceChipErrorDismissJob?.cancel()
         sourceStreamsScope?.cancel()
         sourceStreamsScope = null

@@ -40,6 +40,33 @@ object PictureMemoryRelease {
         scope.launch { release(app, "on low memory") }
     }
 
+    /**
+     * Silent post-playback cleanup when returning from the Player to Home/Details inside DanPlus.
+     * Complements [releaseDecoderOnBackground] (which only runs when leaving the app) by clearing
+     * decoded RAM image/badge/brand leftovers on modest or 32-bit devices to prevent OOM across
+     * consecutive movies.
+     */
+    fun releasesAfterPlayback(totalRamBytes: Long, is64Bit: Boolean): Boolean =
+        !is64Bit || BufferSizing.isSmallBox(totalRamBytes)
+
+    private fun readTotalRamBytes(context: Context): Long = runCatching {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+            ?: return@runCatching 0L
+        val info = android.app.ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        info.totalMem.coerceAtLeast(0L)
+    }.getOrDefault(0L)
+
+    fun releaseAfterPlayback(
+        context: Context,
+        totalRamBytes: Long = readTotalRamBytes(context),
+        is64Bit: Boolean = BufferSizing.is64BitPlaybackProcess
+    ) {
+        if (!releasesAfterPlayback(totalRamBytes, is64Bit)) return
+        val app = context.applicationContext
+        scope.launch { release(app, "after playback") }
+    }
+
     private fun release(context: Context, reason: String = "before playback") {
         val before = BufferSizing.read(context)
         val held = runCatching {

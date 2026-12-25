@@ -195,3 +195,30 @@ internal fun ocNeighbors(cards: List<OcCardModel>, entryId: String): List<OcCard
     if (index < 0) return emptyList()
     return cards.subList((index - 1).coerceAtLeast(0), (index + 2).coerceAtMost(cards.size))
 }
+
+/**
+ * DP-EXP-04: Resolves the next navigable step in an Ordem Certa journey for PostPlay reuse,
+ * preserving the editorial sequence without modifying the addon or creating a parallel engine.
+ */
+internal data class OcNextStepSuggestion(
+    val entryId: String,
+    val title: String,
+    val position: Int?,
+    val reason: String?,
+    val navigation: OcNavigation
+)
+
+internal fun ocNextNavigableStep(cards: List<OcCardModel>, currentEntryId: String): OcNextStepSuggestion? {
+    val index = cards.indexOfFirst { it.id == currentEntryId }
+    if (index < 0) return null
+    val next = cards.drop(index + 1).firstOrNull { it.navigation != null && it.releaseStatus != "upcoming" }
+        ?: return null
+    val nav = next.navigation ?: return null
+    return OcNextStepSuggestion(
+        entryId = next.id,
+        title = next.title,
+        position = next.position,
+        reason = next.reason,
+        navigation = nav
+    )
+}

@@ -117,6 +117,78 @@ internal object SourceFailoverSelection {
     }
 
     /**
+     * In-player quick switch (DP-EXP-03): picks the next cached/direct alternative in the SAME
+     * quality/resolution band from another addon (or same addon if none), keeping the exact scene
+     * position and never selecting uncached Debrid entries.
+     */
+    fun selectNextSameQualityInPlayer(
+        streams: List<Stream>,
+        currentStream: Stream,
+        triedKeys: Set<String>,
+        season: Int?,
+        episode: Int?,
+        preferences: DebridStreamPreferences = defaultFacts,
+        predicate: (Stream) -> Boolean = { true }
+    ): Stream? = selectNextByQualityAndTier(
+        streams = streams,
+        currentStream = currentStream,
+        triedKeys = triedKeys,
+        season = season,
+        episode = episode,
+        preferences = preferences
+    ) { candidate ->
+        predicate(candidate) &&
+            DirectDebridStreamFilter.factsFor(candidate, preferences).resolutionRank ==
+            DirectDebridStreamFilter.factsFor(currentStream, preferences).resolutionRank
+    }
+
+    /**
+     * In-player quick switch (DP-EXP-03): steps down one quality/weight level (e.g. 4K Remux ->
+     * 4K WEB-DL -> 1080p cached) to ride out network congestion, preserving language and never
+     * selecting uncached Debrid entries.
+     */
+    fun selectLighterVersionInPlayer(
+        streams: List<Stream>,
+        currentStream: Stream,
+        triedKeys: Set<String>,
+        season: Int?,
+        episode: Int?,
+        preferences: DebridStreamPreferences = defaultFacts,
+        predicate: (Stream) -> Boolean = { true }
+    ): Stream? {
+        val currentFacts = DirectDebridStreamFilter.factsFor(currentStream, preferences)
+        val currentKey = failoverKey(currentStream)
+        val currentAddress = addressKey(currentStream.getStreamUrl())
+        val currentDebridKey = debridKey(currentStream)
+
+        val candidates = streams.mapIndexedNotNull { idx, candidate ->
+            if (candidate == currentStream || !predicate(candidate)) return@mapIndexedNotNull null
+            val tier = classifyForQualityFailover(candidate, season, episode) ?: return@mapIndexedNotNull null
+            if (tier == FailoverSourceTier.P2P) return@mapIndexedNotNull null
+            val key = failoverKey(candidate) ?: return@mapIndexedNotNull null
+            val address = addressKey(candidate.getStreamUrl())
+            val dKey = debridKey(candidate)
+            if (key == currentKey || key in triedKeys) return@mapIndexedNotNull null
+            if (address != null && (address == currentAddress || address in triedKeys)) return@mapIndexedNotNull null
+            if (dKey != null && (dKey == currentDebridKey || dKey in triedKeys)) return@mapIndexedNotNull null
+            val facts = DirectDebridStreamFilter.factsFor(candidate, preferences)
+            val isLighter = facts.resolutionRank > currentFacts.resolutionRank ||
+                (facts.resolutionRank == currentFacts.resolutionRank && facts.qualityRank > currentFacts.qualityRank) ||
+                (facts.resolutionRank == currentFacts.resolutionRank &&
+                    facts.size != null && currentFacts.size != null && facts.size < currentFacts.size)
+            if (!isLighter) return@mapIndexedNotNull null
+            Triple(candidate, tier, Triple(facts.resolutionRank, facts.qualityRank, idx))
+        }
+        if (candidates.isEmpty()) return null
+        return candidates.minWithOrNull(
+            compareBy<Triple<Stream, FailoverSourceTier, Triple<Int, Int, Int>>> { (_, _, meta) -> meta.first }
+                .thenBy { (_, tier, _) -> tier.ordinal }
+                .thenBy { (_, _, meta) -> meta.second }
+                .thenBy { (_, _, meta) -> meta.third }
+        )?.first
+    }
+
+    /**
      * The server version, the link, or for a debrid entry not prepared yet its torrent and file,
      * so a failed entry is not tried twice.
      */

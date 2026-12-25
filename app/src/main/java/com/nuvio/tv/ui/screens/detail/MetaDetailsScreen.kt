@@ -524,6 +524,8 @@ fun MetaDetailsScreen(
     }
     val heroSourceSignal = viewModel.heroSourceSignal.collectAsStateWithLifecycle()
     val heroSourceLineEnabled by viewModel.heroSourceLineEnabled.collectAsStateWithLifecycle()
+    val suppressTrueHdOnlyAtmos by viewModel.suppressTrueHdOnlyAtmos.collectAsStateWithLifecycle()
+    val permanentPlaybackLanguage by viewModel.permanentPlaybackLanguage.collectAsStateWithLifecycle()
     val posterCardCornerRadiusDp by viewModel.posterCardCornerRadiusDp.collectAsStateWithLifecycle()
     LaunchedEffect(viewModel, uiState.heroPresentationToken, drawnHeroToken, settledBackdropUrl, detailBackdrop.url) {
         if (uiState.heroPresentationToken > 0 && drawnHeroToken == uiState.heroPresentationToken &&
@@ -990,6 +992,10 @@ fun MetaDetailsScreen(
                     onLoadRatingSeason = viewModel::loadEpisodeRatingsSeason,
                     heroSourceSignal = heroSourceSignal,
                     heroSourceLineEnabled = heroSourceLineEnabled,
+                    suppressTrueHdOnlyAtmos = suppressTrueHdOnlyAtmos,
+                    permanentPlaybackLanguage = permanentPlaybackLanguage,
+                    onPlayWithOneShotLanguage = viewModel::setOneShotPlaybackLanguage,
+                    onResetPermanentLanguageToAsk = viewModel::resetPermanentPlaybackLanguageToAsk,
                     mdbListRatingOrder = uiState.mdbListRatingOrder,
                     shouldShowCommentsSection = uiState.shouldShowCommentsSection,
                     selectedComment = uiState.selectedComment,
@@ -1360,6 +1366,10 @@ private fun MetaDetailsContent(
     onLoadRatingSeason: suspend (Int) -> Unit,
     heroSourceSignal: State<com.nuvio.tv.core.stream.SourcePrefetchSignal?>,
     heroSourceLineEnabled: Boolean = false,
+    suppressTrueHdOnlyAtmos: Boolean = false,
+    permanentPlaybackLanguage: String = com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_ASK,
+    onPlayWithOneShotLanguage: (String) -> Unit = {},
+    onResetPermanentLanguageToAsk: () -> Unit = {},
     mdbListRatingOrder: List<String> = com.nuvio.tv.domain.model.MDBListSettings.DEFAULT_RATING_ORDER,
     shouldShowCommentsSection: Boolean,
     selectedComment: TmdbReview?,
@@ -2796,6 +2806,7 @@ private fun MetaDetailsContent(
                         mdbListRatingOrder = mdbListRatingOrder,
                         sourceSignal = heroSourceSignal.value,
                         sourceLineEnabled = heroSourceLineEnabled,
+                        suppressTrueHdOnlyAtmos = suppressTrueHdOnlyAtmos,
                         hideMetaInfoImdb = !showStandardOverallRatings,
                         tmdbRating = ratings.tmdb.takeIf { showStandardOverallRatings },
                         showFullReleaseDate = showFullReleaseDate,
@@ -3549,6 +3560,14 @@ private fun MetaDetailsContent(
         }
 
         if (showHeroPlayOptionsDialog && isPlayEnabled) {
+            val localPrefsContext = LocalContext.current
+            val permanentPrefs = remember(localPrefsContext) {
+                com.nuvio.tv.data.local.DeviceLocalPlayerPreferences(localPrefsContext.applicationContext)
+            }
+            val currentPermanentLang by permanentPrefs.permanentPlaybackLanguage.collectAsStateWithLifecycle(
+                initialValue = com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_ASK
+            )
+            val alternateLang = com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.alternatePermanentLanguage(currentPermanentLang)
             PlayManualOverrideDialog(
                 title = meta.name,
                 subtitle = nextToWatch?.displayText ?: stringResource(R.string.hero_play),
@@ -3562,6 +3581,27 @@ private fun MetaDetailsContent(
                 onStartFromBeginning = {
                     showHeroPlayOptionsDialog = false
                     heroPlayStartFromBeginningClick()
+                },
+                alternateLanguageLabel = when (alternateLang) {
+                    com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_DUBBED ->
+                        "Assistir Dublado desta vez"
+                    com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_SUBTITLED ->
+                        "Assistir Legendado desta vez"
+                    else -> null
+                },
+                onPlayAlternateLanguage = {
+                    showHeroPlayOptionsDialog = false
+                    com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.setOneShotLanguageOverride(alternateLang)
+                    heroPlayClick()
+                },
+                showResetAskLanguage = currentPermanentLang != com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_ASK,
+                onResetAskLanguage = {
+                    showHeroPlayOptionsDialog = false
+                    coroutineScope.launch {
+                        permanentPrefs.setPermanentPlaybackLanguage(
+                            com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_ASK
+                        )
+                    }
                 }
             )
         }
@@ -3774,7 +3814,11 @@ private fun PlayManualOverrideDialog(
     showPlayManually: Boolean = true,
     onPlayManually: () -> Unit,
     showStartFromBeginning: Boolean = false,
-    onStartFromBeginning: () -> Unit = {}
+    onStartFromBeginning: () -> Unit = {},
+    alternateLanguageLabel: String? = null,
+    onPlayAlternateLanguage: () -> Unit = {},
+    showResetAskLanguage: Boolean = false,
+    onResetAskLanguage: () -> Unit = {}
 ) {
     val primaryFocusRequester = remember { FocusRequester() }
 
@@ -3800,6 +3844,21 @@ private fun PlayManualOverrideDialog(
                 label = stringResource(R.string.cw_action_start_from_beginning),
                 onClick = onStartFromBeginning,
                 focusRequester = if (!showPlayManually) primaryFocusRequester else null
+            )
+        }
+
+        if (alternateLanguageLabel != null) {
+            PanelActionRow(
+                label = alternateLanguageLabel,
+                onClick = onPlayAlternateLanguage,
+                focusRequester = if (!showPlayManually && !showStartFromBeginning) primaryFocusRequester else null
+            )
+        }
+
+        if (showResetAskLanguage) {
+            PanelActionRow(
+                label = "Voltar a perguntar idioma sempre",
+                onClick = onResetAskLanguage
             )
         }
     }

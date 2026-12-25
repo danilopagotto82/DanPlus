@@ -566,6 +566,7 @@ internal class PlayerMediaSourceFactory(
         // allocations never outlive the player.
         AutoSpeedup.end()
         ParallelRangeDataSource.handOffRetainedSession()
+        runCatching { PlayerPlaybackNetworking.playbackHttpClient.connectionPool.evictAll() }
     }
 
     private fun autoSpeedupFactory(

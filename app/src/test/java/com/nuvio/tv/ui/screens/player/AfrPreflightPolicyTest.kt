@@ -27,11 +27,11 @@ class AfrPreflightPolicyTest {
 
     @Test
     fun `preflight budgets stay short and prefer OkHttp with remaining-time fallbacks`() {
-        assertEquals(15_000L, AFR_PREFLIGHT_OKHTTP_TIMEOUT_MS)
-        assertEquals(10_000L, AFR_PREFLIGHT_NEXTLIB_TIMEOUT_MS)
-        assertEquals(5_000L, AFR_PREFLIGHT_FALLBACK_TIMEOUT_MS)
-        assertEquals(18_000L, AFR_PREFLIGHT_TOTAL_TIMEOUT_MS)
-        assertEquals(2_000L, AFR_PREFLIGHT_MIN_STAGE_MS)
+        assertEquals(4_500L, AFR_PREFLIGHT_OKHTTP_TIMEOUT_MS)
+        assertEquals(3_000L, AFR_PREFLIGHT_NEXTLIB_TIMEOUT_MS)
+        assertEquals(2_000L, AFR_PREFLIGHT_FALLBACK_TIMEOUT_MS)
+        assertEquals(6_000L, AFR_PREFLIGHT_TOTAL_TIMEOUT_MS)
+        assertEquals(1_000L, AFR_PREFLIGHT_MIN_STAGE_MS)
         // User-facing await must not grow with cold-CDN retries; warmup is inside OkHttp.
         assertTrue(AFR_PREFLIGHT_TOTAL_TIMEOUT_MS >= AFR_PREFLIGHT_OKHTTP_TIMEOUT_MS)
         assertTrue(AFR_PREFLIGHT_NEXTLIB_TIMEOUT_MS < LEGACY_0_7_10_NEXTLIB_TIMEOUT_MS)

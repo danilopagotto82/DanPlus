@@ -272,6 +272,7 @@ fun HeroContentSection(
     onTruncationChanged: (Boolean) -> Unit = {},
     sourceSignal: com.nuvio.tv.core.stream.SourcePrefetchSignal? = null,
     sourceLineEnabled: Boolean = false,
+    suppressTrueHdOnlyAtmos: Boolean = false,
     heroLogoUrl: String? = null,
     personalLogoUrl: String? = null,
     inlineSynopsisExpanded: Boolean = false,
@@ -406,18 +407,26 @@ fun HeroContentSection(
                     )
                 }
             } else {
-                // Text title hides entirely during trailer
+                // Text title hides entirely during trailer; fixed minHeight prevents layout jump while add-ons load
                 AnimatedVisibility(
                     visible = !isTrailerPlaying,
                     enter = fadeIn(tween(NuvioMotion.tokens.durations.overlay)),
                     exit = fadeOut(tween(NuvioMotion.tokens.durations.overlay))
                 ) {
-                    Text(
-                        text = meta.name,
-                        style = MaterialTheme.typography.displayMedium,
-                        color = NuvioTheme.colors.TextPrimary,
-                        modifier = Modifier.padding(bottom = NuvioTheme.spacing.sm)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 64.dp)
+                            .fillMaxWidth(0.75f)
+                            .padding(bottom = NuvioTheme.spacing.sm),
+                        contentAlignment = Alignment.BottomStart
+                    ) {
+                        Text(
+                            text = meta.name,
+                            style = MaterialTheme.typography.displayMedium,
+                            color = NuvioTheme.colors.TextPrimary,
+                            maxLines = 2
+                        )
+                    }
                 }
             }
 
@@ -621,7 +630,8 @@ fun HeroContentSection(
                                 Box(modifier = Modifier.heightIn(min = 24.dp)) {
                                     SourceBadgeRow(
                                         signal = sourceSignal,
-                                        modifier = Modifier.fillMaxWidth(0.75f)
+                                        modifier = Modifier.fillMaxWidth(0.75f),
+                                        suppressTrueHdOnlyAtmos = suppressTrueHdOnlyAtmos
                                     )
                                 }
                                 Spacer(modifier = Modifier.height(14.dp))

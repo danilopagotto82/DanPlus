@@ -75,6 +75,7 @@ class PlaybackSettingsViewModel @Inject constructor(
         layout: com.nuvio.tv.data.local.PlayerControlLayout?) = playerSettingsDataStore.saveControlLayout(snapshot, layout)
     val transparentLetterbox: Flow<Boolean> = deviceLocalPlayerPreferences.transparentLetterbox
     val releaseDecoderOnBackground: Flow<Boolean> = deviceLocalPlayerPreferences.releaseDecoderOnBackground
+    val permanentPlaybackLanguage: Flow<String> = deviceLocalPlayerPreferences.permanentPlaybackLanguage
     val trailerSettings: Flow<TrailerSettings> = trailerSettingsDataStore.settings
     val torrentSettingsFlow: Flow<TorrentSettingsData> = torrentSettings.settings
     val torrentCacheState: StateFlow<TorrentCacheState> = torrentService.cacheState
@@ -290,6 +291,10 @@ class PlaybackSettingsViewModel @Inject constructor(
 
     suspend fun setReleaseDecoderOnBackground(enabled: Boolean) {
         deviceLocalPlayerPreferences.setReleaseDecoderOnBackground(enabled)
+    }
+
+    suspend fun setPermanentPlaybackLanguage(mode: String) {
+        deviceLocalPlayerPreferences.setPermanentPlaybackLanguage(mode)
     }
 
     suspend fun setSkipIntroEnabled(enabled: Boolean) {

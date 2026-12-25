@@ -22,6 +22,29 @@ internal object ChapterSkipIntervals {
 
     private const val MIN_DURATION_SEC = 5.0
     private const val MAX_DURATION_SEC = 240.0 // 4 minutes max for OP/ED/recap
+    private const val SUBTITLE_OUTRO_MIN_SEC = 15.0
+    private const val SUBTITLE_OUTRO_MAX_SEC = 240.0
+
+    /**
+     * DP-DEZ-07 (delta): Fallback credits/outro skip interval derived from the end of the last
+     * spoken subtitle line when IntroDB and chapters do not provide an outro marker.
+     */
+    fun fromSubtitleDialogueEnd(
+        lastDialogueEndMs: Long,
+        durationMs: Long
+    ): SkipInterval? {
+        if (lastDialogueEndMs <= 0L || durationMs <= lastDialogueEndMs) return null
+        val startSec = lastDialogueEndMs / 1000.0
+        val endSec = durationMs / 1000.0
+        val remainingSec = endSec - startSec
+        if (remainingSec < SUBTITLE_OUTRO_MIN_SEC || remainingSec > SUBTITLE_OUTRO_MAX_SEC) return null
+        return SkipInterval(
+            startTime = startSec,
+            endTime = endSec,
+            type = "outro",
+            provider = "subtitle_end"
+        )
+    }
 
     // Strict: title must be essentially the label, optionally followed by a number.
     // e.g. "OP", "OP 2", "Opening", "Opening Credits", but NOT "The Opening Scene".

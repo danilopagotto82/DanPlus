@@ -20,8 +20,21 @@ class TrackingScrobbleCoordinator @Inject constructor(
     private val providerRegistry: TrackingProviderRegistry,
     private val profileManager: ProfileManager
 ) {
+    /**
+     * In-memory "Modo Visita" (DP-EXP-06): pauses all Trakt/Simkl scrobbling without
+     * persisting across app restarts so it resets automatically on the next launch.
+     */
+    @Volatile
+    private var guestModeActive: Boolean = false
+
+    fun setGuestModeActive(active: Boolean) {
+        guestModeActive = active
+    }
+
+    fun isGuestModeActive(): Boolean = guestModeActive
+
     private fun TrackingScrobbleEvent.isCurrentOwner(): Boolean =
-        profileId == null || profileId == profileManager.activeProfileId.value
+        !guestModeActive && (profileId == null || profileId == profileManager.activeProfileId.value)
 
     suspend fun scrobble(
         action: TrackingScrobbleAction,

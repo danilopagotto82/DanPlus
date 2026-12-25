@@ -57,7 +57,8 @@ private val SignatureGold = Color(0xFFE0C183)
 fun SourceBadgeRow(
     signal: SourcePrefetchSignal?,
     modifier: Modifier = Modifier,
-    badgeHeight: androidx.compose.ui.unit.Dp = 22.dp
+    badgeHeight: androidx.compose.ui.unit.Dp = 22.dp,
+    suppressTrueHdOnlyAtmos: Boolean = false
 ) {
     if (signal == null) return
     val phaseLabel = when (signal.phase) {
@@ -109,7 +110,14 @@ fun SourceBadgeRow(
                 maxLines = 1, overflow = TextOverflow.Ellipsis
             )
             if (showDetails && (signal.facts != null || signal.badges.isNotEmpty() || signal.fileSizeBytes != null)) {
-                SourceBadges(signal.facts, signal.badges, minOf(badgeHeight, 19.dp), signal.fileSizeBytes, signal.confirmedCache)
+                SourceBadges(
+                    signal.facts,
+                    signal.badges,
+                    minOf(badgeHeight, 19.dp),
+                    signal.fileSizeBytes,
+                    signal.confirmedCache,
+                    suppressTrueHdOnlyAtmos
+                )
             }
         }
     }
@@ -161,11 +169,16 @@ private fun SourceBadges(
     fusionBadges: List<com.nuvio.tv.domain.model.StreamBadge>,
     badgeHeight: androidx.compose.ui.unit.Dp,
     fileSizeBytes: Long?,
-    confirmedCache: Boolean
+    confirmedCache: Boolean,
+    suppressTrueHdOnlyAtmos: Boolean = false
 ) {
+    val atmosOnlyViaTrueHd = facts != null &&
+        DebridStreamAudioTag.TRUEHD in facts.audioTags &&
+        DebridStreamAudioTag.DD_PLUS !in facts.audioTags
     val importedLabels = fusionBadges.mapNotNull { sourceBadgeLabel(it.name, confirmedCache) }
+        .filterNot { suppressTrueHdOnlyAtmos && atmosOnlyViaTrueHd && it.equals("Atmos", ignoreCase = true) }
     val useFusion = importedLabels.isNotEmpty()
-    val resources = if (useFusion) emptyList() else facts?.let(::sourceBadgeResources).orEmpty()
+    val resources = if (useFusion) emptyList() else facts?.let { sourceBadgeResources(it, suppressTrueHdOnlyAtmos) }.orEmpty()
     val group = facts?.releaseGroup?.let { sourceBadgeLabel(it) }.orEmpty()
     val hasChip = group.isNotBlank()
     val size = fileSizeBytes?.takeIf { it > 0 }
@@ -251,7 +264,10 @@ internal fun SourceMetadataChip(label: String) {
             .padding(horizontal = 10.dp, vertical = 2.dp))
 }
 
-internal fun sourceBadgeResources(facts: DirectDebridStreamFilter.StreamFacts): List<Int> {
+internal fun sourceBadgeResources(
+    facts: DirectDebridStreamFilter.StreamFacts,
+    suppressTrueHdOnlyAtmos: Boolean = false
+): List<Int> {
     val out = mutableListOf<Int>()
     when (facts.resolution) {
         DebridStreamResolution.P2160 -> out.add(R.drawable.badge_res_2160)
@@ -289,7 +305,10 @@ internal fun sourceBadgeResources(facts: DirectDebridStreamFilter.StreamFacts): 
         DebridStreamAudioTag.DD in a -> out.add(R.drawable.badge_dd)
         else -> Unit
     }
-    if (DebridStreamAudioTag.ATMOS in a) out.add(R.drawable.badge_atmos)
+    val atmosOnlyViaTrueHd = DebridStreamAudioTag.TRUEHD in a && DebridStreamAudioTag.DD_PLUS !in a
+    if (DebridStreamAudioTag.ATMOS in a && !(suppressTrueHdOnlyAtmos && atmosOnlyViaTrueHd)) {
+        out.add(R.drawable.badge_atmos)
+    }
     val ch = facts.audioChannels
     when {
         DebridStreamAudioChannel.CH_7_1 in ch -> out.add(R.drawable.badge_ch_7_1)

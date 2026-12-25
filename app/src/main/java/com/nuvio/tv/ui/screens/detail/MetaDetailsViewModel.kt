@@ -176,7 +176,8 @@ class MetaDetailsViewModel @Inject constructor(
     private val streamBadgeSettingsDataStore: com.nuvio.tv.data.local.StreamBadgeSettingsDataStore,
     private val serverEpisodeStates: com.nuvio.tv.data.mediaserver.ServerEpisodeStates,
     private val addonRepository: com.nuvio.tv.domain.repository.AddonRepository,
-    private val detailTraktProgress: com.nuvio.tv.data.repository.TraktProgressService
+    private val detailTraktProgress: com.nuvio.tv.data.repository.TraktProgressService,
+    private val deviceLocalPlayerPreferences: com.nuvio.tv.data.local.DeviceLocalPlayerPreferences
 ) : ViewModel() {
     private val traceSetup = com.nuvio.tv.core.performance.DetailEntryTrace.mark("viewmodel_setup")
     private val itemId: String = savedStateHandle["itemId"] ?: ""
@@ -348,6 +349,31 @@ class MetaDetailsViewModel @Inject constructor(
         }
         .distinctUntilChanged()
         .stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, false)
+
+    val suppressTrueHdOnlyAtmos: StateFlow<Boolean> = playerSettingsDataStore.playerSettings
+        .map { settings -> settings.surroundTvArcSoundbar && !settings.allowTruehdPassthrough }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    val permanentPlaybackLanguage: StateFlow<String> = deviceLocalPlayerPreferences.permanentPlaybackLanguage
+        .distinctUntilChanged()
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_ASK
+        )
+
+    fun setOneShotPlaybackLanguage(mode: String) {
+        com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.setOneShotLanguageOverride(mode)
+    }
+
+    fun resetPermanentPlaybackLanguageToAsk() {
+        viewModelScope.launch {
+            deviceLocalPlayerPreferences.setPermanentPlaybackLanguage(
+                com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_ASK
+            )
+        }
+    }
 
     /**
      * Kick the stream prefetch as early as the play target is knowable -
@@ -1346,13 +1372,16 @@ class MetaDetailsViewModel @Inject constructor(
     }
 
     private suspend fun tryApplyTmdbFallbackMeta(): Boolean {
+        val type = ContentType.fromString(itemType)
         val tmdbId = itemId
             .takeIf { it.startsWith("tmdb:", ignoreCase = true) }
             ?.substringAfter(':')
             ?.substringBefore(':')
             ?.toIntOrNull()
+            ?: runCatching {
+                tmdbService.ensureTmdbId(itemId, itemType)?.toIntOrNull()
+            }.getOrNull()
             ?: return false
-        val type = ContentType.fromString(itemType)
         val settings = tmdbSettingsDataStore.settings.first()
         val enrichment = tmdbMetadataService.fetchEnrichment(
             tmdbId = tmdbId.toString(),

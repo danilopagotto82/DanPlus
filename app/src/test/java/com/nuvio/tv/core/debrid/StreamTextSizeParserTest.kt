@@ -110,6 +110,63 @@ class StreamTextSizeParserTest {
         assertEquals(2048L * 1024 * 1024, StreamTextSizeParser.effectiveSizeBytes(textOnly))
     }
 
+    @Test
+    fun `season pack episode prefers individual videoSize over whole season pack size`() {
+        val oneGb = 1024L * 1024L * 1024L
+        val fortyGb = 40L * oneGb
+        val packEpisode = Stream(
+            name = "Show S01 Complete 40 GB",
+            title = "Show.S01E02.1080p.WEB-DL",
+            description = null,
+            url = "https://cdn.example/s01e02.mkv",
+            ytId = null,
+            infoHash = "abc",
+            fileIdx = 2,
+            externalUrl = null,
+            behaviorHints = StreamBehaviorHints(
+                notWebReady = null,
+                bingeGroup = null,
+                countryWhitelist = null,
+                proxyHeaders = null,
+                videoSize = 2L * oneGb
+            ),
+            addonName = "TorBox",
+            addonLogo = null,
+            clientResolve = com.nuvio.tv.domain.model.StreamClientResolve(
+                type = "debrid",
+                infoHash = "abc",
+                fileIdx = 2,
+                magnetUri = null,
+                sources = null,
+                torrentName = "Show.S01.Complete.1080p",
+                filename = "Show.S01E02.mkv",
+                mediaType = "series",
+                mediaId = "tt1",
+                mediaOnlyId = "tt1",
+                title = "Show",
+                season = 1,
+                episode = 2,
+                service = "torbox",
+                serviceIndex = 0,
+                serviceExtension = null,
+                isCached = true,
+                stream = com.nuvio.tv.domain.model.StreamClientResolveStream(
+                    raw = com.nuvio.tv.domain.model.StreamClientResolveRaw(
+                        torrentName = "Show.S01.Complete.1080p",
+                        filename = "Show.S01E02.mkv",
+                        size = fortyGb,
+                        folderSize = fortyGb,
+                        tracker = null,
+                        indexer = null,
+                        network = null,
+                        parsed = null
+                    )
+                )
+            )
+        )
+        assertEquals(2L * oneGb, StreamTextSizeParser.effectiveSizeBytes(packEpisode))
+    }
+
     private fun sampleStream(name: String?, title: String?, description: String?): Stream = Stream(
         name = name,
         title = title,
