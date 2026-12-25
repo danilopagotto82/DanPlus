@@ -109,6 +109,7 @@ import com.nuvio.tv.core.danexus.ProfileRecommendationRules
 import com.nuvio.tv.ui.screens.profile.DanexusProfilesViewModel
 import com.nuvio.tv.ui.screens.profile.DanexusRecommendDialog
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
@@ -284,9 +285,28 @@ fun HeroContentSection(
         if (ProfileRecommendationRules.isSupportedType(meta.apiType)) hiltViewModel<DanexusProfilesViewModel>() else null
     LaunchedEffect(recommendationViewModel) { recommendationViewModel?.loadIndicationsOnce() }
     var showDanPlusIndications by remember(meta.id, meta.apiType) { mutableStateOf(false) }
-    if (showDanPlusIndications && recommendationViewModel != null) {
-        DanexusRecommendDialog(meta, onDismiss = { showDanPlusIndications = false }, viewModel = recommendationViewModel)
+    var feedbackAction by remember(meta.id, meta.apiType) { mutableStateOf<DetailFeedbackAction?>(null) }
+    var feedbackToken by remember(meta.id, meta.apiType) { mutableStateOf(0) }
+    fun triggerFeedback(action: DetailFeedbackAction) {
+        feedbackAction = action
+        feedbackToken++
     }
+    if (showDanPlusIndications && recommendationViewModel != null) {
+        DanexusRecommendDialog(
+            meta = meta,
+            onDismiss = { showDanPlusIndications = false },
+            viewModel = recommendationViewModel,
+            onSent = {
+                showDanPlusIndications = false
+                triggerFeedback(DetailFeedbackAction.INDICATED)
+            }
+        )
+    }
+    DetailActionFeedbackOverlay(
+        action = feedbackAction,
+        triggerToken = feedbackToken,
+        onFinished = { feedbackAction = null }
+    )
     val v2Hero = com.nuvio.tv.ui.v2.appearance.LocalV2Appearance.current != null
     val isSeriesApi = remember(meta.apiType) {
         meta.apiType.equals("series", ignoreCase = true) || meta.apiType.equals("tv", ignoreCase = true)
@@ -499,8 +519,14 @@ fun HeroContentSection(
                                 null
                             },
                             contentDescription = if (isInLibrary) stringResource(R.string.hero_remove_from_library) else stringResource(R.string.hero_add_to_library),
-                            onClick = onToggleLibrary,
+                            onClick = {
+                                if (!isInLibrary) triggerFeedback(DetailFeedbackAction.BOOKMARKED)
+                                onToggleLibrary()
+                            },
                             onLongPress = onLibraryLongPress,
+                            selected = isInLibrary,
+                            selectedContentColor = Color(0xFFF59E0B),
+                            preserveSelectedFocusColor = true,
                             busy = isLibraryPending,
                             onFocused = onHeroActionFocused,
                             onFocusedLabel = { focusedActionLabel = it }
@@ -518,11 +544,15 @@ fun HeroContentSection(
                                 } else {
                                     stringResource(R.string.hero_mark_watched)
                                 },
-                                onClick = onToggleMovieWatched,
+                                onClick = {
+                                    if (!isMovieWatched) triggerFeedback(DetailFeedbackAction.WATCHED)
+                                    onToggleMovieWatched()
+                                },
                                 enabled = !isMovieWatchedPending,
                                 selected = isMovieWatched,
                                 toggleable = true,
-                                selectedContentColor = NuvioTheme.colors.Secondary,
+                                selectedContentColor = Color(0xFF10B981),
+                                preserveSelectedFocusColor = true,
                                 onFocused = onHeroActionFocused,
                             onFocusedLabel = { focusedActionLabel = it }
                             )
@@ -548,13 +578,13 @@ fun HeroContentSection(
                             val received = rows.any { it.toServerId == activeProfile?.id }
                             val recommended = rows.any { it.fromServerId == activeProfile?.id }
                             ActionIconButton(
-                                icon = if (received || recommended) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                icon = Icons.Default.Send,
                                 contentDescription = stringResource(
                                     if (received) R.string.d12_signature_received_action
                                     else if (recommended) R.string.d12_recommend_action_recorded else R.string.d12_recommend_action
                                 ),
                                 selected = received || recommended,
-                                selectedContentColor = if (received) Color(0xFFFF5252) else Color(0xFFD4AF37),
+                                selectedContentColor = if (recommended) Color(0xFF38BDF8) else Color(0xFF60A5FA),
                                 preserveSelectedFocusColor = true,
                                 onClick = { showDanPlusIndications = true },
                                 onFocused = onHeroActionFocused,
@@ -581,7 +611,12 @@ fun HeroContentSection(
                             if (scoutProfile.settings.ratingsEnabled) {
                                 ScoutRateAction(
                                     rating = scoutProfile.rating(scoutTitle.id),
-                                    onRate = { scoutRatings.setRating(scoutTitle, it) },
+                                    onRate = { newRating ->
+                                        if (newRating == com.nuvio.tv.domain.model.ScoutRating.LOVE) {
+                                            triggerFeedback(DetailFeedbackAction.LOVED)
+                                        }
+                                        scoutRatings.setRating(scoutTitle, newRating)
+                                    },
                                     onFocused = { focusedActionLabel = null; onHeroActionFocused() },
                                     onOpenChanged = { rateOpen = it }
                                 )

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.runtime.Composable
@@ -55,17 +56,15 @@ fun ScoutRating.labelRes(): Int = when (this) {
 fun ScoutRatingIcon(rating: ScoutRating?, size: Dp, modifier: Modifier = Modifier) {
     when (rating) {
         ScoutRating.NOT_FOR_ME -> Icon(Icons.Default.ThumbDown, null, modifier.size(size))
-        ScoutRating.LOVE -> Box(modifier.width(size * 1.32f)) {
-            Icon(
-                Icons.Default.ThumbUp,
-                null,
-                Modifier.size(size).offset(x = size * 0.32f).alpha(0.55f),
-                tint = LocalContentColor.current
-            )
-            Icon(Icons.Default.ThumbUp, null, Modifier.size(size))
-        }
+        ScoutRating.LOVE -> Icon(Icons.Default.Favorite, null, modifier.size(size))
         else -> Icon(Icons.Default.ThumbUp, null, modifier.size(size))
     }
+}
+
+private fun ScoutRating.accentColor(): Color = when (this) {
+    ScoutRating.NOT_FOR_ME -> Color(0xFFF43F5E)
+    ScoutRating.LIKE -> Color(0xFF38BDF8)
+    ScoutRating.LOVE -> Color(0xFFFB7185)
 }
 
 @Composable
@@ -77,14 +76,14 @@ fun ScoutRateChip(
     focusRequester: FocusRequester? = null
 ) {
     val requester = if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier
-    val secondary = NuvioTheme.colors.Secondary
+    val accent = rating.accentColor()
     if (LocalV2Appearance.current != null) {
         val shape = RoundedCornerShape(NuvioTheme.radii.md)
         NuvioActionPill(
             onClick = onClick,
             stationary = true,
             modifier = modifier.then(requester)
-                .then(if (selected) Modifier.background(secondary.copy(alpha = .34f), shape).border(1.dp, secondary, shape) else Modifier)
+                .then(if (selected) Modifier.background(accent.copy(alpha = .28f), shape).border(1.dp, accent, shape) else Modifier)
         ) { ChipContent(rating, 17.dp, MaterialTheme.typography.labelMedium) }
         return
     }
@@ -95,13 +94,13 @@ fun ScoutRateChip(
         shape = ButtonDefaults.shape(shape),
         scale = ButtonDefaults.scale(focusedScale = 1f),
         colors = ButtonDefaults.colors(
-            containerColor = if (selected) secondary.copy(alpha = .34f) else NuvioTheme.colors.TextPrimary.copy(alpha = .08f),
-            focusedContainerColor = secondary,
-            contentColor = NuvioTheme.colors.TextPrimary,
-            focusedContentColor = NuvioTheme.colors.OnSecondary
+            containerColor = if (selected) accent.copy(alpha = .28f) else NuvioTheme.colors.TextPrimary.copy(alpha = .08f),
+            focusedContainerColor = accent,
+            contentColor = if (selected) accent else NuvioTheme.colors.TextPrimary,
+            focusedContentColor = Color.White
         ),
         border = ButtonDefaults.border(
-            border = if (selected) Border(androidx.compose.foundation.BorderStroke(1.dp, secondary), shape = shape) else Border.None,
+            border = if (selected) Border(androidx.compose.foundation.BorderStroke(1.dp, accent), shape = shape) else Border.None,
             focusedBorder = Border(NuvioTheme.focusRing.border(NuvioTheme.spacing.xxs), shape = shape)
         ),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)

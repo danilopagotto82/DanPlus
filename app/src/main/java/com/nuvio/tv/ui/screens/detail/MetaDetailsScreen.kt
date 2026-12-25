@@ -3560,14 +3560,7 @@ private fun MetaDetailsContent(
         }
 
         if (showHeroPlayOptionsDialog && isPlayEnabled) {
-            val localPrefsContext = LocalContext.current
-            val permanentPrefs = remember(localPrefsContext) {
-                com.nuvio.tv.data.local.DeviceLocalPlayerPreferences(localPrefsContext.applicationContext)
-            }
-            val currentPermanentLang by permanentPrefs.permanentPlaybackLanguage.collectAsStateWithLifecycle(
-                initialValue = com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_ASK
-            )
-            val alternateLang = com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.alternatePermanentLanguage(currentPermanentLang)
+            val alternateLang = com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.alternatePermanentLanguage(permanentPlaybackLanguage)
             PlayManualOverrideDialog(
                 title = meta.name,
                 subtitle = nextToWatch?.displayText ?: stringResource(R.string.hero_play),
@@ -3591,17 +3584,13 @@ private fun MetaDetailsContent(
                 },
                 onPlayAlternateLanguage = {
                     showHeroPlayOptionsDialog = false
-                    com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.setOneShotLanguageOverride(alternateLang)
+                    alternateLang?.let { onPlayWithOneShotLanguage(it) }
                     heroPlayClick()
                 },
-                showResetAskLanguage = currentPermanentLang != com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_ASK,
+                showResetAskLanguage = permanentPlaybackLanguage != com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_ASK,
                 onResetAskLanguage = {
                     showHeroPlayOptionsDialog = false
-                    coroutineScope.launch {
-                        permanentPrefs.setPermanentPlaybackLanguage(
-                            com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_ASK
-                        )
-                    }
+                    onResetPermanentLanguageToAsk()
                 }
             )
         }

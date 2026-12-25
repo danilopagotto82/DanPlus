@@ -37,6 +37,15 @@ class SignatureSourcePlanContractTest {
         assertEquals(before, plan.restore(plan.recommended))
     }
 
+    @Test fun cinema4kPrefersWebDlWithoutExcludingRemux() {
+        val before = DebridStreamPreferences()
+        val plan = requireNotNull(signatureSourcePlan(before, caps, SignatureQuality.CINEMA))
+        assertEquals(Quality.WEB_DL, plan.recommended.preferredQualities.first())
+        assertFalse(Quality.BLURAY_REMUX in plan.recommended.excludedQualities)
+        assertTrue(Resolution.P2160 in plan.recommended.requiredResolutions)
+        assertEquals(before, plan.restore(plan.recommended))
+    }
+
     @Test fun incompatibleRequiredQualityDoesNotProduceAPlan() {
         val before = DebridStreamPreferences(requiredQualities = listOf(Quality.BLURAY_REMUX))
         assertNull(signatureSourcePlan(before, caps, SignatureQuality.ESSENTIAL))

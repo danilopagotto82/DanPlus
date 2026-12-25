@@ -76,7 +76,8 @@ fun DanexusRecommendDialog(
     meta: Meta,
     onDismiss: () -> Unit,
     viewModel: DanexusProfilesViewModel = hiltViewModel(),
-    canSend: Boolean = true
+    canSend: Boolean = true,
+    onSent: (() -> Unit)? = null
 ) {
     val profiles by viewModel.recommendationProfiles.collectAsStateWithLifecycle()
     val records by viewModel.items.collectAsStateWithLifecycle()
@@ -217,7 +218,11 @@ fun DanexusRecommendDialog(
                     viewModel.send(viewerId, submitted, meta).onSuccess {
                         sentCount = it
                         error = it == 0
-                        if (error) selected = previousSelection
+                        if (error) {
+                            selected = previousSelection
+                        } else if (onSent != null) {
+                            onSent()
+                        }
                     }.onFailure {
                         error = true
                         sentCount = 0

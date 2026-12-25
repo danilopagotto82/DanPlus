@@ -58,6 +58,7 @@ internal fun PlaybackSettingsSections(
     p2p: P2pSettingsUi,
     transparentLetterbox: Boolean,
     releaseDecoderOnBackground: Boolean,
+    nightModeLfeReduction: Boolean = false,
     onUpdate: PlaybackSettingsUpdate,
     onOpenDialog: (PlaybackDialog) -> Unit,
     onMemorySettingChanged: () -> Unit,
@@ -129,6 +130,7 @@ internal fun PlaybackSettingsSections(
                         transparentLetterbox = transparentLetterbox,
                         remoteButtons = remoteButtons,
                         releaseDecoderOnBackground = releaseDecoderOnBackground,
+                        nightModeLfeReduction = nightModeLfeReduction,
                         onUpdate = onUpdate,
                         onOpenDialog = onOpenDialog,
                         onMemorySettingChanged = onMemorySettingChanged,
@@ -153,6 +155,7 @@ private fun PlaybackSectionContent(
     transparentLetterbox: Boolean,
     remoteButtons: RemoteButtonMap,
     releaseDecoderOnBackground: Boolean,
+    nightModeLfeReduction: Boolean = false,
     onUpdate: PlaybackSettingsUpdate,
     onOpenDialog: (PlaybackDialog) -> Unit,
     onMemorySettingChanged: () -> Unit,
@@ -193,7 +196,7 @@ private fun PlaybackSectionContent(
         PlaybackSection.REMOTE_BUTTONS -> PlaybackRemoteButtonsSection(remoteButtons) { map ->
             onUpdate { setRemoteButtons(map) }
         }
-        PlaybackSection.AUDIO -> PlaybackAudioSection(playerSettings, onUpdate, onOpenDialog)
+        PlaybackSection.AUDIO -> PlaybackAudioSection(playerSettings, onUpdate, onOpenDialog, nightModeLfeReduction)
         PlaybackSection.SUBTITLES -> {
             PlaybackSubtitlesSection(playerSettings, onUpdate, onOpenDialog)
             assStyleEditor()

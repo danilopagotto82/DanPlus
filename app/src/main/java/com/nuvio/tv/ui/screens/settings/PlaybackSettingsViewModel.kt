@@ -76,6 +76,10 @@ class PlaybackSettingsViewModel @Inject constructor(
     val transparentLetterbox: Flow<Boolean> = deviceLocalPlayerPreferences.transparentLetterbox
     val releaseDecoderOnBackground: Flow<Boolean> = deviceLocalPlayerPreferences.releaseDecoderOnBackground
     val permanentPlaybackLanguage: Flow<String> = deviceLocalPlayerPreferences.permanentPlaybackLanguage
+    val nightModeLfeReduction: Flow<Boolean> = deviceLocalPlayerPreferences.nightModeLfeReduction
+    suspend fun setNightModeLfeReduction(enabled: Boolean) {
+        deviceLocalPlayerPreferences.setNightModeLfeReduction(enabled)
+    }
     val trailerSettings: Flow<TrailerSettings> = trailerSettingsDataStore.settings
     val torrentSettingsFlow: Flow<TorrentSettingsData> = torrentSettings.settings
     val torrentCacheState: StateFlow<TorrentCacheState> = torrentService.cacheState

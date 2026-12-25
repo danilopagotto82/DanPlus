@@ -2145,6 +2145,7 @@ class StreamScreenViewModel @Inject constructor(
 
         return when (result) {
             is DirectDebridResolveResult.Success -> {
+                RecentFailedSourceCooldown.clearFailure(stream.infoHash ?: stream.url ?: stream.name)
                 if (!_uiState.value.isDirectAutoPlayFlow) {
                     updateUiStateIfChanged {
                         it.copy(
@@ -2197,6 +2198,7 @@ class StreamScreenViewModel @Inject constructor(
                 null
             }
             DirectDebridResolveResult.NotCached -> {
+                RecentFailedSourceCooldown.recordFailure(stream.infoHash ?: stream.url ?: stream.name)
                 tryNextAutoFailoverSource(
                     stream = stream,
                     triedKeys = triedKeys,
@@ -2206,6 +2208,7 @@ class StreamScreenViewModel @Inject constructor(
                 )
             }
             DirectDebridResolveResult.Stale -> {
+                RecentFailedSourceCooldown.recordFailure(stream.infoHash ?: stream.url ?: stream.name)
                 tryNextAutoFailoverSource(
                     stream = stream,
                     triedKeys = triedKeys,
@@ -2219,6 +2222,7 @@ class StreamScreenViewModel @Inject constructor(
                 null
             }
             DirectDebridResolveResult.Error -> {
+                RecentFailedSourceCooldown.recordFailure(stream.infoHash ?: stream.url ?: stream.name)
                 tryNextAutoFailoverSource(
                     stream = stream,
                     triedKeys = triedKeys,

@@ -205,7 +205,9 @@ internal data class OcNextStepSuggestion(
     val title: String,
     val position: Int?,
     val reason: String?,
-    val navigation: OcNavigation
+    val navigation: OcNavigation,
+    val poster: String? = null,
+    val backdrop: String? = null
 )
 
 internal fun ocNextNavigableStep(cards: List<OcCardModel>, currentEntryId: String): OcNextStepSuggestion? {
@@ -219,6 +221,8 @@ internal fun ocNextNavigableStep(cards: List<OcCardModel>, currentEntryId: Strin
         title = next.title,
         position = next.position,
         reason = next.reason,
-        navigation = nav
+        navigation = nav,
+        poster = next.poster,
+        backdrop = next.backdrop
     )
 }

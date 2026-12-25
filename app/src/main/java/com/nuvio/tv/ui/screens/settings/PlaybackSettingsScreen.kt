@@ -61,6 +61,7 @@ fun PlaybackSettingsContent(
     val transparentLetterbox by viewModel.transparentLetterbox.collectAsStateWithLifecycle(initialValue = false)
     val remoteButtons by viewModel.remoteButtons.collectAsStateWithLifecycle(initialValue = RemoteButtonMap.DEFAULT)
     val releaseDecoderOnBackground by viewModel.releaseDecoderOnBackground.collectAsStateWithLifecycle(initialValue = false)
+    val nightModeLfeReduction by viewModel.nightModeLfeReduction.collectAsStateWithLifecycle(initialValue = false)
     val torrentSettings by viewModel.torrentSettingsFlow.collectAsStateWithLifecycle(initialValue = TorrentSettingsData())
     val torrentCacheState by viewModel.torrentCacheState.collectAsStateWithLifecycle()
     val torrentState by viewModel.torrentState.collectAsStateWithLifecycle()
@@ -147,6 +148,7 @@ fun PlaybackSettingsContent(
                 transparentLetterbox = transparentLetterbox,
                 remoteButtons = remoteButtons,
                 releaseDecoderOnBackground = releaseDecoderOnBackground,
+                nightModeLfeReduction = nightModeLfeReduction,
                 onUpdate = onUpdate,
                 onOpenDialog = { openDialog = it },
                 assStyleEditor = {
