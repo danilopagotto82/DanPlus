@@ -8,6 +8,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.supervisorScope
 
 data class TrackingScrobbleFailure(
@@ -21,20 +24,28 @@ class TrackingScrobbleCoordinator @Inject constructor(
     private val profileManager: ProfileManager
 ) {
     /**
-     * In-memory "Modo Visita" (DP-EXP-06): pauses all Trakt/Simkl scrobbling without
-     * persisting across app restarts so it resets automatically on the next launch.
+     * In-memory "Modo Visita" (DP-EXP-06): pauses all Trakt/Simkl scrobbling and local
+     * watch progress writes without persisting across app restarts so it resets automatically.
      */
-    @Volatile
-    private var guestModeActive: Boolean = false
-
     fun setGuestModeActive(active: Boolean) {
-        guestModeActive = active
+        setGuestModeGlobal(active)
     }
 
-    fun isGuestModeActive(): Boolean = guestModeActive
+    fun isGuestModeActive(): Boolean = isGuestModeGlobal()
 
     private fun TrackingScrobbleEvent.isCurrentOwner(): Boolean =
-        !guestModeActive && (profileId == null || profileId == profileManager.activeProfileId.value)
+        !isGuestModeGlobal() && (profileId == null || profileId == profileManager.activeProfileId.value)
+
+    companion object {
+        private val _guestModeFlow = MutableStateFlow(false)
+        val guestModeFlow: StateFlow<Boolean> = _guestModeFlow.asStateFlow()
+
+        fun isGuestModeGlobal(): Boolean = _guestModeFlow.value
+
+        fun setGuestModeGlobal(active: Boolean) {
+            _guestModeFlow.value = active
+        }
+    }
 
     suspend fun scrobble(
         action: TrackingScrobbleAction,

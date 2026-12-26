@@ -65,6 +65,8 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.movableContentOf
@@ -1358,6 +1360,8 @@ open class MainActivity : ComponentActivity() {
                     val strNavSettings = stringResource(R.string.nav_settings)
                     val strNavCalendar = stringResource(R.string.nav_calendar)
                     val strNavScout = stringResource(R.string.scout_title)
+                    val isKidsExperience = effectiveExperienceMode == ExperienceMode.KIDS
+                    val guestModeActive by com.nuvio.tv.core.tracking.TrackingScrobbleCoordinator.guestModeFlow.collectAsState()
                     val drawerItems = remember(
                         strNavHome,
                         strNavDiscover,
@@ -1370,7 +1374,9 @@ open class MainActivity : ComponentActivity() {
                         discoverLocation,
                         calendarInMenu,
                         scoutInMenu,
-                        ocReady
+                        ocReady,
+                        isKidsExperience,
+                        guestModeActive
                     ) {
                         buildList {
                             add(
@@ -1380,7 +1386,7 @@ open class MainActivity : ComponentActivity() {
                                     icon = Icons.Default.Home
                                 )
                             )
-                            if (discoverLocation == DiscoverLocation.IN_SIDEBAR) {
+                            if (!isKidsExperience && discoverLocation == DiscoverLocation.IN_SIDEBAR) {
                                 add(
                                     DrawerItem(
                                         route = Screen.Discover.route,
@@ -1396,7 +1402,7 @@ open class MainActivity : ComponentActivity() {
                                     iconRes = R.raw.sidebar_search
                                 )
                             )
-                            if (scoutInMenu && com.nuvio.tv.domain.model.ScoutFeature.available) {
+                            if (!isKidsExperience && scoutInMenu && com.nuvio.tv.domain.model.ScoutFeature.available) {
                                 add(DrawerItem(route = Screen.Scout.route, label = strNavScout, iconRes = R.raw.sidebar_scout))
                             }
                             add(
@@ -1406,17 +1412,19 @@ open class MainActivity : ComponentActivity() {
                                     iconRes = R.raw.sidebar_library
                                 )
                             )
-                            add(
-                                DrawerItem(
-                                    route = Screen.DanexusRecommendations.route,
-                                    label = strNavIndications,
-                                    icon = Icons.Default.FavoriteBorder
+                            if (!isKidsExperience) {
+                                add(
+                                    DrawerItem(
+                                        route = Screen.DanexusRecommendations.route,
+                                        label = strNavIndications,
+                                        icon = Icons.Default.FavoriteBorder
+                                    )
                                 )
-                            )
-                            if (ocReady) {
+                            }
+                            if (!isKidsExperience && ocReady) {
                                 add(DrawerItem(route = Screen.OrdemCerta.route, label = "Ordem Certa", icon = Icons.Default.Explore))
                             }
-                            if (calendarInMenu) {
+                            if (!isKidsExperience && calendarInMenu) {
                                 add(
                                     DrawerItem(
                                         route = Screen.Calendar.route,
@@ -1425,6 +1433,13 @@ open class MainActivity : ComponentActivity() {
                                     )
                                 )
                             }
+                            add(
+                                DrawerItem(
+                                    route = "__guest_mode__",
+                                    label = if (guestModeActive) "Modo Visita: ON" else "Modo Visita",
+                                    icon = if (guestModeActive) Icons.Default.VisibilityOff else Icons.Default.Visibility
+                                )
+                            )
                             add(
                                 DrawerItem(
                                     route = Screen.Settings.route,
@@ -1505,7 +1520,7 @@ open class MainActivity : ComponentActivity() {
                                     if (celebrationTest?.second == com.nuvio.tv.ui.v2.appearance.CelebrationTestMode.COMPLETE) celebrationTestEntry else profileEntry,
                                 com.nuvio.tv.ui.v2.appearance.LocalCelebrationTestLauncher provides { theme, mode ->
                                     if (pendingCelebrationTest == null && !profileEntry.pending && !playbackUiActive &&
-                                        navController.currentDestination?.route == Screen.Settings.route &&
+                                        navController.currentDestination?.route?.startsWith(Screen.Settings.route) == true &&
                                         com.nuvio.tv.ui.brand.SignatureEditions.resolve(theme) != null) {
                                         if (mode != com.nuvio.tv.ui.v2.appearance.CelebrationTestMode.INTRO) {
                                             navController.navigate(Screen.Home.route)
@@ -3082,6 +3097,11 @@ private fun navigateToDrawerRoute(
     currentRoute: String?,
     targetRoute: String
 ) {
+    if (targetRoute == "__guest_mode__") {
+        val next = !com.nuvio.tv.core.tracking.TrackingScrobbleCoordinator.isGuestModeGlobal()
+        com.nuvio.tv.core.tracking.TrackingScrobbleCoordinator.setGuestModeGlobal(next)
+        return
+    }
     if (currentRoute == targetRoute) {
         if (targetRoute == Screen.Home.route) {
             // Scroll Home to top by clearing saved focus/scroll state on the ViewModel.

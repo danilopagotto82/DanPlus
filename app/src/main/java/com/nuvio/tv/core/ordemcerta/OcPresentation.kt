@@ -226,3 +226,28 @@ internal fun ocNextNavigableStep(cards: List<OcCardModel>, currentEntryId: Strin
         backdrop = next.backdrop
     )
 }
+
+internal object OcActiveJourneyBridge {
+    @Volatile
+    private var lastJourneyCards: List<OcCardModel> = emptyList()
+
+    @Volatile
+    private var lastOpenedEntryId: String? = null
+
+    fun record(cards: List<OcCardModel>, currentEntryId: String) {
+        lastJourneyCards = cards
+        lastOpenedEntryId = currentEntryId
+    }
+
+    fun nextStepFor(contentId: String?): OcNextStepSuggestion? {
+        val cards = lastJourneyCards
+        if (cards.isEmpty()) return null
+        val matchedEntryId = contentId?.takeIf { it.isNotBlank() }?.let { cid ->
+            cards.firstOrNull { card ->
+                card.navigation?.imdbId.equals(cid, ignoreCase = true) ||
+                    card.id.equals(cid, ignoreCase = true)
+            }?.id
+        } ?: lastOpenedEntryId ?: return null
+        return ocNextNavigableStep(cards, matchedEntryId)
+    }
+}

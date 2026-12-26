@@ -789,6 +789,10 @@ class PlayerRuntimeController internal constructor(
     internal var pausedFromOutside: Boolean = false
     internal val onSessionPlayPause: (Boolean) -> Unit = { playing -> pausedFromOutside = !playing }
     internal var releaseDecoderOnBackground: Boolean = false
+    internal var nightModeLfeReduction: Boolean = false
+    internal var resumeRewindSeconds: Int = 0
+    internal var doubleBackToExitPlayer: Boolean = false
+    internal var lastPausedAtElapsedMs: Long = 0L
     internal var pendingBackgroundCrashRecovery: Boolean = false
     internal var backgroundCrashSavedPositionMs: Long = 0L
 
@@ -1209,6 +1213,9 @@ class PlayerRuntimeController internal constructor(
         observeDeviceLocalTransparentLetterbox()
         observeDeviceLocalTunneledSurfaceFill()
         observeDeviceLocalReleaseDecoderOnBackground()
+        observeDeviceLocalNightModeLfeReduction()
+        observeDeviceLocalResumeRewindSeconds()
+        observeDeviceLocalDoubleBackToExitPlayer()
         observeStreamDelayTrackSelection()
     }
 

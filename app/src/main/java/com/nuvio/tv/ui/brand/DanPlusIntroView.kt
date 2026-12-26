@@ -28,6 +28,7 @@ import com.nuvio.tv.R
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -322,78 +323,220 @@ internal class DanPlusIntroView(
         }
 
 
+        private val seasonalSheen = LinearGradient(
+            -160f, -60f, 160f, 60f,
+            intArrayOf(
+                Color.TRANSPARENT,
+                Color.argb(46, Color.red(cueColor), Color.green(cueColor), Color.blue(cueColor)),
+                Color.argb(150, 255, 248, 224),
+                Color.argb(54, Color.red(secondCueColor), Color.green(secondCueColor), Color.blue(secondCueColor)),
+                Color.TRANSPARENT
+            ),
+            floatArrayOf(0f, .35f, .50f, .65f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        private val seasonalSheenMatrix = Matrix()
+        private val seasonalSheenPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = seasonalSheen
+        }
+        private val seasonalBeamPath = Path()
+
         // Approved seasonal accents are composited BEHIND the complete wordmark.
-        // No new surface, timer, asset lookup or audio engine is created.
+        // Distinct studio choreography per celebration without extra timers, assets or per-frame allocations.
         private fun drawSeasonalAccents(canvas: Canvas, theme: String, elapsed: Long, exitAlpha: Float) {
             if (seasonalColors.isEmpty()) return
             val audioElapsed = elapsed - DanPlusIntroTimeline.AudioStartMs
             val progress = (audioElapsed / DanPlusIntroTimeline.SeasonalAudioDurationMs.toFloat()).coerceIn(0f, 1f)
             val pulse = SeasonalIntroPolicy.cuePulse(theme, audioElapsed)
             val reveal = DanPlusIntroTimeline.ease(elapsed / 380f) * exitAlpha
-            val strength = (.48f + .52f * pulse) * reveal
+            val strength = (.52f + .48f * pulse) * reveal
             seasonalPaint.shader = null
             seasonalPaint.style = Paint.Style.FILL
+
+            // Soft thematic atmospheric stage behind the wordmark
+            when (theme) {
+                "new_year" -> {
+                    // Art-Deco crossed golden beams sweeping softly
+                    seasonalPaint.color = secondCueColor
+                    seasonalPaint.alpha = ((24f + 34f * pulse) * reveal).roundToInt().coerceIn(0, 72)
+                    val sway = sin((progress * PI * 1.4).toDouble()).toFloat() * 90f
+                    seasonalBeamPath.reset()
+                    seasonalBeamPath.moveTo(140f, 720f); seasonalBeamPath.lineTo(440f + sway, 0f); seasonalBeamPath.lineTo(540f + sway, 0f); seasonalBeamPath.lineTo(240f, 720f); seasonalBeamPath.close()
+                    canvas.drawPath(seasonalBeamPath, seasonalPaint)
+                    seasonalBeamPath.reset()
+                    seasonalBeamPath.moveTo(1140f, 720f); seasonalBeamPath.lineTo(840f - sway, 0f); seasonalBeamPath.lineTo(740f - sway, 0f); seasonalBeamPath.lineTo(1040f, 720f); seasonalBeamPath.close()
+                    canvas.drawPath(seasonalBeamPath, seasonalPaint)
+                }
+                "christmas", "halloween" -> {
+                    seasonalPaint.shader = lowFog
+                    val maxAlpha = if (theme == "halloween") 82 else 54
+                    seasonalPaint.alpha = ((36f + 32f * pulse) * reveal).roundToInt().coerceIn(0, maxAlpha)
+                    canvas.drawRect(0f, 540f, 1280f, 720f, seasonalPaint)
+                    seasonalPaint.shader = null
+                }
+                "festa_junina" -> {
+                    // Warm bonfire glow at bottom + festive pennant garland arc at top corners
+                    seasonalPaint.shader = lowFog
+                    seasonalPaint.alpha = ((40f + 36f * pulse) * reveal).roundToInt().coerceIn(0, 82)
+                    canvas.drawRect(0f, 540f, 1280f, 720f, seasonalPaint)
+                    seasonalPaint.shader = null
+                    for (side in 0..1) {
+                        for (k in 0..5) {
+                            val fx = if (side == 0) 28f + k * 42f else 1252f - k * 42f
+                            val fy = 16f + k * 6f
+                            seasonalPaint.color = seasonalColors[(k + side) % seasonalColors.size]
+                            seasonalPaint.alpha = (90f * reveal).roundToInt().coerceIn(0, 110)
+                            seasonalBeamPath.reset()
+                            seasonalBeamPath.moveTo(fx - 14f, fy)
+                            seasonalBeamPath.lineTo(fx + 14f, fy)
+                            seasonalBeamPath.lineTo(fx + 11f, fy + 26f)
+                            seasonalBeamPath.lineTo(fx, fy + 17f)
+                            seasonalBeamPath.lineTo(fx - 11f, fy + 26f)
+                            seasonalBeamPath.close()
+                            canvas.drawPath(seasonalBeamPath, seasonalPaint)
+                        }
+                    }
+                }
+            }
+
             for (i in 0 until SeasonalIntroPolicy.PARTICLE_COUNT) {
                 val x = SeasonalIntroPolicy.x(i)
                 val seedY = (31 + i * 67 % 626).toFloat()
-                val radius = 1.6f + (i % 5) * .65f
+                val radius = 2.0f + (i % 5) * .85f
                 seasonalPaint.color = seasonalColors[i % seasonalColors.size]
-                seasonalPaint.alpha = ((38 + i % 4 * 18) * strength).roundToInt().coerceIn(0, 255)
+                seasonalPaint.alpha = ((44 + i % 4 * 20) * strength).roundToInt().coerceIn(0, 255)
                 when (theme) {
                     "christmas" -> {
-                        val y = (seedY + 66f * progress) % 700f + 10f
-                        canvas.drawCircle(x + sin((progress * 3 + i).toDouble()).toFloat() * 9f, y, radius, seasonalPaint)
+                        val driftX = x + sin((progress * 3.4 + i).toDouble()).toFloat() * 14f
+                        val y = (seedY + 78f * progress) % 700f + 10f
+                        if (i % 4 == 0) {
+                            // Soft out-of-focus snow bokeh
+                            seasonalPaint.alpha = ((22 + i % 3 * 10) * strength).roundToInt().coerceIn(0, 65)
+                            canvas.drawCircle(driftX, y, radius * 3.4f, seasonalPaint)
+                        } else {
+                            // Crisp 6-point ice crystal star
+                            seasonalPaint.style = Paint.Style.STROKE
+                            seasonalPaint.strokeWidth = 1.15f
+                            val r = radius * 1.45f
+                            canvas.drawLine(driftX - r, y, driftX + r, y, seasonalPaint)
+                            canvas.drawLine(driftX - r * .5f, y - r * .86f, driftX + r * .5f, y + r * .86f, seasonalPaint)
+                            canvas.drawLine(driftX - r * .5f, y + r * .86f, driftX + r * .5f, y - r * .86f, seasonalPaint)
+                            seasonalPaint.style = Paint.Style.FILL
+                        }
                     }
                     "new_year" -> {
-                        val y = 700f - (seedY + progress * 120f) % 680f
+                        // Radial golden spark bursts on cues + rising champagne effervescence
+                        val burstCenterX = if (i % 2 == 0) 145f else 1135f
+                        val burstCenterY = 230f + (i % 3) * 85f
+                        val angle = (i * 0.72f) + progress * 0.55f
+                        val dist = (18f + (i % 6) * 14f) * (0.45f + 0.85f * progress)
+                        val sx = burstCenterX + cos(angle.toDouble()).toFloat() * dist
+                        val sy = burstCenterY + sin(angle.toDouble()).toFloat() * dist + progress * progress * 34f
                         seasonalPaint.style = Paint.Style.STROKE
-                        seasonalPaint.strokeWidth = 1.2f
-                        canvas.drawCircle(x, y, radius * 1.7f, seasonalPaint)
+                        seasonalPaint.strokeWidth = 1.6f
+                        canvas.drawLine(sx, sy, sx - cos(angle.toDouble()).toFloat() * 10f, sy - sin(angle.toDouble()).toFloat() * 10f, seasonalPaint)
                         seasonalPaint.style = Paint.Style.FILL
+                        val riseY = 700f - (seedY + progress * 150f) % 680f
+                        canvas.drawCircle(x, riseY, radius * 0.75f, seasonalPaint)
                     }
                     "carnival_br" -> {
-                        val y = (seedY + progress * 75f) % 690f + 10f
-                        seasonalPaint.style = Paint.Style.STROKE
-                        seasonalPaint.strokeWidth = 2.2f
-                        canvas.drawArc(x - 13f, y - 8f, x + 13f, y + 12f,
-                            i * 43f + progress * 65f, 112f, false, seasonalPaint)
-                        seasonalPaint.style = Paint.Style.FILL
+                        val y = (seedY + progress * 92f) % 690f + 10f
+                        if (i % 2 == 0) {
+                            seasonalPaint.style = Paint.Style.STROKE
+                            seasonalPaint.strokeWidth = 2.6f
+                            canvas.drawArc(x - 18f, y - 10f, x + 18f, y + 16f,
+                                i * 43f + progress * 95f, 128f, false, seasonalPaint)
+                            seasonalPaint.style = Paint.Style.FILL
+                        } else {
+                            // Metallic diamond confetti
+                            val s = radius * 1.4f
+                            val rx = x + sin((progress * 6 + i).toDouble()).toFloat() * 10f
+                            seasonalBeamPath.reset()
+                            seasonalBeamPath.moveTo(rx, y - s)
+                            seasonalBeamPath.lineTo(rx + s * 0.75f, y)
+                            seasonalBeamPath.lineTo(rx, y + s)
+                            seasonalBeamPath.lineTo(rx - s * 0.75f, y)
+                            seasonalBeamPath.close()
+                            canvas.drawPath(seasonalBeamPath, seasonalPaint)
+                        }
                     }
                     "easter" -> {
-                        val y = (seedY + progress * 44f) % 690f + 10f
-                        canvas.drawOval(x - radius, y - radius * 1.5f, x + radius, y + radius * 1.5f, seasonalPaint)
+                        val y = (seedY + progress * 48f) % 690f + 10f
+                        val driftX = x + sin((progress * 2.6 + i).toDouble()).toFloat() * 10f
+                        canvas.drawOval(driftX - radius * 1.15f, y - radius * 1.65f, driftX + radius * 1.15f, y + radius * 1.65f, seasonalPaint)
+                        seasonalPaint.alpha = ((18 + i % 3 * 8) * strength).roundToInt().coerceIn(0, 50)
+                        canvas.drawCircle(driftX, y, radius * 3.0f, seasonalPaint)
                     }
                     "festa_junina" -> {
-                        val y = 710f - (seedY * .53f + progress * 130f) % 350f
-                        canvas.drawCircle(x + sin((progress * 5 + i).toDouble()).toFloat() * 12f, y, radius * .84f, seasonalPaint)
+                        val y = 710f - (seedY * .55f + progress * 175f) % 420f
+                        val driftX = x + sin((progress * 5.8 + i).toDouble()).toFloat() * 16f
+                        canvas.drawCircle(driftX, y, radius * .92f, seasonalPaint)
+                        seasonalPaint.alpha = ((24 + i % 3 * 12) * strength).roundToInt().coerceIn(0, 68)
+                        canvas.drawCircle(driftX, y + 4f, radius * 2.1f, seasonalPaint)
                     }
                     "valentines_br" -> {
-                        val y = (seedY + progress * 38f) % 690f + 10f
-                        canvas.drawCircle(x, y, radius * 1.35f, seasonalPaint)
+                        val y = (seedY + progress * 42f) % 690f + 10f
+                        val driftX = x + sin((progress * 2.5 + i).toDouble()).toFloat() * 12f
+                        // Romantic cinema bokeh orbs
+                        seasonalPaint.alpha = ((24 + i % 4 * 12) * strength).roundToInt().coerceIn(0, 76)
+                        canvas.drawCircle(driftX, y, radius * 3.8f, seasonalPaint)
+                        seasonalPaint.alpha = ((58 + i % 3 * 18) * strength).roundToInt().coerceIn(0, 140)
+                        canvas.drawOval(driftX - radius * 1.3f, y - radius * 0.7f, driftX + radius * 1.3f, y + radius * 0.7f, seasonalPaint)
                     }
                     "halloween" -> {
-                        val y = 570f + (i * 29 % 125)
-                        canvas.drawOval(x - 14f, y - 3f, x + 14f, y + 3f, seasonalPaint)
+                        val y = 550f + (i * 29 % 145) - progress * 22f
+                        val driftX = x + sin((progress * 3 + i).toDouble()).toFloat() * 14f
+                        seasonalPaint.alpha = ((26 + i % 4 * 14) * strength).roundToInt().coerceIn(0, 82)
+                        canvas.drawOval(driftX - 24f, y - 5f, driftX + 24f, y + 5f, seasonalPaint)
                     }
                 }
             }
             // Local, subtle cue highlights outside the central artwork safe rectangle.
-            // Gradients soften the edge; their alpha is capped even at a full cue.
             if (pulse > 0f) {
                 seasonalPaint.style = Paint.Style.FILL
                 seasonalPaint.shader = leftCueGlow
-                seasonalPaint.alpha = (pulse * reveal * 88f).roundToInt().coerceIn(0, 88)
-                canvas.drawCircle(110f, 360f, 100f, seasonalPaint)
+                seasonalPaint.alpha = (pulse * reveal * 102f).roundToInt().coerceIn(0, 102)
+                canvas.drawCircle(110f, 360f, 118f, seasonalPaint)
                 seasonalPaint.shader = rightCueGlow
-                canvas.drawCircle(1170f, 360f, 100f, seasonalPaint)
-            }
-            if (theme == "halloween") {
-                seasonalPaint.shader = lowFog
-                seasonalPaint.alpha = ((48f + 27f * pulse) * reveal).roundToInt().coerceIn(0, 75)
-                canvas.drawRect(0f, 540f, 1280f, 720f, seasonalPaint)
+                canvas.drawCircle(1170f, 360f, 118f, seasonalPaint)
             }
             seasonalPaint.shader = null
             seasonalPaint.style = Paint.Style.FILL
+        }
+
+        // Specular cinematic sheen + subtle anamorphic glint over the seasonal wordmark
+        private fun drawSeasonalLogoSheen(canvas: Canvas, theme: String, elapsed: Long, alpha: Float) {
+            if (alpha <= 0f) return
+            val sheenStart = DanPlusIntroTimeline.SweepStartMs
+            val sheenDuration = 920f
+            if (elapsed >= sheenStart && elapsed <= sheenStart + sheenDuration.toLong()) {
+                val p = ((elapsed - sheenStart) / sheenDuration).coerceIn(0f, 1f)
+                val eased = DanPlusIntroTimeline.ease(p)
+                val sheenSave = canvas.save()
+                canvas.clipRect(logoRect)
+                val tx = logoRect.left - 180f + (logoRect.width() + 360f) * eased
+                seasonalSheenMatrix.setTranslate(tx, logoRect.centerY())
+                seasonalSheen.setLocalMatrix(seasonalSheenMatrix)
+                seasonalSheenPaint.alpha = (sin(PI * p) * 0.72 * alpha * 255).roundToInt().coerceIn(0, 255)
+                canvas.drawRect(logoRect, seasonalSheenPaint)
+                canvas.restoreToCount(sheenSave)
+            }
+            val audioElapsed = elapsed - DanPlusIntroTimeline.AudioStartMs
+            val pulse = SeasonalIntroPolicy.cuePulse(theme, audioElapsed)
+            if (pulse > 0.05f) {
+                val glintSave = canvas.save()
+                val gx = logoRect.left + logoRect.width() * 0.74f
+                val gy = logoRect.top + logoRect.height() * 0.28f
+                canvas.translate(gx, gy)
+                val scale = 0.75f + 0.55f * pulse
+                canvas.scale(scale, scale)
+                glow.alpha = (pulse * alpha * 195f).roundToInt().coerceIn(0, 195)
+                canvas.drawCircle(0f, 0f, 26f, glow)
+                canvas.rotate(-12f)
+                starPaint.alpha = glow.alpha
+                canvas.drawPath(star, starPaint)
+                canvas.restoreToCount(glintSave)
+            }
         }
 
         fun draw(canvas: Canvas, elapsed: Long, exitAlpha: Float) {
@@ -420,6 +563,9 @@ internal class DanPlusIntroView(
             val alpha = exitAlpha * DanPlusIntroTimeline.ease(elapsed / 490f)
             logoPaint.alpha = (alpha * 255).roundToInt()
             canvas.drawBitmap(logo, null, logoRect, logoPaint)
+            if (edition != null && seasonalTheme != null) {
+                drawSeasonalLogoSheen(canvas, seasonalTheme, elapsed, alpha)
+            }
             if (edition == null && elapsed in DanPlusIntroTimeline.SweepStartMs until DanPlusIntroTimeline.SweepEndMs) {
                 val progress = (elapsed - DanPlusIntroTimeline.SweepStartMs) / 585f
                 val crownSave = canvas.save()

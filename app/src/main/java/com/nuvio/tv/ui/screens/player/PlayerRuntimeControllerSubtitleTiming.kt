@@ -199,6 +199,16 @@ private fun PlayerRuntimeController.maybeLoadSubtitleAutoSyncCues(force: Boolean
                     subtitleAutoSyncLoadedTrackKey = selectedTrackKey
                 )
             }
+            val durationMs = _playbackTimeline.value.duration
+            val lastDialogueEndMs = parsedCues.maxOfOrNull { it.endTimeMs } ?: 0L
+            if (durationMs > 0L && lastDialogueEndMs > 0L &&
+                skipIntervals.none { it.type == "outro" }
+            ) {
+                ChapterSkipIntervals.fromSubtitleDialogueEnd(lastDialogueEndMs, durationMs)?.let { subOutro ->
+                    chapterSkipIntervals = chapterSkipIntervals + subOutro
+                    recomputeMergedSkipIntervals()
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

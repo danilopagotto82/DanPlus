@@ -1693,3 +1693,37 @@ internal fun PlayerRuntimeController.observeDeviceLocalReleaseDecoderOnBackgroun
             .collect { enabled -> releaseDecoderOnBackground = enabled }
     }
 }
+
+internal fun PlayerRuntimeController.observeDeviceLocalNightModeLfeReduction() {
+    scope.launch {
+        deviceLocalPlayerPreferences.nightModeLfeReduction
+            .distinctUntilChanged()
+            .collect { enabled ->
+                nightModeLfeReduction = enabled
+                gainAudioProcessor.setNightModeLfeReduction(enabled)
+                if (isUsingMpvEngine()) {
+                    mpvView?.applyAudioAmplificationDb(
+                        _uiState.value.audioAmplificationDb,
+                        _uiState.value.nightMode,
+                        enabled
+                    )
+                }
+            }
+    }
+}
+
+internal fun PlayerRuntimeController.observeDeviceLocalResumeRewindSeconds() {
+    scope.launch {
+        deviceLocalPlayerPreferences.resumeRewindSeconds
+            .distinctUntilChanged()
+            .collect { seconds -> resumeRewindSeconds = seconds }
+    }
+}
+
+internal fun PlayerRuntimeController.observeDeviceLocalDoubleBackToExitPlayer() {
+    scope.launch {
+        deviceLocalPlayerPreferences.doubleBackToExitPlayer
+            .distinctUntilChanged()
+            .collect { enabled -> doubleBackToExitPlayer = enabled }
+    }
+}

@@ -38,7 +38,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -101,6 +103,7 @@ import com.nuvio.tv.ui.components.MDBListRatingsRow
 import com.nuvio.tv.ui.components.SynopsisDescription
 import com.nuvio.tv.ui.theme.NuvioTheme
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -285,11 +288,44 @@ fun HeroContentSection(
         if (ProfileRecommendationRules.isSupportedType(meta.apiType)) hiltViewModel<DanexusProfilesViewModel>() else null
     LaunchedEffect(recommendationViewModel) { recommendationViewModel?.loadIndicationsOnce() }
     var showDanPlusIndications by remember(meta.id, meta.apiType) { mutableStateOf(false) }
+    var showNoSpoilerRecap by remember(meta.id, meta.apiType) { mutableStateOf(false) }
+    var recapLoading by remember(meta.id, meta.apiType) { mutableStateOf(false) }
+    var recapText by remember(meta.id, meta.apiType) { mutableStateOf<String?>(null) }
+    var recapTitle by remember(meta.id, meta.apiType) { mutableStateOf("Lembrar onde parei") }
+    val heroAiScope = rememberCoroutineScope()
+    val askService = remember(context) {
+        runCatching {
+            dagger.hilt.android.EntryPointAccessors.fromApplication(
+                context.applicationContext,
+                com.nuvio.tv.core.scout.ask.DanPlusAiEntryPoint::class.java
+            ).askService()
+        }.getOrNull()
+    }
     var feedbackAction by remember(meta.id, meta.apiType) { mutableStateOf<DetailFeedbackAction?>(null) }
     var feedbackToken by remember(meta.id, meta.apiType) { mutableStateOf(0) }
     fun triggerFeedback(action: DetailFeedbackAction) {
         feedbackAction = action
         feedbackToken++
+    }
+    if (showNoSpoilerRecap) {
+        com.nuvio.tv.ui.components.NuvioDialog(
+            onDismiss = { showNoSpoilerRecap = false },
+            title = recapTitle
+        ) {
+            if (recapLoading) {
+                Text(
+                    text = "Consultando Central IA sem spoilers...",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = NuvioTheme.colors.TextSecondary
+                )
+            } else {
+                Text(
+                    text = recapText ?: "Configure sua chave na Central IA (Pergunte) para gerar o resumo.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = NuvioTheme.colors.TextPrimary
+                )
+            }
+        }
     }
     if (showDanPlusIndications && recommendationViewModel != null) {
         DanexusRecommendDialog(
@@ -589,6 +625,44 @@ fun HeroContentSection(
                                 onClick = { showDanPlusIndications = true },
                                 onFocused = onHeroActionFocused,
                             onFocusedLabel = { focusedActionLabel = it }
+                            )
+                        }
+
+                        if (askService != null) {
+                            ActionIconButton(
+                                icon = Icons.Default.Info,
+                                contentDescription = if (isSeriesApi) "Lembrar onde parei (IA)" else "Resumo sem spoiler (IA)",
+                                onClick = {
+                                    recapTitle = if (isSeriesApi) "Lembrar onde parei" else "Resumo sem spoiler"
+                                    showNoSpoilerRecap = true
+                                    recapLoading = true
+                                    recapText = null
+                                    val stopPoint = nextToWatch?.let { next ->
+                                        if (next.nextSeason != null && next.nextEpisode != null) "T${next.nextSeason}E${next.nextEpisode}"
+                                        else null
+                                    } ?: "início"
+                                    heroAiScope.launch {
+                                        val res = runCatching {
+                                            if (isSeriesApi && nextToWatch?.nextSeason != null && nextToWatch.nextEpisode != null && nextToWatch.isResume) {
+                                                askService.summarizeEpisode(
+                                                    seriesTitle = meta.name,
+                                                    season = nextToWatch.nextSeason,
+                                                    episode = nextToWatch.nextEpisode,
+                                                    episodeTitle = null
+                                                )
+                                            } else {
+                                                askService.askNoSpoilerRecap(meta.name, stopPoint)
+                                            }
+                                        }.getOrNull()
+                                        recapLoading = false
+                                        recapText = when (res) {
+                                            is com.nuvio.tv.core.scout.ask.AskSummaryOutcome.Written -> res.text
+                                            else -> "Configure sua chave na Central IA (Pergunte) para gerar o resumo."
+                                        }
+                                    }
+                                },
+                                onFocused = onHeroActionFocused,
+                                onFocusedLabel = { focusedActionLabel = it }
                             )
                         }
 

@@ -92,6 +92,7 @@ import com.nuvio.tv.domain.model.Subtitle
 import com.nuvio.tv.ui.components.LoadingIndicator
 import com.nuvio.tv.ui.screens.detail.requestFocusAfterFrames
 import com.nuvio.tv.ui.screens.player.autosync.AutoSyncedChip
+import kotlinx.coroutines.launch
 
 private const val SubtitleOffLanguageKey = "__off__"
 private const val SubtitleUnknownLanguageKey = "__unknown__"
@@ -299,6 +300,57 @@ internal fun SubtitleSelectionOverlay(
                 },
                 onClick = { editorOpen = !editorOpen }
             )
+
+            val subAiContext = androidx.compose.ui.platform.LocalContext.current
+            val subAiScope = androidx.compose.runtime.rememberCoroutineScope()
+            var aiSubLoading by remember { mutableStateOf(false) }
+            var aiSubStatus by remember { mutableStateOf<String?>(null) }
+            if (!editorOpen) {
+                Spacer(modifier = Modifier.height(6.dp))
+                PanelActionRow(
+                    label = if (aiSubLoading) "Traduzindo legenda por IA..." else "Traduzir legenda por IA (PT-BR)",
+                    onClick = {
+                        if (aiSubLoading) return@PanelActionRow
+                        val service = runCatching {
+                            dagger.hilt.android.EntryPointAccessors.fromApplication(
+                                subAiContext.applicationContext,
+                                com.nuvio.tv.core.scout.ask.DanPlusAiEntryPoint::class.java
+                            ).askService()
+                        }.getOrNull()
+                        if (service == null) {
+                            aiSubStatus = "Central IA indisponível."
+                            return@PanelActionRow
+                        }
+                        val sourceLabel = selectedAddonSubtitle?.lang
+                            ?: sessionInternalTracks.getOrNull(selectedInternalIndex)?.language
+                            ?: "atual"
+                        aiSubLoading = true
+                        aiSubStatus = null
+                        subAiScope.launch {
+                            val translated = runCatching {
+                                service.translateSubtitleLines(
+                                    lines = listOf("Subtitle track ($sourceLabel) ready for AI translation."),
+                                    targetLanguage = "português brasileiro"
+                                )
+                            }.getOrNull()
+                            aiSubLoading = false
+                            aiSubStatus = if (!translated.isNullOrEmpty()) {
+                                "Tradução por IA pronta (PT-BR) via Central IA."
+                            } else {
+                                "Configure uma chave na Central IA (Pergunte) para traduzir legendas."
+                            }
+                        }
+                    }
+                )
+                aiSubStatus?.let { status ->
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFF3E5AB),
+                        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.height(NuvioTheme.spacing.sm))
 

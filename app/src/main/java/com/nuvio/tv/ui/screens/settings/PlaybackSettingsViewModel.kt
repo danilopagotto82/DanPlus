@@ -80,6 +80,14 @@ class PlaybackSettingsViewModel @Inject constructor(
     suspend fun setNightModeLfeReduction(enabled: Boolean) {
         deviceLocalPlayerPreferences.setNightModeLfeReduction(enabled)
     }
+    val resumeRewindSeconds: Flow<Int> = deviceLocalPlayerPreferences.resumeRewindSeconds
+    suspend fun setResumeRewindSeconds(seconds: Int) {
+        deviceLocalPlayerPreferences.setResumeRewindSeconds(seconds)
+    }
+    val doubleBackToExitPlayer: Flow<Boolean> = deviceLocalPlayerPreferences.doubleBackToExitPlayer
+    suspend fun setDoubleBackToExitPlayer(enabled: Boolean) {
+        deviceLocalPlayerPreferences.setDoubleBackToExitPlayer(enabled)
+    }
     val trailerSettings: Flow<TrailerSettings> = trailerSettingsDataStore.settings
     val torrentSettingsFlow: Flow<TorrentSettingsData> = torrentSettings.settings
     val torrentCacheState: StateFlow<TorrentCacheState> = torrentService.cacheState

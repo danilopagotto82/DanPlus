@@ -539,6 +539,9 @@ fun HomeScreen(
         }
 
         if (!showHomeLoader && hasAnyContent && uiState.error == null && profileEntry?.pending != true) {
+            com.nuvio.tv.ui.v2.appearance.HomeCelebrationTopOrnaments(
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
             com.nuvio.tv.ui.v2.appearance.HomeCelebrationOrnaments(
                 modifier = Modifier.align(Alignment.BottomCenter)
             )

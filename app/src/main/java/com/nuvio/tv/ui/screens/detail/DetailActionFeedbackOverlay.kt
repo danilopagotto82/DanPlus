@@ -29,6 +29,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
@@ -90,42 +92,47 @@ internal fun DetailActionFeedbackOverlay(
         onFinished()
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .graphicsLayer { this.alpha = alpha.value }
-            .background(Color(0x99050912)),
-        contentAlignment = Alignment.Center
+    Popup(
+        alignment = Alignment.Center,
+        properties = PopupProperties(focusable = false)
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(
-                modifier = Modifier
-                    .size(88.dp)
-                    .graphicsLayer {
-                        scaleX = scale.value
-                        scaleY = scale.value
-                    }
-                    .background(Color(0xE60F172A), CircleShape)
-                    .border(2.dp, action.color, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = action.icon,
-                    contentDescription = action.label,
-                    tint = action.color,
-                    modifier = Modifier.size(44.dp)
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .graphicsLayer { this.alpha = alpha.value }
+                .background(Color(0xB3050912)),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    modifier = Modifier
+                        .size(88.dp)
+                        .graphicsLayer {
+                            scaleX = scale.value
+                            scaleY = scale.value
+                        }
+                        .background(Color(0xE60F172A), CircleShape)
+                        .border(2.dp, action.color, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = action.icon,
+                        contentDescription = action.label,
+                        tint = action.color,
+                        modifier = Modifier.size(44.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = action.label,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color.White,
+                    modifier = Modifier
+                        .background(Color(0xE60F172A), RoundedCornerShape(999.dp))
+                        .border(1.dp, action.color.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
                 )
             }
-            Spacer(modifier = Modifier.height(10.dp))
-            Text(
-                text = action.label,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = Color.White,
-                modifier = Modifier
-                    .background(Color(0xE60F172A), RoundedCornerShape(999.dp))
-                    .border(1.dp, action.color.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
-            )
         }
     }
 }

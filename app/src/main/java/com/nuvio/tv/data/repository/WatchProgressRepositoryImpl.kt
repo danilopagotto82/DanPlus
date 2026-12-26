@@ -835,6 +835,7 @@ class WatchProgressRepositoryImpl @Inject constructor(
         profileId: Int,
         syncRemote: Boolean
     ) {
+        if (com.nuvio.tv.core.tracking.TrackingScrobbleCoordinator.isGuestModeGlobal()) return
         val watchedGeneration = watchedItemsPreferences.captureGeneration(profileId)
         if (progress.contentType.equals("series", ignoreCase = true) ||
             progress.contentType.equals("tv", ignoreCase = true)) {
@@ -1131,6 +1132,7 @@ class WatchProgressRepositoryImpl @Inject constructor(
         broadcastTrackingHistory: Boolean,
         watchedAt: Long
     ) {
+        if (com.nuvio.tv.core.tracking.TrackingScrobbleCoordinator.isGuestModeGlobal()) return
         val watchedGeneration = watchedItemsPreferences.captureGeneration(profileId)
         if (progress.contentType.equals("series", ignoreCase = true) ||
             progress.contentType.equals("tv", ignoreCase = true)) {

@@ -59,6 +59,8 @@ internal fun PlaybackSettingsSections(
     transparentLetterbox: Boolean,
     releaseDecoderOnBackground: Boolean,
     nightModeLfeReduction: Boolean = false,
+    resumeRewindSeconds: Int = 0,
+    doubleBackToExitPlayer: Boolean = false,
     onUpdate: PlaybackSettingsUpdate,
     onOpenDialog: (PlaybackDialog) -> Unit,
     onMemorySettingChanged: () -> Unit,
@@ -131,6 +133,8 @@ internal fun PlaybackSettingsSections(
                         remoteButtons = remoteButtons,
                         releaseDecoderOnBackground = releaseDecoderOnBackground,
                         nightModeLfeReduction = nightModeLfeReduction,
+                        resumeRewindSeconds = resumeRewindSeconds,
+                        doubleBackToExitPlayer = doubleBackToExitPlayer,
                         onUpdate = onUpdate,
                         onOpenDialog = onOpenDialog,
                         onMemorySettingChanged = onMemorySettingChanged,
@@ -156,6 +160,8 @@ private fun PlaybackSectionContent(
     remoteButtons: RemoteButtonMap,
     releaseDecoderOnBackground: Boolean,
     nightModeLfeReduction: Boolean = false,
+    resumeRewindSeconds: Int = 0,
+    doubleBackToExitPlayer: Boolean = false,
     onUpdate: PlaybackSettingsUpdate,
     onOpenDialog: (PlaybackDialog) -> Unit,
     onMemorySettingChanged: () -> Unit,
@@ -166,7 +172,14 @@ private fun PlaybackSectionContent(
     qualityRulesFocusRequester: FocusRequester?
 ) {
     when (section) {
-        PlaybackSection.PLAYER -> PlaybackPlayerSection(playerSettings, releaseDecoderOnBackground, onUpdate, onOpenDialog)
+        PlaybackSection.PLAYER -> PlaybackPlayerSection(
+            playerSettings,
+            releaseDecoderOnBackground,
+            resumeRewindSeconds,
+            doubleBackToExitPlayer,
+            onUpdate,
+            onOpenDialog
+        )
         PlaybackSection.STREAM_SELECTION -> PlaybackStreamSelectionSection(
             playerSettings,
             onUpdate,

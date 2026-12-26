@@ -30,10 +30,14 @@ internal class PcmDynamics {
     private var nightMode = NightModeLevel.OFF
 
     @Volatile
+    private var nightModeLfeReduction = false
+
+    @Volatile
     private var targetCenterDb = 0f
 
     private var channelCount = 0
     private var centerIndex = -1
+    private var lfeIndex = -1
 
     private var gainSmoothCoef = 0f
     private var envAttackCoef = 0f
@@ -45,6 +49,7 @@ internal class PcmDynamics {
 
     private var bufferGainTarget = 1f
     private var bufferCenterTarget = 1f
+    private var bufferLfeGain = 1f
     private var bufferPreset: Preset? = null
     private var bufferCeiling = 1f
 
@@ -66,6 +71,10 @@ internal class PcmDynamics {
         nightMode = level
     }
 
+    fun setNightModeLfeReduction(enabled: Boolean) {
+        nightModeLfeReduction = enabled
+    }
+
     /** Boost for the front centre channel. Only applied when [hasCenterChannel]. */
     fun setCenterGainDb(db: Float) {
         targetCenterDb = db
@@ -80,6 +89,7 @@ internal class PcmDynamics {
         require(sampleRate > 0 && channels > 0)
         channelCount = channels
         centerIndex = centerChannelIndex(channels)
+        lfeIndex = lfeChannelIndex(channels)
         val rate = sampleRate.toFloat()
         val blockRate = rate / BLOCK_FRAMES
         gainSmoothCoef = coefficient(GAIN_SMOOTH_SECONDS, rate)
@@ -111,6 +121,7 @@ internal class PcmDynamics {
         val centerDb = if (centerIndex >= 0) targetCenterDb else 0f
         bufferGainTarget = dbToLinear(gainDb)
         bufferCenterTarget = dbToLinear(centerDb)
+        bufferLfeGain = if (level != NightModeLevel.OFF && nightModeLfeReduction && lfeIndex >= 0) 0.5f else 1f
         bufferPreset = presetFor(level)
         bufferCeiling = if (gainDb != 0f || centerDb != 0f || level != NightModeLevel.OFF) LIMITER_CEILING else 1f
     }
@@ -126,11 +137,14 @@ internal class PcmDynamics {
             centerLinear = bufferCenterTarget + gainSmoothCoef * (centerLinear - bufferCenterTarget)
         }
 
+        val lfe = lfeIndex
+        val lfeGain = bufferLfeGain
         var peak = 0f
         for (c in 0 until channels) {
             var v = frame[c]
             if (!v.isFinite()) v = 0f
             if (c == center) v *= centerLinear
+            if (c == lfe) v *= lfeGain
             frame[c] = v
             peak = max(peak, abs(v * gain))
         }
@@ -199,6 +213,8 @@ internal class PcmDynamics {
          * 7.1 layouts are certain; other counts have no centre, or one this code cannot place.
          */
         fun centerChannelIndex(channels: Int): Int = if (channels == 6 || channels == 8) 2 else -1
+
+        fun lfeChannelIndex(channels: Int): Int = if (channels == 6 || channels == 8) 3 else -1
 
         fun presetFor(level: NightModeLevel): Preset? = when (level) {
             NightModeLevel.OFF -> null

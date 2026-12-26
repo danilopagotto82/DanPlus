@@ -4,10 +4,15 @@ import android.os.SystemClock
 import com.google.gson.JsonObject
 import com.nuvio.tv.core.network.PrivateAdapterHttp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.runInterruptible
 import okhttp3.HttpUrl
@@ -278,44 +283,68 @@ internal class OcConventionalReader(private val grant: OcCompactOAuthGrant?,
         val id = m.catalogIds[page.variantId] ?: return@withLock false
         val total = m.totals[page.variantId] ?: return@withLock false
         val rows = mutableListOf<JsonObject>()
-        var skip = 0
         var chronology: JsonObject? = null
         var navigable = -1
-        try {
-            while (true) {
-                val path = basePath + "/catalog/all/" + id +
-                    (if (skip == 0) "" else "/skip=$skip") + ".json"
-                val response = get(origin.newBuilder().encodedPath(path).build(), m.groups.version) ?: return@withLock false
-                val body = requireNotNull(ocJson(response.body))
-                val oc = body.getAsJsonObject("oc")
-                oc.privateEditorial()
-                require(oc.requiredText("contract") == "oc-r28-family-addon-v1" &&
-                    oc.requiredText("version") == m.groups.version && oc.requiredText("sourceVersion") == m.groups.sourceVersion &&
-                    oc.requiredText("variantId") == page.variantId && oc.count("total") == total &&
-                    oc.count("skip") == skip && oc.getAsJsonObject("attribution") == m.groups.attribution)
-                val ch = oc.getAsJsonObject("chronology")
-                require(ch.requiredText("parentUniverseId") == page.universeId && ch.requiredText("variantId") == page.variantId)
-                if (chronology == null) chronology = ch else require(chronology == ch)
-                val metas = body.rows("metas")
-                val entries = oc.rows("entries")
-                require(metas.size <= 20 && rows.size + entries.size <= total)
-                val n = oc.count("navigableTotal")
-                if (navigable < 0) navigable = n else require(navigable == n)
-                val actual = entries.filter { !it.get("navigation").isJsonNull }
-                require(actual.size == metas.size && skip + metas.size <= n)
-                metas.zip(actual).forEach { (meta, entry) ->
-                    val nav = requireNotNull(ocNavigation(entry))
-                    val ext = meta.getAsJsonObject("oc")
-                    require(meta.requiredText("id") == nav.imdbId && meta.requiredText("type") == nav.type &&
-                        ext.requiredText("entryId") == entry.requiredText("entryId") &&
-                        ext.get("navigation") == entry.get("navigation"))
-                }
-                rows.addAll(entries)
-                val next = oc.get("nextSkip")
-                require(next != null)
-                if (next.isJsonNull) { require(skip + metas.size == n); break }
+        fun validatePage(skip: Int, rawBody: String?): Pair<List<JsonObject>, Int?> {
+            val body = requireNotNull(ocJson(rawBody))
+            val oc = body.getAsJsonObject("oc")
+            oc.privateEditorial()
+            require(oc.requiredText("contract") == "oc-r28-family-addon-v1" &&
+                oc.requiredText("version") == m.groups.version && oc.requiredText("sourceVersion") == m.groups.sourceVersion &&
+                oc.requiredText("variantId") == page.variantId && oc.count("total") == total &&
+                oc.count("skip") == skip && oc.getAsJsonObject("attribution") == m.groups.attribution)
+            val ch = oc.getAsJsonObject("chronology")
+            require(ch.requiredText("parentUniverseId") == page.universeId && ch.requiredText("variantId") == page.variantId)
+            if (chronology == null) chronology = ch else require(chronology == ch)
+            val metas = body.rows("metas")
+            val entries = oc.rows("entries")
+            require(metas.size <= 20 && rows.size + entries.size <= total)
+            val n = oc.count("navigableTotal")
+            if (navigable < 0) navigable = n else require(navigable == n)
+            val actual = entries.filter { !it.get("navigation").isJsonNull }
+            require(actual.size == metas.size && skip + metas.size <= n)
+            metas.zip(actual).forEach { (meta, entry) ->
+                val nav = requireNotNull(ocNavigation(entry))
+                val ext = meta.getAsJsonObject("oc")
+                require(meta.requiredText("id") == nav.imdbId && meta.requiredText("type") == nav.type &&
+                    ext.requiredText("entryId") == entry.requiredText("entryId") &&
+                    ext.get("navigation") == entry.get("navigation"))
+            }
+            val next = oc.get("nextSkip")
+            require(next != null)
+            val nextSkip = if (next.isJsonNull) {
+                require(skip + metas.size == n)
+                null
+            } else {
                 require(metas.isNotEmpty() && next.asInt == skip + metas.size && next.asInt < n)
-                skip = next.asInt
+                next.asInt
+            }
+            return entries to nextSkip
+        }
+        try {
+            val firstPath = "$basePath/catalog/all/$id.json"
+            val firstResponse = get(origin.newBuilder().encodedPath(firstPath).build(), m.groups.version) ?: return@withLock false
+            val (firstEntries, firstNextSkip) = validatePage(0, firstResponse.body)
+            rows.addAll(firstEntries)
+            if (firstNextSkip != null && navigable > firstNextSkip) {
+                val pageStep = firstNextSkip.coerceAtLeast(1)
+                val remainingSkips = generateSequence(firstNextSkip) { it + pageStep }.takeWhile { it < navigable }.toList()
+                val gate = Semaphore(4)
+                val fetchedPages = coroutineScope {
+                    remainingSkips.map { targetSkip ->
+                        async {
+                            gate.withPermit {
+                                val path = "$basePath/catalog/all/$id/skip=$targetSkip.json"
+                                targetSkip to get(origin.newBuilder().encodedPath(path).build(), m.groups.version)?.body
+                            }
+                        }
+                    }.awaitAll()
+                }
+                for ((targetSkip, pageBody) in fetchedPages) {
+                    if (pageBody == null) return@withLock false
+                    val (pageEntries, _) = validatePage(targetSkip, pageBody)
+                    rows.addAll(pageEntries)
+                }
             }
             require(rows.size == total)
             val snapshot = OcSnapshot(m.groups.version, m.groups.sourceVersion, m.groups.attribution, rows, chronology)

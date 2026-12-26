@@ -442,6 +442,17 @@ class StreamScreenViewModel @Inject constructor(
                 }
             }
             if (chosenLanguage == null && !explicit && filmCutOwner == null && !returningFromRestrictedPlayer) {
+                val experienceMode = runCatching {
+                    dagger.hilt.android.EntryPointAccessors.fromApplication(
+                        context.applicationContext,
+                        com.nuvio.tv.core.scout.ask.DanPlusAiEntryPoint::class.java
+                    ).experienceModeDataStore().mode.first()
+                }.getOrNull()
+                if (experienceMode == com.nuvio.tv.domain.model.ExperienceMode.KIDS) {
+                    chosenLanguage = PlaybackLanguageChoice.DUBBED
+                }
+            }
+            if (chosenLanguage == null && !explicit && filmCutOwner == null && !returningFromRestrictedPlayer) {
                 val localPermanent = deviceLocalPlayerPreferences.permanentPlaybackLanguage.first()
                 when (localPermanent) {
                     com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_DUBBED ->
@@ -483,6 +494,24 @@ class StreamScreenViewModel @Inject constructor(
         _languagePicker.value = false
         playbackEntryReady = true
         loadStreams()
+    }
+
+    fun switchLanguageAndRetry(choice: PlaybackLanguageChoice) {
+        if (!languageScopeCurrent()) return
+        chosenLanguage = choice
+        savedStateHandle["languageChoice"] = choice.name
+        _languagePicker.value = false
+        autoPlayHandledForSession = false
+        directAutoPlayFlowEnabledForSession = true
+        playbackEntryReady = true
+        updateUiStateIfChanged {
+            it.copy(
+                playbackErrorMessage = null,
+                error = null,
+                directAutoPlayMessage = null
+            )
+        }
+        loadStreams(forceRefresh = false)
     }
 
     private val autoSelectionOff: Boolean get() = verifySubtitleSource || manualSelection || partyHostMedia != null || returningFromRestrictedPlayer
@@ -843,6 +872,12 @@ class StreamScreenViewModel @Inject constructor(
             var resolvedAutoPlayTarget = false
 
             if (directFlowActive) {
+                val hasPrefetchedSource = com.nuvio.tv.core.stream.StreamPrefetchCache.selectionFor(
+                    type = contentType,
+                    videoId = videoId,
+                    season = season,
+                    episode = episode
+                ) != null
                 updateUiStateIfChanged {
                     it.copy(
                         isDirectAutoPlayFlow = true,
@@ -850,7 +885,10 @@ class StreamScreenViewModel @Inject constructor(
                         autoPlayDecided = true,
                         selectedSourceLine = null,
                         directAutoPlayMessage = if (playerSettings.showPlayerLoadingStatus) {
-                            context.getString(R.string.stream_finding_source)
+                            context.getString(
+                                if (hasPrefetchedSource) R.string.player_loading_preparing
+                                else R.string.stream_finding_source
+                            )
                         } else {
                             null
                         }
@@ -1155,9 +1193,12 @@ class StreamScreenViewModel @Inject constructor(
                         }
                         is SelectionOutcome.Live -> {
                             val debridPreferences = latestDebridStreamPreferences
+                            val eligibleStreams = allStreams.filterNot { candidate ->
+                                RecentFailedSourceCooldown.isCoolingDown(candidate.infoHash ?: candidate.url ?: candidate.name)
+                            }.ifEmpty { allStreams }
                             val ranked = withContext(Dispatchers.Default) {
                                 AutoPlaySelection.select(
-                                    streams = allStreams,
+                                    streams = eligibleStreams,
                                     inputs = autoPlayInputs,
                                     debridStreamPreferences = debridPreferences
                                 )
@@ -2126,7 +2167,10 @@ class StreamScreenViewModel @Inject constructor(
             it.copy(
                 showDirectAutoPlayOverlay = true,
                 directAutoPlayMessage = if (showLoadingStatus) {
-                    context.getString(R.string.debrid_resolving_stream)
+                    context.getString(
+                        if (triedKeys.isEmpty() && it.isDirectAutoPlayFlow) R.string.player_loading_preparing
+                        else R.string.debrid_resolving_stream
+                    )
                 } else {
                     null
                 },
@@ -2493,6 +2537,10 @@ class StreamScreenViewModel @Inject constructor(
         val movie = contentType.equals("movie", ignoreCase = true)
         val knownTitle = contentName ?: title
         val currentCut = if (movie) stream.filmCutEvidence(knownTitle) else null
+        val predicate: (Stream) -> Boolean = { candidate ->
+            (currentCut == null || FilmCutFallbackPolicy.permits(currentCut, candidate.filmCutEvidence(knownTitle))) &&
+                matchesSessionLanguage(candidate)
+        }
         return SourceFailoverSelection.selectNextByQualityAndTier(
             streams = streams,
             currentStream = stream,
@@ -2501,9 +2549,17 @@ class StreamScreenViewModel @Inject constructor(
             episode = episode,
             preferences = latestDebridStreamPreferences ?: com.nuvio.tv.domain.model.DebridStreamPreferences()
         ) { candidate ->
-            (currentCut == null || FilmCutFallbackPolicy.permits(currentCut, candidate.filmCutEvidence(knownTitle))) &&
-                matchesSessionLanguage(candidate)
-        }
+            predicate(candidate) &&
+                !RecentFailedSourceCooldown.isCoolingDown(candidate.infoHash ?: candidate.url ?: candidate.name)
+        } ?: SourceFailoverSelection.selectNextByQualityAndTier(
+            streams = streams,
+            currentStream = stream,
+            triedKeys = tried,
+            season = season,
+            episode = episode,
+            preferences = latestDebridStreamPreferences ?: com.nuvio.tv.domain.model.DebridStreamPreferences(),
+            predicate = predicate
+        )
     }
 
     private fun showDirectDebridPlaybackError(message: String, refreshStreams: Boolean) {

@@ -158,11 +158,11 @@ internal fun OcIsolatedRow(
                 if (backdrop != null && journeyHeroArtwork != null) journeyHeroArtwork(backdrop, Modifier.fillMaxSize(), false)
                 else if (backdrop != null && cardArtwork != null) cardArtwork(backdrop, false, Modifier.fillMaxSize())
                 else artwork(backdrop?.backdrop, Modifier.fillMaxSize())
-                // Balanced horizontal and vertical theme scrim so the backdrop stays clearly visible like Home.
+                // OC-P01: Extra directional scrim so bright/white backdrops (e.g. 007) keep crisp contrast behind text.
                 Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(
-                    listOf(Navy.copy(alpha = .86f), Navy.copy(alpha = .45f), Color.Transparent))))
+                    listOf(Navy.copy(alpha = .94f), Navy.copy(alpha = .72f), Navy.copy(alpha = .24f)))))
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-                    listOf(Navy.copy(alpha = .35f), Color.Transparent, Navy.copy(alpha = .85f)))))
+                    listOf(Navy.copy(alpha = .55f), Color.Transparent, Navy.copy(alpha = .92f)))))
                 ModernHeroGradientLayer(Navy, { true }, modifier = Modifier.fillMaxSize())
             }
         }
@@ -608,8 +608,15 @@ internal fun OcSignatureShelfBrowser(
                                 cardLabels[card.id]?.split(" · ", "  ·  ")?.filter { it.isNotBlank() }?.forEach { OcJourneyBadge(it.trim(), false) }
                             }
                         }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        previewJourney?.let { card ->
+                            androidx.tv.material3.Button(onClick = { onSelect(card) }) {
+                                Text("▶ Começar")
+                            }
+                        }
                         if (onChooseMainJourney != null) androidx.tv.material3.Button(onClick = onChooseMainJourney) {
-                        Text("Escolher jornada principal")
+                            Text("Escolher jornada principal")
+                        }
                     }
                     editorialDefaultLabel?.takeIf { previewJourney != null && previewJourney.id == editorialDefaultJourneyId && it != previewJourney.title }?.let {
                         Text(it, color = Color(0xFFF3E5AB), style = MaterialTheme.typography.labelMedium, maxLines = 2)

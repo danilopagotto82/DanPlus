@@ -567,7 +567,27 @@ internal class PostPlayRecommendationController(
                 val candidates = try {
                     val currentMeta = loadCurrentMeta(token)
                     ensureCurrent(token)
-                    currentMeta?.let { loadCandidates(it, token) }.orEmpty()
+                    val base = currentMeta?.let { loadCandidates(it, token) }.orEmpty()
+                    val ocNext = com.nuvio.tv.core.ordemcerta.OcActiveJourneyBridge.nextStepFor(token.identity.contentId)
+                    if (ocNext != null) {
+                        val ocPreview = MetaPreview(
+                            id = ocNext.navigation.imdbId,
+                            type = ContentType.fromString(ocNext.navigation.type),
+                            rawType = ocNext.navigation.type,
+                            name = ocNext.title,
+                            poster = ocNext.poster,
+                            posterShape = com.nuvio.tv.domain.model.PosterShape.POSTER,
+                            background = ocNext.backdrop,
+                            logo = null,
+                            description = ocNext.reason ?: "Próximo passo da jornada Ordem Certa",
+                            releaseInfo = null,
+                            imdbRating = null,
+                            genres = emptyList()
+                        )
+                        listOf(ocPreview) + base.filterNot { it.id.equals(ocPreview.id, ignoreCase = true) }
+                    } else {
+                        base
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {

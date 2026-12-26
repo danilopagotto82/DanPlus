@@ -397,6 +397,7 @@ internal fun OcIsolatedNavigator(
                 )
             } else OcIsolatedRow(heading,cards,true,onSelect={ card ->
                 state = state.rememberFocus(card.id)
+                com.nuvio.tv.core.ordemcerta.OcActiveJourneyBridge.record(cards, card.id)
                 ocDetailIntent(card)?.let(onDetail)
             }, artwork=artwork, requestedFocusId=state.focusByPage[page], focusRequestToken=focusRequestToken,
                 watchedEntries=progress?.watchedEntries.orEmpty(), cardArtwork=cardArtwork,

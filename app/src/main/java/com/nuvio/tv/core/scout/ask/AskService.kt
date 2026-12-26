@@ -242,6 +242,13 @@ internal class AskEngine(
                 ?: AskSummaryOutcome.Failed(AskFailure.BAD_ANSWER)
         }
 
+    suspend fun completeFreeText(config: AskConfig, system: String, user: String): AskSummaryOutcome =
+        when (val reply = reply(config, AskPrompt(system, user))) {
+            is AskReply.Failed -> AskSummaryOutcome.Failed(reply.failure)
+            is AskReply.Text -> reply.text.trim().takeIf { it.isNotEmpty() }?.let { AskSummaryOutcome.Written(it) }
+                ?: AskSummaryOutcome.Failed(AskFailure.BAD_ANSWER)
+        }
+
     suspend fun testKey(config: AskConfig): AskKeyTest = try {
         AskConnectors.parseKeyTest(config, transport.send(AskConnectors.modelsRequest(config, credentialValidation = true)))
     } catch (_: AskBudgetBlockedException) {
@@ -346,6 +353,10 @@ class AskService @Inject constructor(
         return locale.getDisplayLanguage(Locale.ENGLISH).ifBlank { "English" }
     }
 
+    private val recapCache = ConcurrentHashMap<String, String>()
+    private val episodeSummaryCache = ConcurrentHashMap<String, String>()
+    private val subtitleLineCache = ConcurrentHashMap<String, String>()
+
     /**
      * DP-EXP-07: Closed PT-BR prompt for "Lembrar onde parei" without spoilers past [stoppedAt].
      * Reuses the existing AskService/vault without creating a parallel AI client.
@@ -356,4 +367,97 @@ class AskService @Inject constructor(
         return "Resuma em exatamente 3 tópicos curtos em português brasileiro o que aconteceu em " +
             "\"$safeTitle\" até o ponto \"$safeStop\". Não revele nenhum spoiler ou acontecimento posterior."
     }
+
+    suspend fun askNoSpoilerRecap(title: String, stoppedAt: String): AskSummaryOutcome {
+        val key = "${title.trim().lowercase(Locale.ROOT)}|${stoppedAt.trim().lowercase(Locale.ROOT)}"
+        recapCache[key]?.let { return AskSummaryOutcome.Written(it) }
+        val config = vault.current().activeConfig ?: return AskSummaryOutcome.Failed(AskFailure.NO_KEY)
+        val prompt = buildNoSpoilerRecapPrompt(title, stoppedAt)
+        if (!budgetDiagnostic(prompt).allowed) return AskSummaryOutcome.Failed(AskFailure.BUDGET_BLOCKED)
+        val outcome = engine.completeFreeText(
+            config = config,
+            system = "Você é o assistente do DanPlus TV. Responda apenas em português brasileiro, de forma direta, em 3 tópicos curtos com marcadores, sem revelar spoilers além do ponto informado.",
+            user = prompt
+        )
+        if (outcome is AskSummaryOutcome.Written) recapCache[key] = outcome.text
+        return outcome
+    }
+
+    suspend fun summarizeEpisode(
+        seriesTitle: String,
+        season: Int,
+        episode: Int,
+        episodeTitle: String? = null
+    ): AskSummaryOutcome {
+        val safeSeries = seriesTitle.trim().take(120)
+        val epLabel = "T${season}E${episode}" + (episodeTitle?.trim()?.takeIf { it.isNotEmpty() }?.let { " - $it" } ?: "")
+        val key = "${safeSeries.lowercase(Locale.ROOT)}|s${season}e${episode}"
+        episodeSummaryCache[key]?.let { return AskSummaryOutcome.Written(it) }
+        val config = vault.current().activeConfig ?: return AskSummaryOutcome.Failed(AskFailure.NO_KEY)
+        val prompt = "Faça um resumo curto em português brasileiro (máximo 3 frases) do episódio $epLabel da série \"$safeSeries\"."
+        if (!budgetDiagnostic(prompt).allowed) return AskSummaryOutcome.Failed(AskFailure.BUDGET_BLOCKED)
+        val outcome = engine.completeFreeText(
+            config = config,
+            system = "Você é o assistente do DanPlus TV. Responda em português brasileiro, em no máximo 3 frases diretas e claras.",
+            user = prompt
+        )
+        if (outcome is AskSummaryOutcome.Written) episodeSummaryCache[key] = outcome.text
+        return outcome
+    }
+
+    suspend fun translateSubtitleLines(
+        lines: List<String>,
+        targetLanguage: String = "português brasileiro"
+    ): List<String>? {
+        if (lines.isEmpty()) return emptyList()
+        val config = vault.current().activeConfig ?: return null
+        val result = ArrayList<String>(lines.size)
+        val pendingIndices = mutableListOf<Int>()
+        val pendingLines = mutableListOf<String>()
+        lines.forEachIndexed { idx, line ->
+            val trimmed = line.trim()
+            val cacheKey = "$targetLanguage|$trimmed"
+            val cached = subtitleLineCache[cacheKey]
+            if (trimmed.isEmpty() || cached != null) {
+                result.add(cached ?: line)
+            } else {
+                result.add(line)
+                pendingIndices.add(idx)
+                pendingLines.add(trimmed)
+            }
+        }
+        if (pendingLines.isEmpty()) return result
+        val numbered = pendingLines.mapIndexed { idx, txt -> "${idx + 1}|||${txt.replace("\n", " / ")}" }.joinToString("\n")
+        if (!budgetDiagnostic(numbered).allowed) return null
+        val outcome = engine.completeFreeText(
+            config = config,
+            system = "Traduza cada linha numerada no formato N|||texto para $targetLanguage mantendo exatamente o mesmo número N|||tradução, sem comentários extras, mantendo concisão natural para legendas de TV.",
+            user = numbered
+        )
+        val text = (outcome as? AskSummaryOutcome.Written)?.text ?: return null
+        val translatedMap = HashMap<Int, String>()
+        text.lineSequence().forEach { raw ->
+            val sep = raw.indexOf("|||")
+            if (sep > 0) {
+                val num = raw.substring(0, sep).trim().toIntOrNull()
+                val body = raw.substring(sep + 3).trim().replace(" / ", "\n")
+                if (num != null && body.isNotEmpty()) translatedMap[num] = body
+            }
+        }
+        pendingIndices.forEachIndexed { i, targetIdx ->
+            val translated = translatedMap[i + 1]
+            if (translated != null) {
+                result[targetIdx] = translated
+                subtitleLineCache["$targetLanguage|${pendingLines[i]}"] = translated
+            }
+        }
+        return result
+    }
+}
+
+@dagger.hilt.EntryPoint
+@dagger.hilt.InstallIn(dagger.hilt.components.SingletonComponent::class)
+interface DanPlusAiEntryPoint {
+    fun askService(): AskService
+    fun experienceModeDataStore(): com.nuvio.tv.data.local.ExperienceModeDataStore
 }

@@ -1817,9 +1817,9 @@
     <string name="stream_retry">Tentar novamente</string>
     <string name="stream_no_streams">Nenhuma fonte encontrada</string>
     <string name="stream_no_streams_hint">Tente instalar mais addons para encontrar links</string>
-    <string name="stream_finding_source">Buscando fontes…</string>
-    <string name="debrid_resolving_stream">Processando fonte Debrid…</string>
-    <string name="debrid_stale_stream">Este resultado Debrid expirou. Atualizando fontes.</string>
+    <string name="stream_finding_source">Preparando a melhor fonte…</string>
+    <string name="debrid_resolving_stream">Preparando fonte selecionada…</string>
+    <string name="debrid_stale_stream">Esta fonte expirou. Preparando a próxima fonte…</string>
     <string name="debrid_missing_api_key">Adicione uma chave de API Debrid em Ajustes.</string>
     <string name="debrid_not_cached">Sem cache neste serviço.</string>
     <string name="debrid_resolution_failed">Não foi possível processar esta fonte Debrid.</string>
@@ -3943,7 +3943,7 @@
     <string name="playback_source_line_badges_sub">Mostra sob o título os selos da fonte encontrada antes de Reproduzir: resolução, Dolby Vision ou HDR, formato de áudio e tamanho. Desativado oculta os selos, mas mantém o sinal de busca e o visto de pronto.</string>
     <string name="playback_source_line_release_group">Grupo de release na tela de detalhes</string>
     <string name="playback_source_line_release_group_sub">Mostra o nome do grupo de release ao lado dos selos da fonte. Desativado mantém os selos e oculta o nome.</string>
-    <string name="details_source_line_searching">Buscando a melhor fonte</string>
+    <string name="details_source_line_searching">Preparando a melhor fonte</string>
     <string name="details_source_line_ready">Pronto</string>
     <string name="debrid_cached_playback_links">Reutilizar links de reprodução em cache</string>
     <string name="debrid_cached_playback_links_description">Reutiliza links já resolvidos durante a reprodução. Novos links só são resolvidos depois de escolher uma fonte ou pouco antes do fim de um episódio, quando as miniaturas da barra de progresso preparam o próximo.</string>
@@ -4258,7 +4258,7 @@
     <string name="settings_stream_badges_in_player_title">Exibir no player</string>
     <string name="settings_stream_badges_in_player_description">Exibe selos do vídeo e do áudio em reprodução abaixo do título no player. Usa os selos do DanPlus, ou seu pacote de selos se ele corresponder a texto simples, como 2160p ou Atmos.</string>
     <string name="settings_stream_player_badges_title">Selos do player</string>
-    <string name="debrid_not_cached_trying_next">Não está em cache, tentando a próxima fonte</string>
+    <string name="debrid_not_cached_trying_next">Preparando a próxima fonte disponível…</string>
     <string name="cinema_resolution_downgrade">Cinema Inteligente: fonte %1$dp selecionada (anterior: %2$dp).</string>
     <string name="player_engine_switch_title">Mudar para %1$s?</string>
     <string name="subtitle_style_text_color_hdr">Cor do texto (HDR)</string>

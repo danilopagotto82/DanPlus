@@ -250,6 +250,61 @@ internal fun StreamSourcesSidePanel(
                 horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.sm, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val quickContext = LocalContext.current
+                val activeStreamForSwap = remember(
+                    uiState.sourceFilteredStreams,
+                    uiState.currentStreamInfoHash,
+                    uiState.currentStreamFileIdx,
+                    uiState.currentStreamAddonName,
+                    uiState.currentStreamUrl,
+                    uiState.currentStreamName,
+                    uiState.currentStreamDescription,
+                    currentFilename
+                ) {
+                    val idx = findCurrentStreamIndex(
+                        streams = uiState.sourceFilteredStreams,
+                        currentStreamInfoHash = uiState.currentStreamInfoHash,
+                        currentStreamFileIdx = uiState.currentStreamFileIdx,
+                        currentStreamAddonName = uiState.currentStreamAddonName,
+                        currentStreamUrl = uiState.currentStreamUrl,
+                        currentStreamName = uiState.currentStreamName,
+                        currentStreamDescription = uiState.currentStreamDescription,
+                        currentFilename = currentFilename
+                    )
+                    uiState.sourceFilteredStreams.getOrNull(idx) ?: uiState.sourceFilteredStreams.firstOrNull()
+                }
+                if (activeStreamForSwap != null && uiState.sourceFilteredStreams.size > 1) {
+                    DialogButton(
+                        text = "Mesma qual.",
+                        onClick = {
+                            val next = SourceFailoverSelection.selectNextSameQualityInPlayer(
+                                streams = uiState.sourceFilteredStreams,
+                                currentStream = activeStreamForSwap,
+                                triedKeys = emptySet(),
+                                season = uiState.currentSeason,
+                                episode = uiState.currentEpisode
+                            )
+                            if (next != null) onStreamSelected(next)
+                            else android.widget.Toast.makeText(quickContext, "Sem outra fonte na mesma qualidade", android.widget.Toast.LENGTH_SHORT).show()
+                        },
+                        isPrimary = false
+                    )
+                    DialogButton(
+                        text = "Mais leve",
+                        onClick = {
+                            val lighter = SourceFailoverSelection.selectLighterVersionInPlayer(
+                                streams = uiState.sourceFilteredStreams,
+                                currentStream = activeStreamForSwap,
+                                triedKeys = emptySet(),
+                                season = uiState.currentSeason,
+                                episode = uiState.currentEpisode
+                            )
+                            if (lighter != null) onStreamSelected(lighter)
+                            else android.widget.Toast.makeText(quickContext, "Sem versão mais leve disponível", android.widget.Toast.LENGTH_SHORT).show()
+                        },
+                        isPrimary = false
+                    )
+                }
                 // Reload lives on the RefreshFilterChip in the chip row
                 // (unified with StreamScreen); the header keeps only Close.
                 DialogButton(
