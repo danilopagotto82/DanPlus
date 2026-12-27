@@ -10,7 +10,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private val LocalOcConventionalReader = compositionLocalOf<OcConventionalReader?> { null }
+internal val LocalOcConventionalReader = compositionLocalOf<OcConventionalReader?> { null }
 internal val LocalOcDisplayPrefs = compositionLocalOf { OcDisplayPrefs() }
 
 @Composable

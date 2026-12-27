@@ -15,12 +15,18 @@ internal object PlayerStallWatchdogPolicy {
         val playheadMs: Long,
         val durationMs: Long,
         val stalledForMs: Long,
+        val eligible: Boolean = true,
+        val loading: Boolean = true,
+        val lastRecoveryMs: Long? = null,
         val thresholdMs: Long = PlayerRuntimeController.STALL_WATCHDOG_THRESHOLD_MS,
         val skipPastBufferedMs: Long = SKIP_PAST_BUFFERED_MS,
     )
 
     sealed class Decision {
         data object KeepWaiting : Decision()
+        data object ResetClock : Decision()
+        data object AlreadyTried : Decision()
+        data class RecoverHere(val positionMs: Long) : Decision()
         data object SkipUnknownDuration : Decision()
         data object SkipBufferedNotAhead : Decision()
         data object SkipTargetNotForward : Decision()
@@ -28,6 +34,7 @@ internal object PlayerStallWatchdogPolicy {
     }
 
     fun evaluate(input: Input): Decision {
+        if (!input.eligible) return Decision.ResetClock
         if (input.stalledForMs < input.thresholdMs) {
             return Decision.KeepWaiting
         }
@@ -39,6 +46,13 @@ internal object PlayerStallWatchdogPolicy {
         val bufferedNow = input.bufferedPositionMs
         if (bufferedNow <= playheadMs) {
             return Decision.SkipBufferedNotAhead
+        }
+        // A stopped loader with playable data ahead is different from an active Range request.
+        if (!input.loading) {
+            if (playheadMs >= durationMs) return Decision.SkipTargetNotForward
+            val last = input.lastRecoveryMs
+            if (last != null && kotlin.math.abs(playheadMs - last) < 10_000L) return Decision.AlreadyTried
+            return Decision.RecoverHere(playheadMs)
         }
         val targetPastBufferedMs = if (bufferedNow > Long.MAX_VALUE - input.skipPastBufferedMs) {
             Long.MAX_VALUE

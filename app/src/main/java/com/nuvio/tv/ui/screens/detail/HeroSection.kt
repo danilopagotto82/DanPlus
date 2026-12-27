@@ -47,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.draw.clipToBounds
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -62,6 +63,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -292,7 +295,22 @@ fun HeroContentSection(
     var recapLoading by remember(meta.id, meta.apiType) { mutableStateOf(false) }
     var recapText by remember(meta.id, meta.apiType) { mutableStateOf<String?>(null) }
     var recapTitle by remember(meta.id, meta.apiType) { mutableStateOf("Lembrar onde parei") }
+    var recapSubtitle by remember(meta.id, meta.apiType) { mutableStateOf(meta.name) }
+    var recapBadgeColor by remember(meta.id, meta.apiType) { mutableStateOf(Color(0xFFA855F7)) }
+    var recapRequestToken by remember(meta.id, meta.apiType) { mutableStateOf(0) }
+    val recapActionFocus = remember(meta.id, meta.apiType) { FocusRequester() }
+    val ocCompassFocus = remember(meta.id, meta.apiType) { FocusRequester() }
+    var recapReturnFocus by remember(meta.id, meta.apiType) { mutableStateOf<FocusRequester?>(null) }
     val heroAiScope = rememberCoroutineScope()
+    fun closeRecap() {
+        recapRequestToken++
+        showNoSpoilerRecap = false
+        val targetFocus = recapReturnFocus ?: recapActionFocus
+        heroAiScope.launch {
+            withFrameNanos { }
+            runCatching { targetFocus.requestFocus() }
+        }
+    }
     val askService = remember(context) {
         runCatching {
             dagger.hilt.android.EntryPointAccessors.fromApplication(
@@ -308,22 +326,81 @@ fun HeroContentSection(
         feedbackToken++
     }
     if (showNoSpoilerRecap) {
+        val closeFocus = remember { FocusRequester() }
+        val scroll = rememberScrollState()
+        val scrollScope = rememberCoroutineScope()
+        val scrollStep = with(LocalDensity.current) { 90.dp.roundToPx() }
         com.nuvio.tv.ui.components.NuvioDialog(
-            onDismiss = { showNoSpoilerRecap = false },
-            title = recapTitle
+            onDismiss = { closeRecap() },
+            title = recapTitle,
+            width = 600.dp,
+            usePlatformDefaultWidth = false,
+            solidWithoutBlur = true,
+            contentPadding = 24.dp,
+            contentSpacing = 12.dp
         ) {
-            if (recapLoading) {
+            LaunchedEffect(Unit) {
+                withFrameNanos { }
+                runCatching { closeFocus.requestFocus() }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Text(
-                    text = "Consultando Central IA sem spoilers...",
+                    text = recapSubtitle,
+                    modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = NuvioTheme.colors.TextSecondary
+                    color = NuvioTheme.colors.TextSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
-            } else {
                 Text(
-                    text = recapText ?: "Configure sua chave na Central IA (Pergunte) para gerar o resumo.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = NuvioTheme.colors.TextPrimary
+                    text = "Sem spoilers",
+                    modifier = Modifier
+                        .background(recapBadgeColor.copy(alpha = 0.16f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = recapBadgeColor
                 )
+            }
+            Column(
+                modifier = Modifier.fillMaxWidth()
+                    .heightIn(max = 260.dp)
+                    .verticalScroll(scroll)
+                    .padding(vertical = 4.dp)
+            ) {
+                Text(
+                    text = if (recapLoading) "Consultando a Central IA..."
+                        else recapText ?: "Configure sua chave na Central IA (Pergunte) para gerar o resumo.",
+                    style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 27.sp),
+                    color = if (recapLoading) NuvioTheme.colors.TextSecondary else NuvioTheme.colors.TextPrimary
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Button(
+                    onClick = { closeRecap() },
+                    modifier = Modifier.focusRequester(closeFocus).onPreviewKeyEvent { event ->
+                        val direction = when (event.key) {
+                            Key.DirectionUp -> -1
+                            Key.DirectionDown -> 1
+                            else -> 0
+                        }
+                        if (direction != 0 && scroll.maxValue in 1 until Int.MAX_VALUE) {
+                            if (event.type == KeyEventType.KeyDown) {
+                                val target = (scroll.value + direction * scrollStep).coerceIn(0, scroll.maxValue)
+                                scrollScope.launch { scroll.scrollTo(target) }
+                            }
+                            true
+                        } else false
+                    }
+                ) {
+                    Text("Fechar")
+                }
             }
         }
     }
@@ -629,18 +706,48 @@ fun HeroContentSection(
                         }
 
                         if (askService != null) {
+                            val isSeriesStarted = !isSeriesApi ||
+                                nextToWatch?.watchProgress != null ||
+                                nextToWatch?.isResume == true ||
+                                ((nextToWatch?.nextSeason ?: 1) > 1) ||
+                                ((nextToWatch?.nextEpisode ?: 1) > 1)
+                            val recapButtonColor = if (isSeriesStarted) Color(0xFFA855F7) else Color(0xFF64748B)
                             ActionIconButton(
                                 icon = Icons.Default.Info,
-                                contentDescription = if (isSeriesApi) "Lembrar onde parei (IA)" else "Resumo sem spoiler (IA)",
+                                contentDescription = if (isSeriesApi) {
+                                    if (isSeriesStarted) "Lembrar onde parei (IA • 5 tópicos)" else "Série não iniciada"
+                                } else {
+                                    "Resumo sem spoiler (IA • 5 tópicos)"
+                                },
+                                selected = true,
+                                selectedContentColor = recapButtonColor,
+                                preserveSelectedFocusColor = isSeriesStarted,
+                                focusRequester = recapActionFocus,
                                 onClick = {
+                                    recapReturnFocus = recapActionFocus
                                     recapTitle = if (isSeriesApi) "Lembrar onde parei" else "Resumo sem spoiler"
-                                    showNoSpoilerRecap = true
-                                    recapLoading = true
-                                    recapText = null
                                     val stopPoint = nextToWatch?.let { next ->
                                         if (next.nextSeason != null && next.nextEpisode != null) "T${next.nextSeason}E${next.nextEpisode}"
                                         else null
                                     } ?: "início"
+                                    recapSubtitle = if (isSeriesApi && isSeriesStarted && stopPoint != "início") {
+                                        "${meta.name} • $stopPoint"
+                                    } else {
+                                        meta.name
+                                    }
+                                    if (isSeriesApi && !isSeriesStarted) {
+                                        recapRequestToken++
+                                        recapBadgeColor = Color(0xFF64748B)
+                                        recapLoading = false
+                                        recapText = "Série não iniciada. Assim que você assistir ao primeiro episódio, a Central IA poderá resumir os 5 pontos essenciais até onde você parou, sem spoilers."
+                                        showNoSpoilerRecap = true
+                                        return@ActionIconButton
+                                    }
+                                    recapBadgeColor = Color(0xFFA855F7)
+                                    showNoSpoilerRecap = true
+                                    recapLoading = true
+                                    recapText = null
+                                    val requestToken = ++recapRequestToken
                                     heroAiScope.launch {
                                         val res = runCatching {
                                             if (isSeriesApi && nextToWatch?.nextSeason != null && nextToWatch.nextEpisode != null && nextToWatch.isResume) {
@@ -654,6 +761,7 @@ fun HeroContentSection(
                                                 askService.askNoSpoilerRecap(meta.name, stopPoint)
                                             }
                                         }.getOrNull()
+                                        if (recapRequestToken != requestToken || !showNoSpoilerRecap) return@launch
                                         recapLoading = false
                                         recapText = when (res) {
                                             is com.nuvio.tv.core.scout.ask.AskSummaryOutcome.Written -> res.text
@@ -666,6 +774,103 @@ fun HeroContentSection(
                                 onFocused = onHeroActionFocused,
                                 onFocusedLabel = { focusedActionLabel = it }
                             )
+                        }
+
+                        if (askService != null && com.nuvio.tv.core.ordemcerta.ORDEM_CERTA_NATIVE_HOMOLOGATED) {
+                            val ocSession = com.nuvio.tv.ui.screens.ordemcerta.ocCompactDetailSession(meta.id, meta.apiType)
+                            val ocReader = com.nuvio.tv.ui.screens.ordemcerta.LocalOcConventionalReader.current
+                            val ocHit = remember(ocSession) {
+                                ocSession?.lookup?.items?.let { com.nuvio.tv.core.ordemcerta.ocDefaultForDetails(it) }
+                            }
+                            if (ocSession != null && ocHit != null) {
+                                val ocUniverseId = remember(ocHit) { ocHit.get("parentUniverseId")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty() }
+                                val ocVariantId = remember(ocHit) { ocHit.get("variantId")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty() }
+                                val ocPosition = remember(ocHit) {
+                                    ocHit.getAsJsonObject("current")?.get("position")?.takeIf { it.isJsonPrimitive }?.asInt ?: 1
+                                }
+                                val ocUniverseName = remember(ocSession, ocUniverseId) {
+                                    ocSession.catalog.universes().firstOrNull { it.id == ocUniverseId }?.title ?: "Ordem Certa"
+                                }
+                                val ocJourneyName = remember(ocSession, ocUniverseId, ocVariantId) {
+                                    ocSession.catalog.alternatives(ocUniverseId).firstOrNull { it.id == ocVariantId }?.title ?: "Jornada"
+                                }
+                                val ocHasPrior = ocPosition > 1 && ocUniverseId.isNotBlank() && ocVariantId.isNotBlank()
+                                val ocColor = if (ocHasPrior) Color(0xFF2DD4BF) else Color(0xFF64748B)
+                                ActionIconButton(
+                                    icon = OcCompassRoseIcon,
+                                    contentDescription = if (ocHasPrior) {
+                                        "Ordem Certa: resumo até #$ocPosition (5 tópicos)"
+                                    } else {
+                                        "Ordem Certa: primeiro título da jornada"
+                                    },
+                                    selected = true,
+                                    selectedContentColor = ocColor,
+                                    preserveSelectedFocusColor = ocHasPrior,
+                                    focusRequester = ocCompassFocus,
+                                    onClick = {
+                                        recapReturnFocus = ocCompassFocus
+                                        recapTitle = "Ordem Certa • Linha do tempo"
+                                        recapSubtitle = "$ocUniverseName • $ocJourneyName • #$ocPosition"
+                                        if (!ocHasPrior) {
+                                            recapRequestToken++
+                                            recapBadgeColor = Color(0xFF64748B)
+                                            recapLoading = false
+                                            recapText = "Este é o primeiro título da jornada ($ocJourneyName). Ainda não há acontecimentos anteriores para resumir."
+                                            showNoSpoilerRecap = true
+                                            return@ActionIconButton
+                                        }
+                                        recapBadgeColor = Color(0xFF2DD4BF)
+                                        showNoSpoilerRecap = true
+                                        recapLoading = true
+                                        recapText = null
+                                        val requestToken = ++recapRequestToken
+                                        heroAiScope.launch {
+                                            val page = com.nuvio.tv.core.ordemcerta.OcPage.Journey(ocUniverseId, ocVariantId)
+                                            if (!ocSession.catalog.hasJourney(ocVariantId) && ocReader != null) {
+                                                runCatching {
+                                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                        ocReader.detail(ocSession.catalog, page)
+                                                    }
+                                                }
+                                            }
+                                            val priorTitles = ocSession.catalog.entries(page)
+                                                .filter { (it.position ?: Int.MAX_VALUE) < ocPosition }
+                                                .sortedBy { it.position ?: Int.MAX_VALUE }
+                                                .map { entry ->
+                                                    val pos = entry.position?.let { "#$it " }.orEmpty()
+                                                    val coords = entry.editorialCoordinates?.let { " ($it)" }.orEmpty()
+                                                    "$pos${entry.title}$coords"
+                                                }
+                                            if (recapRequestToken != requestToken || !showNoSpoilerRecap) return@launch
+                                            if (priorTitles.isEmpty()) {
+                                                recapLoading = false
+                                                recapText = "Não foi possível carregar os títulos anteriores desta jornada no momento."
+                                                return@launch
+                                            }
+                                            val res = runCatching {
+                                                askService.askOrdemCertaJourneyRecap(
+                                                    universeName = ocUniverseName,
+                                                    journeyName = ocJourneyName,
+                                                    variantId = ocVariantId,
+                                                    currentTitle = meta.name,
+                                                    currentPosition = ocPosition,
+                                                    priorTitles = priorTitles
+                                                )
+                                            }.getOrNull()
+                                            if (recapRequestToken != requestToken || !showNoSpoilerRecap) return@launch
+                                            recapLoading = false
+                                            recapText = when (res) {
+                                                is com.nuvio.tv.core.scout.ask.AskSummaryOutcome.Written -> res.text
+                                                is com.nuvio.tv.core.scout.ask.AskSummaryOutcome.Failed ->
+                                                    askService.describeFailurePtBr(res.failure, "gerar o resumo da jornada")
+                                                null -> askService.describeFailurePtBr(null, "gerar o resumo da jornada")
+                                            }
+                                        }
+                                    },
+                                    onFocused = onHeroActionFocused,
+                                    onFocusedLabel = { focusedActionLabel = it }
+                                )
+                            }
                         }
 
                         if (showRandomEpisodeButton) {

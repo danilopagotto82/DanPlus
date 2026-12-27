@@ -93,6 +93,73 @@ private fun geminiBody(content: String, finish: String = "STOP") =
 class AskEngineTest {
     private val taste = AskTaste(List(40) { "Liked $it" }, listOf("Horror"))
 
+    @Test
+    fun `recap plain text and residual catalog response are cleaned`() {
+        val prose = "Elliot enfrenta dificuldades enquanto o grupo planeja a próxima ação."
+        assertEquals(prose, cleanRecapText(prose))
+        val fiveBullets = "• Ponto 1 da história.\n• Ponto 2 essencial.\n• Ponto 3 sem spoiler.\n• Ponto 4 importante.\n• Ponto 5 final."
+        assertEquals(fiveBullets, cleanRecapText(fiveBullets))
+        val legacy = """{"rowName":"Resumo","includeSeen":false,"titles":[{"title":"Mr. Robot","type":"series","reason":"$prose"}]}"""
+        assertEquals(prose, cleanRecapText(legacy))
+        assertEquals(prose, cleanRecapText("\u0060\u0060\u0060json\n$legacy\n\u0060\u0060\u0060"))
+        assertEquals(prose, cleanRecapText("""{"summary":"$prose"}"""))
+        assertEquals(prose, cleanRecapText("""{"recap":"$prose"}"""))
+        assertEquals(prose, cleanRecapText("Resposta:\n$legacy"))
+        assertNull(cleanRecapText("""{"rowName":"Resumo","includeSeen":false,"titles":[]}"""))
+        assertNull(cleanRecapText("""{"titles":[{"reason":"truncado"""))
+        assertNull(cleanRecapText("\u0060\u0060\u0060json\n{"))
+    }
+
+    @Test
+    fun `recap requests omit catalog schema for every provider and preserve catalog mode`() {
+        val prompt = AskPrompt("Responda em texto corrido.", "Resumo sem spoilers.")
+        val providers = listOf(AskProvider.CHATGPT, AskProvider.GROQ, AskProvider.CLAUDE, AskProvider.GEMINI)
+        providers.forEach { provider ->
+            val config = AskConfig(provider, SECRET)
+            val prose = Json.parseToJsonElement(
+                AskConnectors.answerRequest(config, prompt, structuredOutput = false).body!!
+            ).jsonObject
+            val catalog = Json.parseToJsonElement(
+                AskConnectors.answerRequest(config, prompt).body!!
+            ).jsonObject
+            when (provider) {
+                AskProvider.CHATGPT, AskProvider.GROQ -> {
+                    assertNull(prose["response_format"])
+                    assertNotNull(catalog["response_format"])
+                }
+                AskProvider.CLAUDE -> {
+                    assertNull(prose["output_config"]?.jsonObject?.get("format"))
+                    assertNotNull(catalog["output_config"]?.jsonObject?.get("format"))
+                }
+                AskProvider.GEMINI -> {
+                    val plainConfig = prose["generationConfig"]!!.jsonObject
+                    val catalogConfig = catalog["generationConfig"]!!.jsonObject
+                    assertEquals("text/plain", plainConfig["responseMimeType"]!!.jsonPrimitive.content)
+                    assertNull(plainConfig["responseJsonSchema"])
+                    assertNotNull(catalogConfig["responseJsonSchema"])
+                }
+                else -> error("Unexpected provider")
+            }
+        }
+    }
+
+    @Test
+    fun `recap engine returns sanitized text and refuses unknown JSON`() = runTest {
+        val config = AskConfig(AskProvider.GROQ, SECRET)
+        val text = "O grupo discute os próximos passos."
+        val transport = FakeTransport {
+            AskHttpResponse(200, openAiBody("""{"titles":[{"reason":"$text"}]}"""))
+        }
+        val outcome = AskEngine(transport, FakeLookup).completeRecap(config, "Apenas texto.", "Resumo")
+        assertEquals(AskSummaryOutcome.Written(text), outcome)
+        val requestBody = Json.parseToJsonElement(transport.requests.last().body!!).jsonObject
+        assertNull(requestBody["response_format"])
+        val bad = FakeTransport { AskHttpResponse(200, openAiBody("""{"rowName":"Resumo"}""")) }
+        assertEquals(AskSummaryOutcome.Failed(AskFailure.BAD_ANSWER),
+            AskEngine(bad, FakeLookup).completeRecap(config, "Apenas texto.", "Resumo"))
+    }
+
+
     private suspend fun run(provider: AskProvider, code: Int, body: String, base: String = "", model: String = ""): Pair<AskOutcome, FakeTransport> {
         val transport = FakeTransport { AskHttpResponse(code, body) }
         val outcome = AskEngine(transport, FakeLookup).ask(AskConfig(provider, SECRET, model, base), "something twisty", taste, "German")

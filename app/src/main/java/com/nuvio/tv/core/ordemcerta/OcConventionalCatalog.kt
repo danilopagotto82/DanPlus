@@ -276,7 +276,7 @@ internal class OcConventionalReader(private val grant: OcCompactOAuthGrant?,
         catch (_: Exception) { null }
     }
 
-    private suspend fun detail(catalog: OcIsolatedCatalog, page: OcPage.Journey): Boolean = mutex.withLock {
+    internal suspend fun detail(catalog: OcIsolatedCatalog, page: OcPage.Journey): Boolean = mutex.withLock {
         val m = manifest ?: return@withLock false
         if (!alive() || cached?.catalog !== catalog) return@withLock false
         if (catalog.hasJourney(page.variantId)) return@withLock true

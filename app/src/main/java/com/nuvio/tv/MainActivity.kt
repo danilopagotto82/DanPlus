@@ -1303,6 +1303,53 @@ open class MainActivity : ComponentActivity() {
                         }
                     }
 
+                    // Mobile -> TV Fase 1: LAN receiver active only while DanPlus TV is open.
+                    DisposableEffect(navController, followsLaunchTargets) {
+                        if (!followsLaunchTargets) {
+                            onDispose { }
+                        } else {
+                            val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+                            val server = com.nuvio.tv.core.danexus.DanPlusRemotePlayServer.startLocal(context) { cmd ->
+                                mainHandler.post {
+                                    val label = cmd.title ?: cmd.mediaId
+                                    Toast.makeText(context, "Recebido do celular: $label", Toast.LENGTH_SHORT).show()
+                                    if (cmd.autoPlay && !cmd.title.isNullOrBlank()) {
+                                        val videoId = if (cmd.mediaType == "series" && cmd.season != null && cmd.episode != null) {
+                                            "${cmd.mediaId}:${cmd.season}:${cmd.episode}"
+                                        } else {
+                                            cmd.mediaId
+                                        }
+                                        navController.navigate(
+                                            Screen.Stream.createRoute(
+                                                videoId = videoId,
+                                                contentType = cmd.mediaType,
+                                                title = cmd.title,
+                                                season = cmd.season,
+                                                episode = cmd.episode,
+                                                contentId = cmd.mediaId,
+                                                contentName = cmd.title,
+                                                returnToDetailOnBack = cmd.mediaType == "series",
+                                                returnToHomeOnBack = true
+                                            )
+                                        ) {
+                                            launchSingleTop = true
+                                        }
+                                    } else {
+                                        navController.navigate(
+                                            Screen.Detail.createRoute(
+                                                itemId = cmd.mediaId,
+                                                itemType = cmd.mediaType
+                                            )
+                                        ) {
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                }
+                            }
+                            onDispose { server?.closeLocal() }
+                        }
+                    }
+
                     val view = LocalView.current
                     LaunchedEffect(currentRoute) {
                         val holder = PerformanceMetricsState.getHolderForHierarchy(view)

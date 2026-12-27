@@ -315,6 +315,32 @@ internal fun HomeViewModel.loadContinueWatchingPipeline() {
                 coroutineScope {
                     val restoreClearVersion = cwEnrichmentCache.cacheCleared.value
                     launch { restoreContinueWatchingSnapshot(pipelineProfileId, owner, restoreClearVersion) }
+                    // The parent cancels this timer on profile switches and when Home is hidden.
+                    launch {
+                        _uiState.map { state ->
+                            state.continueWatchingItems.mapNotNull { card ->
+                                val info = (card as? ContinueWatchingItem.NextUp)?.info ?: return@mapNotNull null
+                                if (info.hasAired) null else info.releaseTimestamp
+                                    ?: parseEpisodeReleaseInstant(info.released)?.toEpochMilli()
+                            }.distinct().sorted()
+                        }.distinctUntilChanged().collectLatest { deadlines ->
+                            var handledThrough = 0L
+                            while (true) {
+                                val deadline = deadlines.firstOrNull { it > handledThrough } ?: break
+                                val now = System.currentTimeMillis()
+                                val wait = nextUpDelayMs(deadline, now)
+                                if (wait > 0) {
+                                    delay(wait)
+                                    continue
+                                }
+                                if (cwHomeOwner.value != owner || profileManager.activeProfileId.value != pipelineProfileId) {
+                                    break
+                                }
+                                handledThrough = now
+                                cwPipelineRefreshTrigger.update { it + 1 }
+                            }
+                        }
+                    }
                     combine(
                         combine(
                             watchProgressRepository.allProgress,
@@ -3366,3 +3392,7 @@ internal fun HomeViewModel.removeContinueWatchingPipeline(
         watchProgressRepository.removePartialProgress(selected.progress, profileId)
     }
 }
+
+/** Short bounded sleeps account for wall-clock changes. No network work on timer ticks. */
+internal fun nextUpDelayMs(deadlineMs: Long, nowMs: Long): Long =
+    if (deadlineMs <= nowMs) 0L else (deadlineMs - nowMs).coerceAtMost(900_000L)
