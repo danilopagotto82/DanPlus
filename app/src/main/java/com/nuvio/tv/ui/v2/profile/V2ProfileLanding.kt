@@ -2,6 +2,7 @@ package com.nuvio.tv.ui.v2.profile
 
 import android.view.KeyEvent
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.PersonOutline
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -65,12 +66,14 @@ fun V2ProfileLanding(
     onLongPress: (UserProfile) -> Unit,
     onAdd: () -> Unit,
     onManage: () -> Unit,
+    onGuestMode: (() -> Unit)? = null,
     interactive: Boolean
 ) {
     val ids = profiles.map { it.id }
     val requesters = remember(ids) { ids.associateWith { FocusRequester() } }
     val addFocus = remember { FocusRequester() }
     val manageFocus = remember { FocusRequester() }
+    val guestFocus = remember { FocusRequester() }
     var lastId by remember { mutableIntStateOf(initialFocusId) }
     var restoringFocus by remember { mutableStateOf(true) }
     fun freezeReturnTarget(profile: UserProfile? = null) {
@@ -174,6 +177,14 @@ fun V2ProfileLanding(
                 androidx.tv.material3.Icon(androidx.compose.material.icons.Icons.Default.Settings, null, Modifier.width(20.dp))
                 Spacer(Modifier.width(10.dp))
                 Text(stringResource(if (management) R.string.sync_generate_done else R.string.profile_manage_button))
+            }
+            if (!management && onGuestMode != null) {
+                NuvioActionPill({ freezeReturnTarget(); onGuestMode() }, Modifier.focusRequester(guestFocus)
+                    .focusProperties { returnFocus?.let { up = it } }, enabled = interactive, neutralBackdrop = true) {
+                    androidx.tv.material3.Icon(androidx.compose.material.icons.Icons.Default.PersonOutline, null, Modifier.width(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text("Modo Convidado")
+                }
             }
         }
     Text(hint, color = NuvioTheme.colors.TextTertiary, fontSize = 14.sp,

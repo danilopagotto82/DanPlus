@@ -2282,6 +2282,7 @@ fun PlayerRuntimeController.onEvent(
             pendingAudioSelectionAfterSubtitleRefresh = null
             resetSubtitleAutoSyncState()
             cancelAutomaticSubtitleSync() // AutoSync hook
+            cancelAiSubtitleTranslation()
             if (_uiState.value.serverSubtitleTracks.isNotEmpty()) {
                 selectServerSubtitle(event.index)
             } else {
@@ -2311,6 +2312,7 @@ fun PlayerRuntimeController.onEvent(
             pendingAudioSelectionAfterSubtitleRefresh = null
             resetSubtitleAutoSyncState()
             cancelAutomaticSubtitleSync() // AutoSync hook
+            cancelAiSubtitleTranslation()
             rememberSubtitleDisabled()
             disableSubtitles()
             if (hasBurnedInServerSubtitle) clearServerSubtitle()
@@ -2331,6 +2333,7 @@ fun PlayerRuntimeController.onEvent(
                 stage = "event-select-subtitle-addon",
                 message = "addonId=${event.subtitle.id} addonLang=${event.subtitle.lang} addonName=${event.subtitle.addonName}"
             )
+            cancelAiSubtitleTranslation()
             autoSubtitleSelected = true
             rememberAddonSubtitleSelection(event.subtitle)
             selectAddonSubtitle(event.subtitle)
@@ -2345,6 +2348,9 @@ fun PlayerRuntimeController.onEvent(
                     showControls = event.openPanel || it.showControls
                 )
             }
+        }
+        PlayerEvent.OnTranslateSelectedSubtitleAi -> {
+            translateSelectedAddonSubtitleAi()
         }
         is PlayerEvent.OnSetPlaybackSpeed -> {
             if (event.speed != 1f && !canChangePlaybackSpeed()) {

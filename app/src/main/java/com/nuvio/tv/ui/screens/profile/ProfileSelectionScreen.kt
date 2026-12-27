@@ -211,6 +211,7 @@ private data class KeyboardVisibilityState(
 @Composable
 fun ProfileSelectionScreen(
     onProfileSelected: () -> Unit,
+    onGuestModeSelected: (() -> Unit)? = null,
     screenMode: ProfileSelectionMode = ProfileSelectionMode.Selection,
     onBackPress: (() -> Unit)? = null,
     viewModel: ProfileSelectionViewModel = hiltViewModel()
@@ -415,6 +416,14 @@ fun ProfileSelectionScreen(
                         if (screenMode == ProfileSelectionMode.Management) onBackPress?.invoke()
                         else v2Management = !v2Management
                     },
+                    onGuestMode = if (screenMode == ProfileSelectionMode.Selection) {
+                        {
+                            viewModel.selectGuestMode(
+                                onComplete = { onGuestModeSelected?.invoke() ?: onProfileSelected() },
+                                onFailure = { profileActionMessage = context.getString(R.string.account_error_generic_retry) }
+                            )
+                        }
+                    } else null,
                     interactive = mainContentInteractive
                 )
             } else {
@@ -1027,6 +1036,7 @@ private fun ProfileSelectionMainContent(
     onProfileLongPress: (UserProfile) -> Unit,
     onAddProfileClick: () -> Unit,
     onManage: () -> Unit,
+    onGuestMode: (() -> Unit)? = null,
     interactive: Boolean
 ) {
     if (LocalV2Appearance.current != null) {
@@ -1035,7 +1045,7 @@ private fun ProfileSelectionMainContent(
             initialFocusId = initialFocusId,
             avatarUrls = avatarImageUrlsById, canAdd = canAddProfile, management = isManagementMode,
             onFocused = onProfileFocused, onSelect = onProfileSelected, onLongPress = onProfileLongPress,
-            onAdd = onAddProfileClick, onManage = onManage, interactive = interactive
+            onAdd = onAddProfileClick, onManage = onManage, onGuestMode = onGuestMode, interactive = interactive
         )
         return
     }

@@ -159,6 +159,8 @@ data class PlayerUiState(
     val selectedAddonSubtitle: Subtitle? = null,
     val addonSubtitlesError: String? = null,
     val installedSubtitleAddonOrder: List<String> = emptyList(),
+    val aiSubtitleTranslating: Boolean = false,
+    val aiSubtitleStatus: String? = null,
     // Episodes/streams side panel (for series)
     val showEpisodesPanel: Boolean = false,
     val showChaptersPanel: Boolean = false,
@@ -401,6 +403,7 @@ sealed class PlayerEvent {
     data object OnDisableSubtitles : PlayerEvent()
     data object OnDisableSubtitlesQuietly : PlayerEvent()
     data class OnSelectAddonSubtitle(val subtitle: Subtitle, val openPanel: Boolean = true) : PlayerEvent()
+    data object OnTranslateSelectedSubtitleAi : PlayerEvent()
     data class OnSetPlaybackSpeed(val speed: Float) : PlayerEvent()
     data object OnToggleControls : PlayerEvent()
     data object OnShowAudioOverlay : PlayerEvent()

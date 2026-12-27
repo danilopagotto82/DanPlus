@@ -930,6 +930,13 @@ open class MainActivity : ComponentActivity() {
                                 if (authManager.authState.value is AuthState.FullAccount) {
                                     startupSyncService.requestSyncNow()
                                 }
+                            },
+                            onGuestModeSelected = {
+                                v2ProfilePickerRequested = false
+                                if (device.interfaceExperience == com.nuvio.tv.domain.model.InterfaceExperience.NUVIO_V2) {
+                                    profileEntry.start(appearance.introAnimationEnabled)
+                                }
+                                hasSelectedProfileThisSession = true
                             }
                         )
                         return@Surface
@@ -1402,17 +1409,19 @@ open class MainActivity : ComponentActivity() {
                                     iconRes = R.raw.sidebar_search
                                 )
                             )
-                            if (!isKidsExperience && scoutInMenu && com.nuvio.tv.domain.model.ScoutFeature.available) {
+                            if (!isKidsExperience && !guestModeActive && scoutInMenu && com.nuvio.tv.domain.model.ScoutFeature.available) {
                                 add(DrawerItem(route = Screen.Scout.route, label = strNavScout, iconRes = R.raw.sidebar_scout))
                             }
-                            add(
-                                DrawerItem(
-                                    route = Screen.Library.route,
-                                    label = strNavLibrary,
-                                    iconRes = R.raw.sidebar_library
+                            if (!guestModeActive) {
+                                add(
+                                    DrawerItem(
+                                        route = Screen.Library.route,
+                                        label = strNavLibrary,
+                                        iconRes = R.raw.sidebar_library
+                                    )
                                 )
-                            )
-                            if (!isKidsExperience) {
+                            }
+                            if (!isKidsExperience && !guestModeActive) {
                                 add(
                                     DrawerItem(
                                         route = Screen.DanexusRecommendations.route,
@@ -1424,7 +1433,7 @@ open class MainActivity : ComponentActivity() {
                             if (!isKidsExperience && ocReady) {
                                 add(DrawerItem(route = Screen.OrdemCerta.route, label = "Ordem Certa", icon = Icons.Default.Explore))
                             }
-                            if (!isKidsExperience && calendarInMenu) {
+                            if (!isKidsExperience && !guestModeActive && calendarInMenu) {
                                 add(
                                     DrawerItem(
                                         route = Screen.Calendar.route,
@@ -1433,13 +1442,6 @@ open class MainActivity : ComponentActivity() {
                                     )
                                 )
                             }
-                            add(
-                                DrawerItem(
-                                    route = "__guest_mode__",
-                                    label = if (guestModeActive) "Modo Visita: ON" else "Modo Visita",
-                                    icon = if (guestModeActive) Icons.Default.VisibilityOff else Icons.Default.Visibility
-                                )
-                            )
                             add(
                                 DrawerItem(
                                     route = Screen.Settings.route,
@@ -1535,12 +1537,17 @@ open class MainActivity : ComponentActivity() {
                                     navController.navigate(Screen.ScoutHistory.route) { launchSingleTop = true }
                                 }
                             ) {
+                            val displayProfileName = if (guestModeActive) "Convidado" else activeProfile?.name ?: ""
+                            val displayProfileColorHex = if (guestModeActive) "#64748B" else activeProfile?.avatarColorHex ?: "#1E88E5"
+                            val displayProfileAvatarUrl = if (guestModeActive) null else activeProfileAvatarImageUrl
                             if (v2Appearance?.navigationStyle == com.nuvio.tv.domain.model.NavigationStyle.TOP_NAVIGATION) {
                                 com.nuvio.tv.ui.v2.navigation.V2TopNavigation(
                                     navigationContent = navigationContent,
                                     currentRoute = currentRoute, rootRoutes = rootRoutes, items = drawerItems,
                                     selectedRoute = selectedDrawerRoute,
-                                    profile = activeProfile?.let {
+                                    profile = if (guestModeActive) {
+                                        com.nuvio.tv.ui.v2.components.AvatarModel("guest", "Convidado", "#64748B", null)
+                                    } else activeProfile?.let {
                                         com.nuvio.tv.ui.v2.components.AvatarModel(it.id.toString(), it.name, it.avatarColorHex, activeProfileAvatarImageUrl)
                                     },
                                     onNavigate = { route ->
@@ -1569,10 +1576,10 @@ open class MainActivity : ComponentActivity() {
                                     sidebarCollapsed = sidebarCollapsed,
                                     modernSidebarBlurEnabled = modernSidebarBlurEnabled,
                                     hideBuiltInHeaders = hideBuiltInHeadersForFloatingPill,
-                                    activeProfileName = activeProfile?.name ?: "",
-                                    activeProfileColorHex = activeProfile?.avatarColorHex ?: "#1E88E5",
-                                    activeProfileAvatarImageUrl = activeProfileAvatarImageUrl,
-                                    showProfileSelector = activeProfile != null,
+                                    activeProfileName = displayProfileName,
+                                    activeProfileColorHex = displayProfileColorHex,
+                                    activeProfileAvatarImageUrl = displayProfileAvatarUrl,
+                                    showProfileSelector = guestModeActive || activeProfile != null,
                                     onSwitchProfile = {
                                         v2ProfilePickerRequested = device.interfaceExperience == com.nuvio.tv.domain.model.InterfaceExperience.NUVIO_V2
                                         hasSelectedProfileThisSession = false
@@ -1591,10 +1598,10 @@ open class MainActivity : ComponentActivity() {
                                     selectedDrawerRoute = selectedDrawerRoute,
                                     sidebarCollapsed = sidebarCollapsed,
                                     hideBuiltInHeaders = false,
-                                    activeProfileName = activeProfile?.name ?: "",
-                                    activeProfileColorHex = activeProfile?.avatarColorHex ?: "#1E88E5",
-                                    activeProfileAvatarImageUrl = activeProfileAvatarImageUrl,
-                                    showProfileSelector = activeProfile != null,
+                                    activeProfileName = displayProfileName,
+                                    activeProfileColorHex = displayProfileColorHex,
+                                    activeProfileAvatarImageUrl = displayProfileAvatarUrl,
+                                    showProfileSelector = guestModeActive || activeProfile != null,
                                     onSwitchProfile = {
                                         v2ProfilePickerRequested = device.interfaceExperience == com.nuvio.tv.domain.model.InterfaceExperience.NUVIO_V2
                                         hasSelectedProfileThisSession = false
@@ -3097,11 +3104,6 @@ private fun navigateToDrawerRoute(
     currentRoute: String?,
     targetRoute: String
 ) {
-    if (targetRoute == "__guest_mode__") {
-        val next = !com.nuvio.tv.core.tracking.TrackingScrobbleCoordinator.isGuestModeGlobal()
-        com.nuvio.tv.core.tracking.TrackingScrobbleCoordinator.setGuestModeGlobal(next)
-        return
-    }
     if (currentRoute == targetRoute) {
         if (targetRoute == Screen.Home.route) {
             // Scroll Home to top by clearing saved focus/scroll state on the ViewModel.

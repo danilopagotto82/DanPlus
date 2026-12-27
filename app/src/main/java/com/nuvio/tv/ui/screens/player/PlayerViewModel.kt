@@ -684,13 +684,11 @@ class PlayerViewModel @Inject constructor(
         }
 
         // DV source mastering metadata (static per stream), read from the
-        // RPU. Gated on its own value rather than the DV-conversion line above,
-        // so it also appears on strip/HDR10 paths where no source-profile line is
-        // emitted. Informational only, no health dot.
-        // The RPU detail rows only for native DV7 FEL/MEL, so the panel fits smaller screens on every other film.
+        // RPU (MaxCLL/MaxFALL + MDL peak in nits). Show whenever available on any DV stream.
         val dvDetail = dvDiag.dvSourceProfile?.trim() == "7" && dvDiag.dv7ModeEffective == "NATIVE_FEL"
+        val hasDvSource = !dvDiag.dvSourceProfile.isNullOrBlank()
         (DolbyVisionConversionStats.getLastRpuMetadata()?.toDiagnosticLine() ?: dvDiag.dvHdrMastering)
-            ?.takeIf { dvDetail && it.isNotBlank() }?.let { mastering ->
+            ?.takeIf { (hasDvSource || dvDetail) && it.isNotBlank() }?.let { mastering ->
             rows += StatsRow("DV HDR", mastering, StatsDot.NONE, marquee = mastering.length > 40)
         }
 

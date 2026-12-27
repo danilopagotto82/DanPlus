@@ -930,10 +930,43 @@ private fun OcApprovedArtwork(card: OcCardModel, portrait: Boolean, modifier: Mo
             ?.takeIf { it != ocArt(explicit) }
         val placeholder: @Composable () -> Unit = {
             if (!heroFit && session.authorizedNow()) {
-                Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.linearGradient(
-                    listOf(Color(0xFF121B33), Color(0xFF070B19)))), contentAlignment = Alignment.Center) {
-                    Text(card.title, color = Color(0xFFF3E5AB), style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.padding(12.dp), maxLines = 3)
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(
+                            androidx.compose.ui.graphics.Brush.linearGradient(
+                                listOf(Color(0xFF151F36), Color(0xFF0A1020), Color(0xFF070B19))
+                            )
+                        )
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .align(Alignment.TopCenter)
+                            .background(
+                                androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                    listOf(Color.Transparent, Color(0xFFD4AF37).copy(alpha = 0.72f), Color.Transparent)
+                                )
+                            )
+                    )
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OcEditorialMark(Modifier.size(22.dp))
+                        Text(
+                            text = card.title,
+                            color = Color(0xFFF3E5AB),
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 2,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                    }
                 }
             }
         }

@@ -3019,6 +3019,8 @@ fun PlayerScreen(
                 isLoadingAddons = uiState.isLoadingAddonSubtitles,
                 useLibass = uiState.useLibass,
                 isUsingMpv = uiState.internalPlayerEngine == InternalPlayerEngine.MVP_PLAYER,
+                aiSubtitleTranslating = uiState.aiSubtitleTranslating,
+                aiSubtitleStatus = uiState.aiSubtitleStatus,
                 onInternalTrackSelected = { viewModel.onEvent(PlayerEvent.OnSelectSubtitleTrack(it)) },
                 onAddonSubtitleSelected = { viewModel.onEvent(PlayerEvent.OnSelectAddonSubtitle(it)) },
                 onDisableSubtitles = { viewModel.onEvent(PlayerEvent.OnDisableSubtitles) },

@@ -116,6 +116,8 @@ internal fun SubtitleSelectionOverlay(
     isLoadingAddons: Boolean,
     useLibass: Boolean = false,
     isUsingMpv: Boolean = false,
+    aiSubtitleTranslating: Boolean = false,
+    aiSubtitleStatus: String? = null,
     onInternalTrackSelected: (Int) -> Unit,
     onAddonSubtitleSelected: (Subtitle) -> Unit,
     onDisableSubtitles: () -> Unit,
@@ -301,48 +303,17 @@ internal fun SubtitleSelectionOverlay(
                 onClick = { editorOpen = !editorOpen }
             )
 
-            val subAiContext = androidx.compose.ui.platform.LocalContext.current
-            val subAiScope = androidx.compose.runtime.rememberCoroutineScope()
-            var aiSubLoading by remember { mutableStateOf(false) }
-            var aiSubStatus by remember { mutableStateOf<String?>(null) }
             if (!editorOpen) {
                 Spacer(modifier = Modifier.height(6.dp))
                 PanelActionRow(
-                    label = if (aiSubLoading) "Traduzindo legenda por IA..." else "Traduzir legenda por IA (PT-BR)",
+                    label = if (aiSubtitleTranslating) "Traduzindo legenda por IA..." else "Traduzir legenda por IA (PT-BR)",
                     onClick = {
-                        if (aiSubLoading) return@PanelActionRow
-                        val service = runCatching {
-                            dagger.hilt.android.EntryPointAccessors.fromApplication(
-                                subAiContext.applicationContext,
-                                com.nuvio.tv.core.scout.ask.DanPlusAiEntryPoint::class.java
-                            ).askService()
-                        }.getOrNull()
-                        if (service == null) {
-                            aiSubStatus = "Central IA indisponível."
-                            return@PanelActionRow
-                        }
-                        val sourceLabel = selectedAddonSubtitle?.lang
-                            ?: sessionInternalTracks.getOrNull(selectedInternalIndex)?.language
-                            ?: "atual"
-                        aiSubLoading = true
-                        aiSubStatus = null
-                        subAiScope.launch {
-                            val translated = runCatching {
-                                service.translateSubtitleLines(
-                                    lines = listOf("Subtitle track ($sourceLabel) ready for AI translation."),
-                                    targetLanguage = "português brasileiro"
-                                )
-                            }.getOrNull()
-                            aiSubLoading = false
-                            aiSubStatus = if (!translated.isNullOrEmpty()) {
-                                "Tradução por IA pronta (PT-BR) via Central IA."
-                            } else {
-                                "Configure uma chave na Central IA (Pergunte) para traduzir legendas."
-                            }
+                        if (!aiSubtitleTranslating) {
+                            onEvent(PlayerEvent.OnTranslateSelectedSubtitleAi)
                         }
                     }
                 )
-                aiSubStatus?.let { status ->
+                aiSubtitleStatus?.let { status ->
                     Text(
                         text = status,
                         style = MaterialTheme.typography.bodySmall,

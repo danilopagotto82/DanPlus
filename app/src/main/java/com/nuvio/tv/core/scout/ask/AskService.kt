@@ -286,7 +286,6 @@ class AskService @Inject constructor(
 
     suspend fun ask(question: String): AskOutcome {
         val config = vault.current().activeConfig ?: return AskOutcome.Failed(AskFailure.NO_KEY)
-        if (!budgetDiagnostic(question).allowed) return AskOutcome.Failed(AskFailure.BUDGET_BLOCKED)
         val taste = tasteSources.firstOrNull()?.taste() ?: AskTaste()
         return when (val outcome = engine.ask(config, question, taste, answerLanguage(), seen())) {
             is AskOutcome.Failed -> outcome
@@ -373,7 +372,6 @@ class AskService @Inject constructor(
         recapCache[key]?.let { return AskSummaryOutcome.Written(it) }
         val config = vault.current().activeConfig ?: return AskSummaryOutcome.Failed(AskFailure.NO_KEY)
         val prompt = buildNoSpoilerRecapPrompt(title, stoppedAt)
-        if (!budgetDiagnostic(prompt).allowed) return AskSummaryOutcome.Failed(AskFailure.BUDGET_BLOCKED)
         val outcome = engine.completeFreeText(
             config = config,
             system = "Você é o assistente do DanPlus TV. Responda apenas em português brasileiro, de forma direta, em 3 tópicos curtos com marcadores, sem revelar spoilers além do ponto informado.",
@@ -395,7 +393,6 @@ class AskService @Inject constructor(
         episodeSummaryCache[key]?.let { return AskSummaryOutcome.Written(it) }
         val config = vault.current().activeConfig ?: return AskSummaryOutcome.Failed(AskFailure.NO_KEY)
         val prompt = "Faça um resumo curto em português brasileiro (máximo 3 frases) do episódio $epLabel da série \"$safeSeries\"."
-        if (!budgetDiagnostic(prompt).allowed) return AskSummaryOutcome.Failed(AskFailure.BUDGET_BLOCKED)
         val outcome = engine.completeFreeText(
             config = config,
             system = "Você é o assistente do DanPlus TV. Responda em português brasileiro, em no máximo 3 frases diretas e claras.",
@@ -408,9 +405,14 @@ class AskService @Inject constructor(
     suspend fun translateSubtitleLines(
         lines: List<String>,
         targetLanguage: String = "português brasileiro"
-    ): List<String>? {
-        if (lines.isEmpty()) return emptyList()
-        val config = vault.current().activeConfig ?: return null
+    ): List<String>? = translateSubtitleLinesOutcome(lines, targetLanguage).first
+
+    suspend fun translateSubtitleLinesOutcome(
+        lines: List<String>,
+        targetLanguage: String = "português brasileiro"
+    ): Pair<List<String>?, AskFailure?> {
+        if (lines.isEmpty()) return emptyList<String>() to null
+        val config = vault.current().activeConfig ?: return null to AskFailure.NO_KEY
         val result = ArrayList<String>(lines.size)
         val pendingIndices = mutableListOf<Int>()
         val pendingLines = mutableListOf<String>()
@@ -426,15 +428,17 @@ class AskService @Inject constructor(
                 pendingLines.add(trimmed)
             }
         }
-        if (pendingLines.isEmpty()) return result
+        if (pendingLines.isEmpty()) return result to null
         val numbered = pendingLines.mapIndexed { idx, txt -> "${idx + 1}|||${txt.replace("\n", " / ")}" }.joinToString("\n")
-        if (!budgetDiagnostic(numbered).allowed) return null
         val outcome = engine.completeFreeText(
             config = config,
             system = "Traduza cada linha numerada no formato N|||texto para $targetLanguage mantendo exatamente o mesmo número N|||tradução, sem comentários extras, mantendo concisão natural para legendas de TV.",
             user = numbered
         )
-        val text = (outcome as? AskSummaryOutcome.Written)?.text ?: return null
+        val text = when (outcome) {
+            is AskSummaryOutcome.Written -> outcome.text
+            is AskSummaryOutcome.Failed -> return null to outcome.failure
+        }
         val translatedMap = HashMap<Int, String>()
         text.lineSequence().forEach { raw ->
             val sep = raw.indexOf("|||")
@@ -451,7 +455,25 @@ class AskService @Inject constructor(
                 subtitleLineCache["$targetLanguage|${pendingLines[i]}"] = translated
             }
         }
-        return result
+        return result to null
+    }
+
+    fun describeFailurePtBr(failure: AskFailure?, actionLabel: String): String = when (failure) {
+        AskFailure.NO_KEY -> "Nenhuma chave ativa neste perfil na Central IA (Pergunte) para $actionLabel."
+        AskFailure.BAD_KEY -> "Chave recusada pelo provedor de IA. Confira a chave na Central IA."
+        AskFailure.NO_CREDIT -> "Provedor de IA sem créditos disponíveis para $actionLabel."
+        AskFailure.RATE_LIMITED -> "Limite de requisições da IA atingido. Tente novamente em instantes."
+        AskFailure.MODEL_GONE -> "O modelo configurado não está mais disponível no provedor de IA."
+        AskFailure.REGION -> "Provedor de IA indisponível nesta região."
+        AskFailure.DECLINED -> "O provedor de IA recusou gerar o conteúdo solicitado."
+        AskFailure.CUT_OFF -> "A resposta da IA foi interrompida antes de terminar."
+        AskFailure.BUSY -> "Provedor de IA temporariamente ocupado. Tente novamente."
+        AskFailure.NETWORK -> "Sem conexão com o provedor de IA. Verifique a internet da TV."
+        AskFailure.BAD_ANSWER -> "A IA retornou uma resposta inesperada. Tente novamente."
+        AskFailure.NOTHING_FOUND -> "A IA não encontrou informações suficientes para $actionLabel."
+        AskFailure.REJECTED -> "Solicitação recusada pelo provedor de IA."
+        AskFailure.BUDGET_BLOCKED -> "Chamada bloqueada pela política local de orçamento da IA."
+        null -> "Não foi possível consultar a Central IA para $actionLabel."
     }
 }
 

@@ -484,30 +484,33 @@ class WatchProgressRepositoryImpl @Inject constructor(
     }
 
     override val allProgress: Flow<List<WatchProgress>>
-        get() = combine(
-            profileManager.activeProfileId,
-            profileManager.profileSelectionRevision,
-            profileManager.profileHistoryGenerationChanges,
-            hydrationInputs,
-            activeProgressProviderState
-        ) { profileId, selection, history, inputs, provider ->
-            HydrationIdentity(profileId, selection, history, inputs, provider)
-        }.distinctUntilChanged().flatMapLatest { identity ->
-            flow {
-                val owner = HydrationOwner(identity)
-                try {
-                    val local = watchProgressPreferences.observeAllProgress(identity.profileId)
-                    val provider = identity.provider
-                    val rows = if (provider != null) combine(provider.allProgress, local, owner.metadata) {
-                            items, localItems, metadata ->
-                        mergeProgressProjectionWithRetainedLocal(items, localItems, provider::retainsLocalProgress)
-                            .map { enrichWithMetadata(it, metadata) }
-                            .sortedByDescending(WatchProgress::lastWatched)
-                    } else local
-                    emitAll(rows.onEach(owner::schedule))
-                } finally {
-                    // Invalidate/cancel without joining a provider that ignores cancellation.
-                    owner.close()
+        get() = com.nuvio.tv.core.tracking.TrackingScrobbleCoordinator.guestModeFlow.flatMapLatest { guestMode ->
+            if (guestMode) return@flatMapLatest kotlinx.coroutines.flow.flowOf(emptyList())
+            combine(
+                profileManager.activeProfileId,
+                profileManager.profileSelectionRevision,
+                profileManager.profileHistoryGenerationChanges,
+                hydrationInputs,
+                activeProgressProviderState
+            ) { profileId, selection, history, inputs, provider ->
+                HydrationIdentity(profileId, selection, history, inputs, provider)
+            }.distinctUntilChanged().flatMapLatest { identity ->
+                flow {
+                    val owner = HydrationOwner(identity)
+                    try {
+                        val local = watchProgressPreferences.observeAllProgress(identity.profileId)
+                        val provider = identity.provider
+                        val rows = if (provider != null) combine(provider.allProgress, local, owner.metadata) {
+                                items, localItems, metadata ->
+                            mergeProgressProjectionWithRetainedLocal(items, localItems, provider::retainsLocalProgress)
+                                .map { enrichWithMetadata(it, metadata) }
+                                .sortedByDescending(WatchProgress::lastWatched)
+                        } else local
+                        emitAll(rows.onEach(owner::schedule))
+                    } finally {
+                        // Invalidate/cancel without joining a provider that ignores cancellation.
+                        owner.close()
+                    }
                 }
             }
         }
@@ -516,18 +519,27 @@ class WatchProgressRepositoryImpl @Inject constructor(
         get() = allProgress.map { list -> list.filter { it.isInProgress() } }
 
     override val watchedItems: Flow<List<WatchedItem>>
-        get() = activeProgressProviderFlow().flatMapLatest { provider ->
-            provider?.watchedItems ?: watchedItemsPreferences.allItems
+        get() = com.nuvio.tv.core.tracking.TrackingScrobbleCoordinator.guestModeFlow.flatMapLatest { guestMode ->
+            if (guestMode) kotlinx.coroutines.flow.flowOf(emptyList())
+            else activeProgressProviderFlow().flatMapLatest { provider ->
+                provider?.watchedItems ?: watchedItemsPreferences.allItems
+            }
         }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     override val tasteHistory: Flow<List<WatchedItem>>
-        get() = activeProgressProviderFlow().flatMapLatest { provider ->
-            provider?.tasteHistory ?: watchedItemsPreferences.allItems
+        get() = com.nuvio.tv.core.tracking.TrackingScrobbleCoordinator.guestModeFlow.flatMapLatest { guestMode ->
+            if (guestMode) kotlinx.coroutines.flow.flowOf(emptyList())
+            else activeProgressProviderFlow().flatMapLatest { provider ->
+                provider?.tasteHistory ?: watchedItemsPreferences.allItems
+            }
         }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     override fun getProgress(contentId: String): Flow<WatchProgress?> {
-        return profileManager.activeProfileId.flatMapLatest { profileId ->
-            getProgress(contentId, profileId)
+        return com.nuvio.tv.core.tracking.TrackingScrobbleCoordinator.guestModeFlow.flatMapLatest { guestMode ->
+            if (guestMode) kotlinx.coroutines.flow.flowOf(null)
+            else profileManager.activeProfileId.flatMapLatest { profileId ->
+                getProgress(contentId, profileId)
+            }
         }
     }
 
@@ -1169,6 +1181,7 @@ class WatchProgressRepositoryImpl @Inject constructor(
 
     override suspend fun markAsCompletedBatch(progressList: List<WatchProgress>) {
         if (progressList.isEmpty()) return
+        if (com.nuvio.tv.core.tracking.TrackingScrobbleCoordinator.isGuestModeGlobal()) return
         val profileId = profileManager.activeProfileId.value
         val watchedGeneration = watchedItemsPreferences.captureGeneration(profileId)
         val firstProgress = progressList.first()

@@ -391,7 +391,7 @@ private fun OcMetric(value: String, label: String, modifier: Modifier = Modifier
     }
 
     @Composable
-    private fun OcEditorialMark(modifier: Modifier = Modifier) {
+    internal fun OcEditorialMark(modifier: Modifier = Modifier) {
     Canvas(modifier) {
         val colors = listOf(Color(0xFF997022), Gold, Color(0xFFF3E5AB))
         colors.forEachIndexed { i, tint ->
@@ -462,11 +462,31 @@ internal fun OcSignatureShelfBrowser(
     onChooseMainJourney: (() -> Unit)? = null
 ) {
     var query by remember { mutableStateOf("") }
-    val shownShelves = remember(shelves, query, visibleJourneyNames, menu) {
-        if (menu) ocFilterMenuShelves(shelves, query, visibleJourneyNames) else shelves
+    val universeStyle = !menu && universeHeader != null
+    val shownShelves = remember(shelves, query, visibleJourneyNames, menu, universeStyle, chosenJourneyId, completeJourneyId, primaryJourneyId) {
+        val base = if (menu) ocFilterMenuShelves(shelves, query, visibleJourneyNames) else shelves
+        if (universeStyle && base.size > 1) {
+            val allCards = base.flatMap { it.cards }.distinctBy { it.id }
+            val leadId = chosenJourneyId?.takeIf { id -> allCards.any { it.id == id } }
+                ?: completeJourneyId?.takeIf { id -> allCards.any { it.id == id } }
+                ?: primaryJourneyId?.takeIf { id -> allCards.any { it.id == id } }
+                ?: base.firstOrNull { it.id == "main" }?.cards?.firstOrNull()?.id
+            val ordered = if (leadId != null) {
+                allCards.filter { it.id == leadId } + allCards.filter { it.id != leadId }
+            } else allCards
+            listOf(
+                base.first().copy(
+                    id = "main",
+                    title = "Escolha sua jornada",
+                    subtitle = base.firstOrNull { !it.subtitle.isNullOrBlank() }?.subtitle,
+                    cards = ordered
+                )
+            )
+        } else {
+            base
+        }
     }
     val cards = remember(shownShelves) { shownShelves.flatMap { it.cards } }
-    val universeStyle = !menu && universeHeader != null
     val featuredJourneyId = chosenJourneyId?.takeIf { id -> cards.any { it.id == id } }
         ?: completeJourneyId?.takeIf { id -> cards.any { it.id == id } }
         ?: primaryJourneyId?.takeIf { id -> cards.any { it.id == id } }
@@ -485,8 +505,8 @@ internal fun OcSignatureShelfBrowser(
     } else null
     val selected = if (universeStyle) previewJourney ?: universeHeader else focusedCard
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-    LaunchedEffect(shelves, initial, focusRequestToken) {
-        val index = shelves.indexOfFirst { shelf -> shelf.cards.any { it.id == initial } }
+    LaunchedEffect(shownShelves, initial, focusRequestToken) {
+        val index = shownShelves.indexOfFirst { shelf -> shelf.cards.any { it.id == initial } }
         if (index >= 0) listState.scrollToItem(index)
     }
     LaunchedEffect(query) {
@@ -655,6 +675,7 @@ internal fun OcSignatureShelfBrowser(
         val mainShelf = shownShelves.firstOrNull()?.takeIf { universeStyle && it.id == "main" }
         val mainLabel = mainShelf?.let { shelf ->
             when {
+                shelf.title == "Escolha sua jornada" -> "Escolha sua jornada"
                 chosenJourneyId != null && chosenJourneyId != completeJourneyId -> "Minha jornada principal"
                 shelf.cards.any { it.id == completeJourneyId } ->
                     if (shelf.cards.size == 1) "Ordem completa" else "Ordem completa e principais"

@@ -657,7 +657,9 @@ fun HeroContentSection(
                                         recapLoading = false
                                         recapText = when (res) {
                                             is com.nuvio.tv.core.scout.ask.AskSummaryOutcome.Written -> res.text
-                                            else -> "Configure sua chave na Central IA (Pergunte) para gerar o resumo."
+                                            is com.nuvio.tv.core.scout.ask.AskSummaryOutcome.Failed ->
+                                                askService.describeFailurePtBr(res.failure, "gerar o resumo")
+                                            null -> askService.describeFailurePtBr(null, "gerar o resumo")
                                         }
                                     }
                                 },

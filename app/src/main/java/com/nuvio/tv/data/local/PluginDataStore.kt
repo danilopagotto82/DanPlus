@@ -54,6 +54,7 @@ class PluginDataStore @Inject constructor(
 
     /** A pinned sync writes the profile it started for, including after the active profile changes. */
     private fun sharedPluginWriteBlocked(): Boolean {
+        if (com.nuvio.tv.core.tracking.TrackingScrobbleCoordinator.isGuestModeGlobal()) return true
         if (PluginSyncProfile.current() != null) return false
         val active = profileManager.activeProfile
         return active != null && !active.isPrimary && active.usesPrimaryPlugins
