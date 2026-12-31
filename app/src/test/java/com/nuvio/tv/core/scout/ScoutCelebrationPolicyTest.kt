@@ -11,24 +11,28 @@ class ScoutCelebrationPolicyTest {
         "carnival_br", "easter", "halloween", "oscar")
 
     @Test fun automaticSelectsOnlyActiveTheme() {
-        assertEquals("christmas", ScoutCelebrationPolicy.theme(LocalDate.of(2026, 12, 2), automatic, available))
+        assertEquals("christmas", ScoutCelebrationPolicy.theme(LocalDate.of(2026, 12, 22), automatic, available))
         assertEquals("carnival_br", ScoutCelebrationPolicy.theme(LocalDate.of(2026, 2, 17), automatic, available))
         assertEquals("easter", ScoutCelebrationPolicy.theme(LocalDate.of(2026, 4, 5), automatic, available))
         assertNull(ScoutCelebrationPolicy.theme(LocalDate.of(2026, 8, 1), automatic, available))
     }
 
     @Test fun overlappingWindowsHaveDeterministicPriority() {
-        assertEquals("new_year", ScoutCelebrationPolicy.theme(LocalDate.of(2026, 12, 31), automatic, available))
-        assertEquals("new_year", ScoutCelebrationPolicy.theme(LocalDate.of(2027, 1, 1), automatic, available))
+        assertEquals("christmas", ScoutCelebrationPolicy.theme(LocalDate.of(2026, 12, 28), automatic, available))
+        assertEquals("new_year", ScoutCelebrationPolicy.theme(LocalDate.of(2026, 12, 29), automatic, available))
+        assertEquals("new_year", ScoutCelebrationPolicy.theme(LocalDate.of(2027, 1, 4), automatic, available))
+        assertNull(ScoutCelebrationPolicy.theme(LocalDate.of(2027, 1, 5), automatic, available))
         assertEquals("valentines_br", ScoutCelebrationPolicy.theme(LocalDate.of(2026, 6, 12), automatic, available))
-        assertEquals("festa_junina", ScoutCelebrationPolicy.theme(LocalDate.of(2026, 6, 13), automatic, available))
+        assertEquals("festa_junina", ScoutCelebrationPolicy.theme(LocalDate.of(2026, 6, 24), automatic, available))
     }
 
     @Test fun missingAssetsNeverSelectMissingTheme() {
-        val date = LocalDate.of(2026, 12, 31)
-        assertEquals("christmas", ScoutCelebrationPolicy.theme(date, automatic, setOf("christmas")))
-        assertNull(ScoutCelebrationPolicy.theme(date, automatic, emptySet()))
-        assertNull(ScoutCelebrationPolicy.theme(date, automatic, setOf("easter")))
+        val dec25 = LocalDate.of(2026, 12, 25)
+        assertEquals("christmas", ScoutCelebrationPolicy.theme(dec25, automatic, setOf("christmas")))
+        val dec29 = LocalDate.of(2026, 12, 29)
+        assertNull(ScoutCelebrationPolicy.theme(dec29, automatic, setOf("christmas")))
+        assertNull(ScoutCelebrationPolicy.theme(dec29, automatic, emptySet()))
+        assertNull(ScoutCelebrationPolicy.theme(dec29, automatic, setOf("easter")))
     }
 
     @Test fun originalAndDisabledNeverSelectCelebration() {

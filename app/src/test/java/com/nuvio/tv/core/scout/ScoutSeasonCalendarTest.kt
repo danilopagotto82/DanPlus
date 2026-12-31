@@ -55,5 +55,30 @@ class ScoutSeasonCalendarTest {
         assertNull(ScoutSeasonCalendar.nextStart("cannes",LocalDate.of(2027,5,23)))
     }
 
+    @Test fun brazilianVisualCalendarHasZeroOverlapAndAutoRollsOnDec31() {
+        val themes = listOf("carnival_br", "easter", "valentines_br", "festa_junina", "halloween", "christmas", "new_year")
+        // Verify Dec 31 automatically prepares next year's Brazilian calendar (2027) with +/- 3 days window
+        val rolled = ScoutSeasonCalendar.syncBrazilianCalendarFor(LocalDate.of(2026, 12, 31))
+        assertEquals(2027, rolled.year)
+        assertEquals(LocalDate.of(2027, 2, 6)..LocalDate.of(2027, 2, 12), rolled.windows["carnival_br"])
+        assertEquals(LocalDate.of(2027, 3, 25)..LocalDate.of(2027, 3, 31), rolled.windows["easter"])
+        assertEquals(LocalDate.of(2027, 6, 9)..LocalDate.of(2027, 6, 15), rolled.windows["valentines_br"])
+        assertEquals(LocalDate.of(2027, 6, 21)..LocalDate.of(2027, 6, 27), rolled.windows["festa_junina"])
+        assertEquals(LocalDate.of(2027, 10, 28)..LocalDate.of(2027, 11, 3), rolled.windows["halloween"])
+        assertEquals(LocalDate.of(2027, 12, 22)..LocalDate.of(2027, 12, 28), rolled.windows["christmas"])
+        assertEquals(LocalDate.of(2027, 12, 29)..LocalDate.of(2028, 1, 4), rolled.windows["new_year"])
+
+        // Verify zero overlap across every single day of 2026, 2027 and 2028
+        for (year in listOf(2026, 2027, 2028)) {
+            var day = LocalDate.of(year, 1, 1)
+            val end = LocalDate.of(year, 12, 31)
+            while (!day.isAfter(end)) {
+                val active = themes.filter { ScoutSeasonCalendar.visualActiveYear(it, day) != null }
+                assertTrue("Overlap on $day: $active", active.size <= 1)
+                day = day.plusDays(1)
+            }
+        }
+    }
+
 }
 
