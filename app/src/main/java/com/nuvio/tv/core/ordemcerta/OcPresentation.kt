@@ -13,7 +13,8 @@ internal data class OcCardModel(
     val editorialSegment: String? = null, val absoluteLabel: String? = null,
     val editorialImportance: String? = null, val releaseStatus: String? = null,
     val orderKind: String? = null, val editorialCoordinates: String? = null,
-    val contentId: String? = null, val entryCount: Int? = null, val inheritedArtwork: Boolean = false
+    val contentId: String? = null, val entryCount: Int? = null, val inheritedArtwork: Boolean = false,
+    val division: String? = null, val divisionOrder: Int? = null, val editorialDetail: String? = null
 )
 internal fun ocArtworkRepresentative(cards: Sequence<OcCardModel>): OcCardModel? {
     val candidates = cards.filter { it.navigation != null && it.releaseStatus != "upcoming" }.toList()
@@ -70,7 +71,10 @@ internal fun ocCard(item: JsonObject, kind: OcKind): OcCardModel? {
                 entry.txt("episodeStart")?.let { start -> entry.txt("episodeEnd")?.let { end -> "E$start-$end" } })
                 .joinToString(" ").takeIf { it.isNotBlank() }
         } else null, contentId = entry.txt("contentId"),
-        entryCount = if (kind == OcKind.JOURNEYS) entry.txt("total")?.toIntOrNull()?.takeIf { it > 0 } else null)
+        entryCount = if (kind == OcKind.JOURNEYS) entry.txt("total")?.toIntOrNull()?.takeIf { it > 0 } else null,
+        division = entry.txt("division"),
+        divisionOrder = entry.txt("divisionOrder")?.toIntOrNull(),
+        editorialDetail = entry.txt("editorialDetail"))
 }
 /** Compact neighbors carry identity, position and explicit navigation, not editorial prose. */
 internal fun ocLookupNeighborCard(entry: JsonObject): OcCardModel? = runCatching {

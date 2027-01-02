@@ -138,7 +138,13 @@ internal fun OcProtectedNavigator(onExit: () -> Unit, onDetail: (OcNavigation) -
         }
     key(session.profileId, session.profileRevision, session.historyGeneration, session.catalog) {
         val heroFacts = remember(session) { mutableStateMapOf<String, OcHeroFacts>() }
-            CompositionLocalProvider(LocalOcHomePosterWidth provides posterWidth, LocalOcHeroFacts provides heroFacts, LocalOcProtectedSession provides session) {
+        val chapterCast = remember(session) { mutableStateMapOf<String, List<OcRawCastCredit>>() }
+            CompositionLocalProvider(
+                LocalOcHomePosterWidth provides posterWidth,
+                LocalOcHeroFacts provides heroFacts,
+                LocalOcChapterCast provides chapterCast,
+                LocalOcProtectedSession provides session
+            ) {
         OcIsolatedNavigator(session.catalog, profile.toString(), session.history ?: localHistory, onExit,
             onDetail = { detail ->
                 // Recheck actual live manager values at the navigation boundary.
@@ -862,7 +868,7 @@ internal data class OcHeroFacts(val title: String?, val synopsis: String?, val g
     }
 
     // Only typed references from the approved private projection resolve through the existing TMDB cache.
-private suspend fun ocResolveArtworkIdentity(card: OcCardModel, resolver: com.nuvio.tv.core.tmdb.TmdbService,
+internal suspend fun ocResolveArtworkIdentity(card: OcCardModel, resolver: com.nuvio.tv.core.tmdb.TmdbService,
     conventional: Boolean): OcArtworkReference? {
     card.artworkReference?.let { return it }
     if (!conventional) return null
