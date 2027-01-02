@@ -13,6 +13,8 @@ import com.nuvio.tv.data.local.PlayerSettings
 internal fun PlaybackPlayerSection(
     settings: PlayerSettings,
     releaseDecoderOnBackground: Boolean,
+    resumeRewindSeconds: Int = 0,
+    doubleBackToExitPlayer: Boolean = false,
     onUpdate: PlaybackSettingsUpdate,
     onOpenDialog: (PlaybackDialog) -> Unit
 ) {
@@ -44,6 +46,22 @@ internal fun PlaybackPlayerSection(
             subtitle = stringResource(R.string.playback_release_decoder_on_background_sub),
             checked = releaseDecoderOnBackground,
             onToggle = { onUpdate { setReleaseDecoderOnBackground(!releaseDecoderOnBackground) } }
+        )
+        SettingsActionRow(
+            title = "Voltar ao retomar pausa longa",
+            subtitle = "Retrocede automaticamente ao despausar após 30s ou mais",
+            value = if (resumeRewindSeconds == 0) "Desligado" else "${resumeRewindSeconds}s",
+            onClick = {
+                val options = com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.RESUME_REWIND_OPTIONS_SECONDS
+                val nextIndex = (options.indexOf(resumeRewindSeconds) + 1) % options.size
+                onUpdate { setResumeRewindSeconds(options[nextIndex]) }
+            }
+        )
+        SettingsToggleRow(
+            title = "Confirmar 2x Voltar para sair",
+            subtitle = "Evita sair acidentalmente do filme ou episódio",
+            checked = doubleBackToExitPlayer,
+            onToggle = { onUpdate { setDoubleBackToExitPlayer(!doubleBackToExitPlayer) } }
         )
     }
 

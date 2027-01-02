@@ -179,6 +179,7 @@ class ProfileSelectionViewModel @Inject constructor(
         isSelectingProfile = true
         viewModelScope.launch {
             try {
+                com.nuvio.tv.core.tracking.TrackingScrobbleCoordinator.setGuestModeGlobal(false)
                 profileManager.setActiveProfile(id)
                 StartupLatencyTrace.mark("profile_active_set")
                 onComplete()
@@ -186,6 +187,28 @@ class ProfileSelectionViewModel @Inject constructor(
                 throw error
             } catch (error: Exception) {
                 Log.e("ProfileSelectionVM", "Failed to select profile", error.forLog())
+                onFailure()
+            } finally {
+                isSelectingProfile = false
+            }
+        }
+    }
+
+    fun selectGuestMode(onComplete: () -> Unit, onFailure: () -> Unit = {}) {
+        if (isSelectingProfile) return
+        StartupLatencyTrace.begin("profile_guest_tap")
+        isSelectingProfile = true
+        viewModelScope.launch {
+            try {
+                com.nuvio.tv.core.tracking.TrackingScrobbleCoordinator.setGuestModeGlobal(true)
+                profileManager.setActiveProfile(1)
+                StartupLatencyTrace.mark("profile_guest_set")
+                onComplete()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                com.nuvio.tv.core.tracking.TrackingScrobbleCoordinator.setGuestModeGlobal(false)
+                Log.e("ProfileSelectionVM", "Failed to start guest mode", error.forLog())
                 onFailure()
             } finally {
                 isSelectingProfile = false

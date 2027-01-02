@@ -49,7 +49,8 @@ internal fun tunnelStallSubtitle(
 internal fun PlaybackAudioSection(
     settings: PlayerSettings,
     onUpdate: PlaybackSettingsUpdate,
-    onOpenDialog: (PlaybackDialog) -> Unit
+    onOpenDialog: (PlaybackDialog) -> Unit,
+    nightModeLfeReduction: Boolean = false
 ) {
     val enabled = settings.playerPreference != PlayerPreference.EXTERNAL
     val isExoEngine = settings.usesExoPlayerEngine
@@ -63,6 +64,13 @@ internal fun PlaybackAudioSection(
         value = stringResource(nightModeLabelRes(settings.nightMode)),
         enabled = enabled,
         onClick = { onOpenDialog(PlaybackDialog.NIGHT_MODE) }
+    )
+    SettingsToggleRow(
+        title = "Reduzir graves (LFE) no Modo Noturno",
+        subtitle = "Suaviza subgraves em receivers e soundbars quando o Modo Noturno estiver ativo.",
+        checked = nightModeLfeReduction,
+        onToggle = { onUpdate { setNightModeLfeReduction(!nightModeLfeReduction) } },
+        enabled = enabled
     )
 
     SettingsActionRow(

@@ -89,7 +89,11 @@ class AddonPreferences @Inject constructor(
         }
     }
 
+    private fun isGuestReadOnly(): Boolean =
+        com.nuvio.tv.core.tracking.TrackingScrobbleCoordinator.isGuestModeGlobal()
+
     suspend fun addAddon(url: String): Boolean {
+           if (isGuestReadOnly()) return false
            val active = profileManager.activeProfile
            if (active != null && !active.isPrimary && active.usesPrimaryAddons) return false
         var changed = false
@@ -107,6 +111,7 @@ class AddonPreferences @Inject constructor(
     }
 
     suspend fun removeAddon(url: String): Boolean {
+           if (isGuestReadOnly()) return false
            val active = profileManager.activeProfile
            if (active != null && !active.isPrimary && active.usesPrimaryAddons) return false
         var changed = false
@@ -131,6 +136,7 @@ class AddonPreferences @Inject constructor(
     }
 
     suspend fun setAddonOrder(urls: List<String>): Boolean {
+            if (isGuestReadOnly()) return false
             val active = profileManager.activeProfile
             if (active != null && !active.isPrimary && active.usesPrimaryAddons) return false
         var changed = false
@@ -180,6 +186,7 @@ class AddonPreferences @Inject constructor(
     }
 
     suspend fun setAddonEnabled(url: String, enabled: Boolean): Boolean {
+        if (isGuestReadOnly()) return false
         val active = profileManager.activeProfile
         if (active != null && !active.isPrimary && active.usesPrimaryAddons) return false
         var changed = false
@@ -195,6 +202,7 @@ class AddonPreferences @Inject constructor(
     }
 
     suspend fun setAddonEnabledStates(states: Map<String, Boolean>) {
+        if (isGuestReadOnly()) return
         val active = profileManager.activeProfile
         if (active != null && !active.isPrimary && active.usesPrimaryAddons) return
         store().edit { preferences ->
@@ -231,6 +239,7 @@ class AddonPreferences @Inject constructor(
     }
 
     suspend fun setUserSetNames(names: Map<String, String>) {
+        if (isGuestReadOnly()) return
         store().edit { preferences ->
             preferences[userSetNamesKey] = gson.toJson(
                 names.mapKeys { (url, _) -> canonicalizeUrl(url) }

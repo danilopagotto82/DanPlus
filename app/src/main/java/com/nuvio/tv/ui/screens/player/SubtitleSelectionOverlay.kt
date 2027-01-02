@@ -92,6 +92,7 @@ import com.nuvio.tv.domain.model.Subtitle
 import com.nuvio.tv.ui.components.LoadingIndicator
 import com.nuvio.tv.ui.screens.detail.requestFocusAfterFrames
 import com.nuvio.tv.ui.screens.player.autosync.AutoSyncedChip
+import kotlinx.coroutines.launch
 
 private const val SubtitleOffLanguageKey = "__off__"
 private const val SubtitleUnknownLanguageKey = "__unknown__"
@@ -115,6 +116,8 @@ internal fun SubtitleSelectionOverlay(
     isLoadingAddons: Boolean,
     useLibass: Boolean = false,
     isUsingMpv: Boolean = false,
+    aiSubtitleTranslating: Boolean = false,
+    aiSubtitleStatus: String? = null,
     onInternalTrackSelected: (Int) -> Unit,
     onAddonSubtitleSelected: (Subtitle) -> Unit,
     onDisableSubtitles: () -> Unit,
@@ -299,6 +302,26 @@ internal fun SubtitleSelectionOverlay(
                 },
                 onClick = { editorOpen = !editorOpen }
             )
+
+            if (!editorOpen) {
+                Spacer(modifier = Modifier.height(6.dp))
+                PanelActionRow(
+                    label = if (aiSubtitleTranslating) "Traduzindo legenda por IA..." else "Traduzir legenda por IA (PT-BR)",
+                    onClick = {
+                        if (!aiSubtitleTranslating) {
+                            onEvent(PlayerEvent.OnTranslateSelectedSubtitleAi)
+                        }
+                    }
+                )
+                aiSubtitleStatus?.let { status ->
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFF3E5AB),
+                        modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                    )
+                }
+            }
 
             Spacer(modifier = Modifier.height(NuvioTheme.spacing.sm))
 

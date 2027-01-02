@@ -26,6 +26,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal val LocalSignatureHomeVisible = staticCompositionLocalOf<MutableState<Boolean>?> { null }
@@ -89,18 +90,21 @@ private fun SignatureCalibrationHost(profileManager: ProfileManager, canShow: Bo
     // Local-only metadata. No stream URL, SSID or HDMI identity stored in clear text.
     val local = remember(context) { context.applicationContext.getSharedPreferences("signature_quick_calibration_v1", Context.MODE_PRIVATE) }
     val prefix = "profile_$id:"
+    val scope = rememberCoroutineScope()
     var checked by remember(id, revision) { mutableStateOf(false) }
     var environment by remember(id, revision) { mutableStateOf<SignatureEnvironment?>(null) }
     var prompt by remember(id, revision) { mutableStateOf<String?>(null) }
     var preview by remember(id, revision) { mutableStateOf<SignatureQuickPlan?>(null) }
+    var hasRevertSnapshot by remember(id, revision) { mutableStateOf(false) }
     var request by remember(id, revision) { mutableIntStateOf(0) }
     var automaticRequest by remember(id, revision) { mutableStateOf(false) }
     var selected by remember(id, revision) { mutableStateOf<SignatureQuality?>(null) }
     var stage by remember(id, revision) { mutableStateOf("") }
+    var writing by remember(id, revision) { mutableStateOf(false) }
     var applied by remember(id, revision) { mutableStateOf<SignatureQuality?>(null) }
     fun current() = visible && profileManager.activeProfileReady.value &&
         profileManager.activeProfileId.value == id && profileManager.profileSelectionRevision.value == revision
-    fun close() { prompt = null; preview = null; onClosed() }
+    fun close() { prompt = null; preview = null; stage = ""; writing = false; request = 0; automaticRequest = false; onClosed() }
 
     LaunchedEffect(canShow, ready, id, revision) {
         if (!canShow || !ready || checked) return@LaunchedEffect
@@ -117,24 +121,16 @@ private fun SignatureCalibrationHost(profileManager: ProfileManager, canShow: Bo
             if (!explicit && (previous == env.key || dismissed == env.key)) return@LaunchedEffect
             val (settings, diagnostics) = store.assessmentInputValuesForProfile(id).first()
             val sources = debrid.settingsForProfile(id).first().streamPreferences
-            val packageInfo = withContext(Dispatchers.IO) { activity.packageManager.getPackageInfo(activity.packageName, 0) }
-            val fresh = packageInfo.firstInstallTime == packageInfo.lastUpdateTime &&
-                diagnostics.timestampMs == 0L && store.assessmentRevertSnapshotForProfile(id).first() == null &&
-                AssessmentInputs.capture(PlayerSettings(), diagnostics).matches(settings, diagnostics) &&
-                sources == DebridStreamPreferences()
+            val revertSnap = store.assessmentRevertSnapshotForProfile(id).first()
+            hasRevertSnapshot = revertSnap != null
             if (!current()) return@LaunchedEffect
-            if (!explicit && previous == null && fresh) {
-                automaticRequest = true
-                request++
-            } else {
-                prompt = when {
-                    explicit || previous == null -> "Calibrar sua reprodução"
-                    previous.substringBefore(':') != env.network && previous.substringAfter(':') != env.hdmi -> "Sua rede e o HDMI mudaram"
-                    previous.substringBefore(':') != env.network -> "Sua conexão mudou"
-                    else -> "Seu sistema de vídeo ou áudio mudou"
-                }
-                if (explicit) preview = withContext(Dispatchers.IO) { signatureQuickPlan(activity, settings, sources, env) }
+            prompt = when {
+                explicit || previous == null -> "Calibrar sua reprodução"
+                previous.substringBefore(':') != env.network && previous.substringAfter(':') != env.hdmi -> "Sua rede e o HDMI mudaram"
+                previous.substringBefore(':') != env.network -> "Sua conexão mudou"
+                else -> "Seu sistema de vídeo ou áudio mudou"
             }
+            preview = withContext(Dispatchers.IO) { signatureQuickPlan(activity, settings, sources, env) }
         } catch (c: CancellationException) { throw c }
         catch (_: Exception) { checked = true; if (explicit) prompt = "Não foi possível ler o aparelho" }
     }
@@ -144,6 +140,7 @@ private fun SignatureCalibrationHost(profileManager: ProfileManager, canShow: Bo
         val generation = request
         val automatic = automaticRequest
         prompt = null; preview = null
+        writing = false
         stage = "Identificando hardware, HDMI e rede"
         try {
             val env = withContext(Dispatchers.IO) { signatureEnvironment(activity) }
@@ -163,6 +160,7 @@ private fun SignatureCalibrationHost(profileManager: ProfileManager, canShow: Bo
                 ?: error("No compatible configuration")
             if (!current() || generation != request) return@LaunchedEffect
             stage = "Aplicando fontes, cache e buffer"
+            writing = true
             // Use the same owned, serialized applier as the existing Settings screen.
             // A navigation cancellation may not interrupt a setter sequence halfway through.
             withContext(NonCancellable + Dispatchers.IO) {
@@ -189,17 +187,18 @@ private fun SignatureCalibrationHost(profileManager: ProfileManager, canShow: Bo
                     .remove(prefix + "dismissed").commit())
             }
             if (current()) {
+                hasRevertSnapshot = true
                 applied = plan.quality
                 stage = "Tudo pronto para o cinema"
                 delay(850) // A brief completion acknowledgement, Home is already loaded.
             }
         } catch (c: CancellationException) { throw c }
         catch (_: Exception) { if (current()) prompt = "Calibração não confirmada. Confira os ajustes." }
-        finally { stage = ""; applied = null; request = 0; automaticRequest = false; if (prompt == null) onClosed() }
+        finally { stage = ""; writing = false; applied = null; request = 0; automaticRequest = false; if (prompt == null) onClosed() }
     }
 
     if (canShow && ready && stage.isNotEmpty()) {
-        NuvioDialog(onDismiss = {}, title = "DANPLUS · SIGNATURE", solidWithoutBlur = true) {
+        NuvioDialog(onDismiss = { if (!writing && applied == null) close() }, title = "DANPLUS · SIGNATURE", solidWithoutBlur = true) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Box(Modifier.size(132.dp), contentAlignment = Alignment.Center) {
@@ -213,23 +212,49 @@ private fun SignatureCalibrationHost(profileManager: ProfileManager, canShow: Bo
                 Text(if (applied == null) "Calibrando sua reprodução" else "Tudo pronto para o cinema",
                     color = Color(0xFFF3E5AB), style = MaterialTheme.typography.headlineSmall)
                 Text(applied?.label() ?: stage)
-                if (applied != null) Text("Configurações verificadas · retornando automaticamente")
+                if (applied != null) {
+                    Text("Configurações verificadas · retornando automaticamente")
+                } else if (!writing) {
+                    Button(onClick = { close() }) { Text("Cancelar") }
+                }
             }
         }
     } else if (canShow && ready && prompt != null) {
         NuvioDialog(onDismiss = ::close, title = requireNotNull(prompt), solidWithoutBlur = true) {
-            Text("O DanPlus utiliza as capacidades detectadas e uma estimativa local da rede, sem alterar o motor.")
-            preview?.let { plan ->
-                Text("Recomendado: " + plan.quality.label(), color = Color(0xFFF3E5AB))
-                SignatureQuality.entries.filter { it.ordinal <= plan.quality.ordinal && (it != SignatureQuality.BASIC || plan.quality == SignatureQuality.BASIC) }.forEach { quality ->
-                    Button(onClick = { automaticRequest = false; selected = quality; request++ }) { Text(quality.label()) }
-                }
+            Text("Detectamos o hardware e a rede deste aparelho. Você pode escolher qualquer perfil (sem bloquear Remux em 4K) ou manter seus ajustes manuais.")
+            val recommended = preview?.quality
+            if (recommended != null) {
+                Text("Sugestão para este aparelho: " + recommended.label(), color = Color(0xFFF3E5AB))
             }
-            if (preview == null) Button(onClick = { automaticRequest = false; selected = null; request++ }) { Text("Recalibrar reprodução") }
+            val options = listOfNotNull(
+                SignatureQuality.ULTRA,
+                SignatureQuality.CINEMA,
+                SignatureQuality.ESSENTIAL,
+                SignatureQuality.BASIC.takeIf { recommended == SignatureQuality.BASIC }
+            )
+            options.forEach { quality ->
+                val isRec = quality == recommended
+                val buttonText = if (isRec) "★ ${quality.label()} (Recomendado)" else quality.label()
+                Button(onClick = { automaticRequest = false; selected = quality; request++ }) { Text(buttonText) }
+            }
+            if (hasRevertSnapshot) {
+                Button(onClick = {
+                    scope.launch {
+                        runCatching {
+                            withContext(Dispatchers.IO) {
+                                DeviceAssessmentApplier.revertWithSources(store, debrid, id, ::current)
+                                environment?.key?.let { local.edit().putString(prefix + "dismissed", it).apply() }
+                            }
+                        }
+                        hasRevertSnapshot = false
+                        close()
+                    }
+                }) { Text("Desfazer calibração anterior") }
+            }
             Button(onClick = {
                 environment?.key?.let { local.edit().putString(prefix + "dismissed", it).apply() }
                 close()
-            }) { Text("Agora não") }
+            }) { Text("Manter meus ajustes (Agora não)") }
         }
     }
 }

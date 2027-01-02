@@ -176,7 +176,7 @@ fun AskScreen(
         }
     }
     LaunchedEffect(state.stage) {
-        if (state.stage != AskStage.CHOOSE_AI) viewModel.stopPhonePage()
+        if (state.stage != AskStage.CHOOSE_AI && state.stage != AskStage.ASK) viewModel.stopPhonePage()
     }
     BackHandler {
         when (state.stage) {
@@ -377,20 +377,32 @@ private fun Eyebrow(text: String, modifier: Modifier = Modifier) {
 private fun PhoneCard(state: AskUiState) {
     val shape = RoundedCornerShape(NuvioTheme.radii.lg)
     Row(
-        modifier = Modifier.width(300.dp).askGlass(shape).padding(NuvioTheme.spacing.sm),
+        modifier = Modifier.width(320.dp).askGlass(shape).padding(NuvioTheme.spacing.sm),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.md)
     ) {
         state.phoneQr?.let {
-            Image(
-                bitmap = it.asImageBitmap(),
-                contentDescription = stringResource(R.string.cd_qr_code),
-                modifier = Modifier.size(72.dp).clip(RoundedCornerShape(NuvioTheme.radii.sm))
-            )
+            Box(
+                modifier = Modifier
+                    .background(Color.White, RoundedCornerShape(8.dp))
+                    .padding(6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    bitmap = it.asImageBitmap(),
+                    contentDescription = stringResource(R.string.cd_qr_code),
+                    modifier = Modifier.size(84.dp)
+                )
+            }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(NuvioTheme.spacing.xxs)) {
             Text(stringResource(R.string.scout_question_phone_title), style = MaterialTheme.typography.labelLarge, color = NuvioTheme.colors.TextPrimary)
-            Text(stringResource(R.string.scout_ai_pairing_ask_hint), style = MaterialTheme.typography.labelMedium, color = NuvioTheme.colors.TextSecondary)
+            val subtitle = when {
+                state.phoneQr != null -> stringResource(R.string.scout_question_phone_hint)
+                state.phoneRegistering -> stringResource(R.string.scout_ai_qr_preparing)
+                else -> state.phoneError ?: stringResource(R.string.scout_ai_pairing_ask_hint)
+            }
+            Text(subtitle, style = MaterialTheme.typography.labelMedium, color = NuvioTheme.colors.TextSecondary)
         }
     }
 }
@@ -428,6 +440,15 @@ private fun AskContent(state: AskUiState, viewModel: AskViewModel) {
         val index = removedAt ?: return@LaunchedEffect
         removedAt = null
         askSpotAfterRemoval(index, asked.size, home)?.let { requester(it).requestFocusAfterFrames() }
+    }
+
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(viewModel.phonePairingAvailable, lifecycle) {
+        if (viewModel.phonePairingAvailable) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            delay(250)
+            viewModel.startPromptPhonePage()
+            kotlinx.coroutines.awaitCancellation()
+        }
     }
 
     LaunchedEffect(state.phonePrompt) {

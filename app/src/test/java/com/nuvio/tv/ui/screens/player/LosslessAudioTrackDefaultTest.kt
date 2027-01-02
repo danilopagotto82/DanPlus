@@ -355,4 +355,40 @@ class LosslessAudioTrackDefaultTest {
         )
         assertEquals(1, pick(tracks))
     }
+
+    @Test
+    fun `32-bit process prefers direct surround when truehd passthrough is denied while 64-bit keeps truehd`() {
+        val tracks = listOf(
+            truehd71,
+            track(1, "E-AC-3-JOC", "English (E-AC-3-JOC 5.1)"),
+            track(2, "AC-3", "English (AC-3 5.1)")
+        )
+        val deniedNoTranscode = AudioTrackOutputs(
+            policy = AudioPassthroughPolicy(allowTrueHd = false),
+            transcodedMimes = emptySet(),
+            forceAc3 = false
+        )
+        // 32-bit Fire TV: TrueHD denied -> prefer direct E-AC-3-JOC surround instead of 32-bit FFmpeg TrueHD decode.
+        assertEquals(
+            1,
+            LosslessAudioTrackDefault.pickDefaultIndex(
+                tracks, listOf("en"), exactMatch, deniedNoTranscode, is64BitProcess = false
+            )
+        )
+        // 64-bit Shield TV: keeps existing behavior untouched.
+        assertEquals(
+            0,
+            LosslessAudioTrackDefault.pickDefaultIndex(
+                tracks, listOf("en"), exactMatch, deniedNoTranscode, is64BitProcess = true
+            )
+        )
+        // 32-bit when TrueHD passthrough IS allowed: keeps TrueHD.
+        val allowAll = AudioTrackOutputs(AudioPassthroughPolicy(), emptySet(), false)
+        assertEquals(
+            0,
+            LosslessAudioTrackDefault.pickDefaultIndex(
+                tracks, listOf("en"), exactMatch, allowAll, is64BitProcess = false
+            )
+        )
+    }
 }

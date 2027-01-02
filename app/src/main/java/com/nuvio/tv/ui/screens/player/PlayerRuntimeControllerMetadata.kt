@@ -579,8 +579,9 @@ internal fun PlayerRuntimeController.evaluatePostPlayOverlayVisibility(positionM
 
     val effectiveDuration = effectiveDurationEarly
 
-    // Preload: start fetching sources for next episode before the button appears.
-    if (preloadNextEpisodeSourcesSetting && !nextEpisodePreloadTriggered && state.nextEpisode != null) {
+    // Preload: start fetching sources for next episode silently in the final minutes before the button appears.
+    val allowNextEpisodePreload = preloadNextEpisodeSourcesSetting || streamAutoPlayNextEpisodeEnabledSetting
+    if (allowNextEpisodePreload && !nextEpisodePreloadTriggered && state.nextEpisode != null) {
         val preloadLeadMs = maxOf(streamAutoPlayTimeoutSecondsSetting.toLong() * 1_000L, 10_000L)
             .coerceAtMost(30_000L)
         val shouldPreloadByCard = PlayerNextEpisodeRules.shouldShowNextEpisodeCard(

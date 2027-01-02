@@ -1245,83 +1245,66 @@ internal fun PlayerRuntimeController.retractStartupTimeoutErrorAfterFirstFrame()
     }
 }
 
-/** Tiny skip past the buffered edge to force Media3 to cancel the in-flight Range request. */
-private val STALL_WATCHDOG_SKIP_PAST_BUFFERED_MS = PlayerStallWatchdogPolicy.SKIP_PAST_BUFFERED_MS
-
-/** Re-seeks past the buffered edge when bufferedPosition stops advancing during buffering. */
+/** Rebuild a stalled VOD once at its playhead. Keep the existing active-request recovery. */
 internal fun PlayerRuntimeController.maybeScheduleStallWatchdog() {
     if (stallWatchdogJob?.isActive == true) return
     val player = _exoPlayer ?: return
-    if (player.playbackState != Player.STATE_BUFFERING) return
-
+    if (player.playbackState != Player.STATE_BUFFERING || isUsingMpvEngine()) return
+    val generation = playbackRecoveryGate.generation
     stallWatchdogJob = scope.launch {
-        var lastBufferedPosition = player.bufferedPosition
-        var lastAdvanceAtMs = System.currentTimeMillis()
-
+        var edge = player.bufferedPosition
+        var head = player.currentPosition
+        var loading = player.isLoading
+        var since = android.os.SystemClock.elapsedRealtime()
         while (isActive) {
             delay(PlayerRuntimeController.STALL_WATCHDOG_POLL_INTERVAL_MS)
-            val livePlayer = _exoPlayer ?: return@launch
-            if (livePlayer.playbackState != Player.STATE_BUFFERING) {
-                // Buffering resolved on its own.
-                return@launch
+            if (_exoPlayer !== player || player.playbackState != Player.STATE_BUFFERING ||
+                !playbackRecoveryGate.isCurrent(generation, currentStreamUrl, currentHeaders) ||
+                isUsingMpvEngine() || hasRestrictedFilmCut || player.isCurrentMediaItemLive || _uiState.value.isLive
+            ) return@launch
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (edge != player.bufferedPosition || head != player.currentPosition || loading != player.isLoading) {
+                edge = player.bufferedPosition
+                head = player.currentPosition
+                loading = player.isLoading
+                since = now
             }
-
-            val nowMs = System.currentTimeMillis()
-            val bufferedNow = livePlayer.bufferedPosition
-            if (bufferedNow > lastBufferedPosition) {
-                // Real progress — reset the stall timer.
-                lastBufferedPosition = bufferedNow
-                lastAdvanceAtMs = nowMs
-                continue
-            }
-
-            val stalledForMs = nowMs - lastAdvanceAtMs
-            when (
-                val decision = PlayerStallWatchdogPolicy.evaluate(
-                    PlayerStallWatchdogPolicy.Input(
-                        bufferedPositionMs = bufferedNow,
-                        playheadMs = livePlayer.currentPosition,
-                        durationMs = livePlayer.duration,
-                        stalledForMs = stalledForMs,
-                    )
-                )
-            ) {
+            val state = _uiState.value
+            val eligible = !isInBackground && !pausedByUser && player.playWhenReady &&
+                player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+                player.isCurrentMediaItemSeekable && !player.isPlayingAd &&
+                state.pendingSeekPosition == null && state.error == null &&
+                playbackRecoveryJob?.isActive != true && sourceFailoverJob?.isActive != true &&
+                errorRetryJob?.isActive != true && hasRenderedFirstFrame
+            val input = PlayerStallWatchdogPolicy.Input(
+                bufferedPositionMs = edge, playheadMs = head, durationMs = player.duration,
+                stalledForMs = now - since, eligible = eligible, loading = loading,
+                lastRecoveryMs = playbackRecoveryGate.lastStallRecoveryMs
+            )
+            val decision = PlayerStallWatchdogPolicy.evaluate(input)
+            when (decision) {
+                PlayerStallWatchdogPolicy.Decision.ResetClock -> since = now
                 PlayerStallWatchdogPolicy.Decision.KeepWaiting -> Unit
-                PlayerStallWatchdogPolicy.Decision.SkipUnknownDuration -> {
-                    Log.w(
-                        PlayerRuntimeController.TAG,
-                        "STALL_WATCHDOG: bufferedPosition stuck at $bufferedNow for ${stalledForMs}ms " +
-                            "during STATE_BUFFERING (playhead=${livePlayer.currentPosition.coerceAtLeast(0L)}); " +
-                            "skipping self-seek because duration is unknown"
+                else -> {
+                    val action = when (decision) {
+                        is PlayerStallWatchdogPolicy.Decision.RecoverHere -> "recover_same_position"
+                        is PlayerStallWatchdogPolicy.Decision.SeekPastBufferedEdge -> "retry_active_range"
+                        PlayerStallWatchdogPolicy.Decision.AlreadyTried -> "recovery_limit"
+                        PlayerStallWatchdogPolicy.Decision.SkipBufferedNotAhead -> "no_buffer_ahead"
+                        else -> "no_seek_target"
+                    }
+                    com.nuvio.tv.core.report.PlaybackRecorder.event(
+                        com.nuvio.tv.core.report.RecorderEvent.STALL,
+                        "action=$action waitMs=${now - since} aheadMs=${(edge - head).coerceAtLeast(0L)} loading=$loading"
                     )
-                    return@launch
-                }
-                PlayerStallWatchdogPolicy.Decision.SkipBufferedNotAhead -> {
-                    Log.w(
-                        PlayerRuntimeController.TAG,
-                        "STALL_WATCHDOG: bufferedPosition stuck at $bufferedNow for ${stalledForMs}ms " +
-                            "during STATE_BUFFERING (playhead=${livePlayer.currentPosition.coerceAtLeast(0L)}); " +
-                            "skipping self-seek because buffered position is not ahead"
-                    )
-                    return@launch
-                }
-                PlayerStallWatchdogPolicy.Decision.SkipTargetNotForward -> {
-                    Log.w(
-                        PlayerRuntimeController.TAG,
-                        "STALL_WATCHDOG: bufferedPosition stuck at $bufferedNow for ${stalledForMs}ms " +
-                            "during STATE_BUFFERING (playhead=${livePlayer.currentPosition.coerceAtLeast(0L)}); " +
-                            "skipping self-seek because target is not forward"
-                    )
-                    return@launch
-                }
-                is PlayerStallWatchdogPolicy.Decision.SeekPastBufferedEdge -> {
-                    Log.w(
-                        PlayerRuntimeController.TAG,
-                        "STALL_WATCHDOG: bufferedPosition stuck at $bufferedNow for ${stalledForMs}ms " +
-                            "during STATE_BUFFERING (playhead=${livePlayer.currentPosition.coerceAtLeast(0L)}); " +
-                            "seeking past buffered edge to ${decision.targetMs} to break stuck request"
-                    )
-                    livePlayer.seekTo(decision.targetMs)
+                    when (decision) {
+                        is PlayerStallWatchdogPolicy.Decision.RecoverHere -> {
+                            playbackRecoveryGate.lastStallRecoveryMs = decision.positionMs
+                            scheduleOwnedPlaybackRecovery(decision.positionMs, 0L, restoreLiveSelection = true)
+                        }
+                        is PlayerStallWatchdogPolicy.Decision.SeekPastBufferedEdge -> player.seekTo(decision.targetMs)
+                        else -> Unit
+                    }
                     return@launch
                 }
             }
@@ -1691,5 +1674,39 @@ internal fun PlayerRuntimeController.observeDeviceLocalReleaseDecoderOnBackgroun
         deviceLocalPlayerPreferences.releaseDecoderOnBackground
             .distinctUntilChanged()
             .collect { enabled -> releaseDecoderOnBackground = enabled }
+    }
+}
+
+internal fun PlayerRuntimeController.observeDeviceLocalNightModeLfeReduction() {
+    scope.launch {
+        deviceLocalPlayerPreferences.nightModeLfeReduction
+            .distinctUntilChanged()
+            .collect { enabled ->
+                nightModeLfeReduction = enabled
+                gainAudioProcessor.setNightModeLfeReduction(enabled)
+                if (isUsingMpvEngine()) {
+                    mpvView?.applyAudioAmplificationDb(
+                        _uiState.value.audioAmplificationDb,
+                        _uiState.value.nightMode,
+                        enabled
+                    )
+                }
+            }
+    }
+}
+
+internal fun PlayerRuntimeController.observeDeviceLocalResumeRewindSeconds() {
+    scope.launch {
+        deviceLocalPlayerPreferences.resumeRewindSeconds
+            .distinctUntilChanged()
+            .collect { seconds -> resumeRewindSeconds = seconds }
+    }
+}
+
+internal fun PlayerRuntimeController.observeDeviceLocalDoubleBackToExitPlayer() {
+    scope.launch {
+        deviceLocalPlayerPreferences.doubleBackToExitPlayer
+            .distinctUntilChanged()
+            .collect { enabled -> doubleBackToExitPlayer = enabled }
     }
 }

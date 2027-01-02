@@ -18,16 +18,56 @@ object StreamTextSizeParser {
 
     private const val KILO = 1024.0
 
+    private val SEASON_PACK_REGEX = Regex(
+        """(?i)(?:\bS\d{1,2}\b(?!\s*E\d{1,3})|\bSeason\s*\d{1,2}\b|\bComplete\b|\bS\d{1,2}\s*-\s*S?\d{1,2}\b)"""
+    )
+    private const val SEASON_PACK_SUSPECT_BYTES = 25L * 1024L * 1024L * 1024L
+
     /**
      * Canonical stream size resolution: structured fields first, free-text
      * parsing as last resort. Shared by formatting, filtering, and sorting so
      * the fallback chain cannot drift between call sites.
+     *
+     * For series episodes coming from a season pack (e.g. TorBox), prefers the
+     * individual episode's [StreamBehaviorHints.videoSize] over a whole-season
+     * pack size so network speed warnings are not triggered falsely.
      */
-    fun effectiveSizeBytes(stream: Stream): Long? =
-        stream.clientResolve?.stream?.raw?.size
-            ?: stream.behaviorHints?.videoSize
-            ?: stream.debridCacheStatus?.cachedSize
-            ?: sizeBytesFromStreamText(stream)
+    fun effectiveSizeBytes(stream: Stream): Long? {
+        val rawSize = stream.clientResolve?.stream?.raw?.size?.takeIf { it > 0L }
+        val videoSize = stream.behaviorHints?.videoSize?.takeIf { it > 0L }
+        val cachedSize = stream.debridCacheStatus?.cachedSize?.takeIf { it > 0L }
+        val textSize = sizeBytesFromStreamText(stream)
+
+        if (isEpisodeFromSeasonPack(stream)) {
+            if (videoSize != null && (rawSize == null || videoSize < rawSize)) return videoSize
+            if (rawSize != null && rawSize >= SEASON_PACK_SUSPECT_BYTES) {
+                if (textSize != null && textSize < rawSize) return textSize
+            }
+            if (cachedSize != null && cachedSize >= SEASON_PACK_SUSPECT_BYTES) {
+                if (videoSize != null) return videoSize
+                if (textSize != null && textSize < cachedSize) return textSize
+            }
+        }
+
+        return rawSize
+            ?: videoSize
+            ?: cachedSize
+            ?: textSize
+    }
+
+    internal fun isEpisodeFromSeasonPack(stream: Stream): Boolean {
+        val resolve = stream.clientResolve
+        val isEpisode = (resolve?.episode != null || resolve?.season != null) ||
+            (resolve?.mediaType.equals("series", ignoreCase = true))
+        if (!isEpisode) return false
+        val packHints = listOfNotNull(
+            resolve?.torrentName,
+            stream.title,
+            stream.description,
+            stream.name
+        ).joinToString(" ")
+        return SEASON_PACK_REGEX.containsMatchIn(packHints)
+    }
 
     fun sizeBytesFromText(text: String?): Long? {
         if (text.isNullOrBlank()) return null

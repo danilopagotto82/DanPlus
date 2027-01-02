@@ -138,7 +138,13 @@ internal fun OcProtectedNavigator(onExit: () -> Unit, onDetail: (OcNavigation) -
         }
     key(session.profileId, session.profileRevision, session.historyGeneration, session.catalog) {
         val heroFacts = remember(session) { mutableStateMapOf<String, OcHeroFacts>() }
-            CompositionLocalProvider(LocalOcHomePosterWidth provides posterWidth, LocalOcHeroFacts provides heroFacts, LocalOcProtectedSession provides session) {
+        val chapterCast = remember(session) { mutableStateMapOf<String, List<OcRawCastCredit>>() }
+            CompositionLocalProvider(
+                LocalOcHomePosterWidth provides posterWidth,
+                LocalOcHeroFacts provides heroFacts,
+                LocalOcChapterCast provides chapterCast,
+                LocalOcProtectedSession provides session
+            ) {
         OcIsolatedNavigator(session.catalog, profile.toString(), session.history ?: localHistory, onExit,
             onDetail = { detail ->
                 // Recheck actual live manager values at the navigation boundary.
@@ -397,6 +403,7 @@ internal fun OcIsolatedNavigator(
                 )
             } else OcIsolatedRow(heading,cards,true,onSelect={ card ->
                 state = state.rememberFocus(card.id)
+                com.nuvio.tv.core.ordemcerta.OcActiveJourneyBridge.record(cards, card.id)
                 ocDetailIntent(card)?.let(onDetail)
             }, artwork=artwork, requestedFocusId=state.focusByPage[page], focusRequestToken=focusRequestToken,
                 watchedEntries=progress?.watchedEntries.orEmpty(), cardArtwork=cardArtwork,
@@ -861,7 +868,7 @@ internal data class OcHeroFacts(val title: String?, val synopsis: String?, val g
     }
 
     // Only typed references from the approved private projection resolve through the existing TMDB cache.
-private suspend fun ocResolveArtworkIdentity(card: OcCardModel, resolver: com.nuvio.tv.core.tmdb.TmdbService,
+internal suspend fun ocResolveArtworkIdentity(card: OcCardModel, resolver: com.nuvio.tv.core.tmdb.TmdbService,
     conventional: Boolean): OcArtworkReference? {
     card.artworkReference?.let { return it }
     if (!conventional) return null
@@ -929,10 +936,43 @@ private fun OcApprovedArtwork(card: OcCardModel, portrait: Boolean, modifier: Mo
             ?.takeIf { it != ocArt(explicit) }
         val placeholder: @Composable () -> Unit = {
             if (!heroFit && session.authorizedNow()) {
-                Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.linearGradient(
-                    listOf(Color(0xFF121B33), Color(0xFF070B19)))), contentAlignment = Alignment.Center) {
-                    Text(card.title, color = Color(0xFFF3E5AB), style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.padding(12.dp), maxLines = 3)
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(
+                            androidx.compose.ui.graphics.Brush.linearGradient(
+                                listOf(Color(0xFF151F36), Color(0xFF0A1020), Color(0xFF070B19))
+                            )
+                        )
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .align(Alignment.TopCenter)
+                            .background(
+                                androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                    listOf(Color.Transparent, Color(0xFFD4AF37).copy(alpha = 0.72f), Color.Transparent)
+                                )
+                            )
+                    )
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OcEditorialMark(Modifier.size(22.dp))
+                        Text(
+                            text = card.title,
+                            color = Color(0xFFF3E5AB),
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 2,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                    }
                 }
             }
         }

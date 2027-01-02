@@ -68,7 +68,7 @@ class TrailerVideoFormatsTest {
     }
 
     @Test
-    fun `HDR needs an HDR display`() {
+    fun `SDR is preferred over HDR even on HDR displays so TV does not flash black for a trailer`() {
         val candidates = listOf(
             video("hdr", height = 1080, codec = TrailerVideoCodec.VP9, isHdr = true),
             video("sdr", height = 1080, codec = TrailerVideoCodec.VP9)
@@ -76,8 +76,13 @@ class TrailerVideoFormatsTest {
 
         assertEquals(listOf("sdr"), trailerVideoCandidates(candidates, TrailerVideoLimits()).map { it.url })
         assertEquals(
-            listOf("hdr", "sdr"),
+            listOf("sdr"),
             trailerVideoCandidates(candidates, TrailerVideoLimits(hdrDisplay = true)).map { it.url }
+        )
+        // When only HDR exists, it still plays as fallback
+        assertEquals(
+            listOf("hdr"),
+            trailerVideoCandidates(listOf(candidates.first()), TrailerVideoLimits(hdrDisplay = true)).map { it.url }
         )
     }
 

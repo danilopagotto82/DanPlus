@@ -26,6 +26,7 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
     private var appliedSwresampleOptions = ""
     private var soundGainDb = 0
     private var soundNightMode = NightModeLevel.OFF
+    private var soundNightModeLfeReduction = false
     private var dialogueBoostDb = 0
     private var stereoDownmixLimited = false
     private var lastMediaRequestKey: String? = null
@@ -255,15 +256,25 @@ class NuvioMpvSurfaceView @JvmOverloads constructor(
         mpv.setPropertyDouble("speed", speed.toDouble())
     }
 
-    fun applyAudioAmplificationDb(db: Int, nightMode: NightModeLevel = NightModeLevel.OFF) {
+    fun applyAudioAmplificationDb(
+        db: Int,
+        nightMode: NightModeLevel = NightModeLevel.OFF,
+        nightModeLfeReduction: Boolean = soundNightModeLfeReduction
+    ) {
         if (!initialized) return
         soundGainDb = db.coerceIn(AUDIO_AMPLIFICATION_MIN_DB, AUDIO_AMPLIFICATION_MAX_DB)
         soundNightMode = nightMode
+        soundNightModeLfeReduction = nightModeLfeReduction
         applySoundFilterChain()
     }
 
     private fun applySoundFilterChain() {
-        val chain = mpvSoundFilterChain(soundGainDb, soundNightMode, dialogueBoostDb.takeIf { stereoDownmixLimited })
+        val chain = mpvSoundFilterChain(
+            soundGainDb,
+            soundNightMode,
+            dialogueBoostDb.takeIf { stereoDownmixLimited },
+            soundNightModeLfeReduction
+        )
         if (chain == appliedSoundFilterChain) return
         runCatching {
             mpv.setPropertyDouble("volume", 100.0)

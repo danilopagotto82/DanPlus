@@ -37,11 +37,11 @@ sealed interface AskReply {
 internal object AskConnectors {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    fun answerRequest(config: AskConfig, prompt: AskPrompt, model: String = config.baseModel): AskHttpRequest =
+    fun answerRequest(config: AskConfig, prompt: AskPrompt, model: String = config.baseModel, structuredOutput: Boolean = true): AskHttpRequest =
         when (config.provider.format) {
-            AskFormat.OPENAI -> openAiRequest(config, prompt, model)
-            AskFormat.CLAUDE -> claudeRequest(config, prompt, model)
-            AskFormat.GEMINI -> geminiRequest(config, prompt, model)
+            AskFormat.OPENAI -> openAiRequest(config, prompt, model, structuredOutput)
+            AskFormat.CLAUDE -> claudeRequest(config, prompt, model, structuredOutput)
+            AskFormat.GEMINI -> geminiRequest(config, prompt, model, structuredOutput)
         }
 
     /** Model discovery does not establish a verified billing or quota policy. */
@@ -54,7 +54,7 @@ internal object AskConnectors {
         AskFormat.GEMINI -> mapOf("x-goog-api-key" to config.key)
     }
 
-    private fun openAiRequest(config: AskConfig, prompt: AskPrompt, model: String): AskHttpRequest {
+    private fun openAiRequest(config: AskConfig, prompt: AskPrompt, model: String, structuredOutput: Boolean): AskHttpRequest {
         val provider = config.provider
         val body = buildJsonObject {
             put("model", model)
@@ -65,7 +65,7 @@ internal object AskConnectors {
             if (provider == AskProvider.OTHER) put("max_tokens", ASK_MAX_OUTPUT_TOKENS)
             else put("max_completion_tokens", ASK_MAX_OUTPUT_TOKENS)
             provider.effort?.let { put("reasoning_effort", it) }
-            when (provider) {
+            if (structuredOutput) when (provider) {
                 AskProvider.CHATGPT -> putJsonObject("response_format") {
                     put("type", "json_schema")
                     putJsonObject("json_schema") {
@@ -85,7 +85,7 @@ internal object AskConnectors {
         )
     }
 
-    private fun claudeRequest(config: AskConfig, prompt: AskPrompt, model: String): AskHttpRequest {
+    private fun claudeRequest(config: AskConfig, prompt: AskPrompt, model: String, structuredOutput: Boolean): AskHttpRequest {
         val body = buildJsonObject {
             put("model", model)
             put("max_tokens", ASK_MAX_OUTPUT_TOKENS)
@@ -93,9 +93,9 @@ internal object AskConnectors {
             putJsonArray("messages") {
                 addJsonObject { put("role", "user"); put("content", prompt.user) }
             }
-            putJsonObject("output_config") {
+            if (structuredOutput || config.provider.effort != null) putJsonObject("output_config") {
                 config.provider.effort?.let { put("effort", it) }
-                putJsonObject("format") {
+                if (structuredOutput) putJsonObject("format") {
                     put("type", "json_schema")
                     put("schema", askAnswerSchema)
                 }
@@ -108,7 +108,7 @@ internal object AskConnectors {
         )
     }
 
-    private fun geminiRequest(config: AskConfig, prompt: AskPrompt, model: String): AskHttpRequest {
+    private fun geminiRequest(config: AskConfig, prompt: AskPrompt, model: String, structuredOutput: Boolean): AskHttpRequest {
         val body = buildJsonObject {
             putJsonObject("systemInstruction") {
                 putJsonArray("parts") { addJsonObject { put("text", prompt.system) } }
@@ -121,8 +121,8 @@ internal object AskConnectors {
             }
             putJsonObject("generationConfig") {
                 put("maxOutputTokens", ASK_MAX_OUTPUT_TOKENS)
-                put("responseMimeType", "application/json")
-                put("responseJsonSchema", askAnswerSchema)
+                put("responseMimeType", if (structuredOutput) "application/json" else "text/plain")
+                if (structuredOutput) put("responseJsonSchema", askAnswerSchema)
             }
         }
         return AskHttpRequest(

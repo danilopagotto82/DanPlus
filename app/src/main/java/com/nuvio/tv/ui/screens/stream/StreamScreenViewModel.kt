@@ -108,7 +108,7 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 
 private const val TAG = "StreamScreenViewModel"
-private const val MAX_NOT_CACHED_FALLBACKS = 3
+private const val MAX_NOT_CACHED_FALLBACKS = 8
 private const val DIRECT_AUTOPLAY_HARD_TIMEOUT_MS = 60_000L
 private const val STREAM_FILTER_PAGE_SIZE = 100
 private const val BADGE_PUBLISH_INTERVAL_NS = 300_000_000L
@@ -147,7 +147,8 @@ class StreamScreenViewModel @Inject constructor(
     private val ratingLimits: com.nuvio.tv.core.ratinglimit.RatingLimitGate,
     private val profileSync: com.nuvio.tv.core.sync.ProfileSyncService,
     private val profileLocks: com.nuvio.tv.data.local.ProfileLockStateDataStore,
-    private val cinemaSettingsStore: com.nuvio.tv.data.local.CinemaSettingsStore
+    private val cinemaSettingsStore: com.nuvio.tv.data.local.CinemaSettingsStore,
+    private val deviceLocalPlayerPreferences: com.nuvio.tv.data.local.DeviceLocalPlayerPreferences
 ) : ViewModel() {
 
     private val _mixHasNoSources = MutableStateFlow(false)
@@ -432,6 +433,34 @@ class StreamScreenViewModel @Inject constructor(
             } else null
             cinemaSession = cinema
             val explicit = savedStateHandle.get<String>("requestLanguage") == "true"
+            val oneShotLocal = com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.consumeOneShotLanguageOverride()
+            if (chosenLanguage == null && oneShotLocal != null && filmCutOwner == null && !returningFromRestrictedPlayer) {
+                chosenLanguage = when (oneShotLocal) {
+                    com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_DUBBED -> PlaybackLanguageChoice.DUBBED
+                    com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_SUBTITLED -> PlaybackLanguageChoice.SUBTITLED
+                    else -> null
+                }
+            }
+            if (chosenLanguage == null && !explicit && filmCutOwner == null && !returningFromRestrictedPlayer) {
+                val experienceMode = runCatching {
+                    dagger.hilt.android.EntryPointAccessors.fromApplication(
+                        context.applicationContext,
+                        com.nuvio.tv.core.scout.ask.DanPlusAiEntryPoint::class.java
+                    ).experienceModeDataStore().mode.first()
+                }.getOrNull()
+                if (experienceMode == com.nuvio.tv.domain.model.ExperienceMode.KIDS) {
+                    chosenLanguage = PlaybackLanguageChoice.DUBBED
+                }
+            }
+            if (chosenLanguage == null && !explicit && filmCutOwner == null && !returningFromRestrictedPlayer) {
+                val localPermanent = deviceLocalPlayerPreferences.permanentPlaybackLanguage.first()
+                when (localPermanent) {
+                    com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_DUBBED ->
+                        chosenLanguage = PlaybackLanguageChoice.DUBBED
+                    com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_SUBTITLED ->
+                        chosenLanguage = PlaybackLanguageChoice.SUBTITLED
+                }
+            }
             val settings = if (chosenLanguage == null && !explicit)
                 playerSettingsDataStore.playerSettingsForProfile(playbackProfileId).first() else null
             val fixed = settings?.preferredSessionLanguage?.takeIf { it.usesSessionTracks }
@@ -465,6 +494,24 @@ class StreamScreenViewModel @Inject constructor(
         _languagePicker.value = false
         playbackEntryReady = true
         loadStreams()
+    }
+
+    fun switchLanguageAndRetry(choice: PlaybackLanguageChoice) {
+        if (!languageScopeCurrent()) return
+        chosenLanguage = choice
+        savedStateHandle["languageChoice"] = choice.name
+        _languagePicker.value = false
+        autoPlayHandledForSession = false
+        directAutoPlayFlowEnabledForSession = true
+        playbackEntryReady = true
+        updateUiStateIfChanged {
+            it.copy(
+                playbackErrorMessage = null,
+                error = null,
+                directAutoPlayMessage = null
+            )
+        }
+        loadStreams(forceRefresh = false)
     }
 
     private val autoSelectionOff: Boolean get() = verifySubtitleSource || manualSelection || partyHostMedia != null || returningFromRestrictedPlayer
@@ -825,6 +872,12 @@ class StreamScreenViewModel @Inject constructor(
             var resolvedAutoPlayTarget = false
 
             if (directFlowActive) {
+                val hasPrefetchedSource = com.nuvio.tv.core.stream.StreamPrefetchCache.selectionFor(
+                    type = contentType,
+                    videoId = videoId,
+                    season = season,
+                    episode = episode
+                ) != null
                 updateUiStateIfChanged {
                     it.copy(
                         isDirectAutoPlayFlow = true,
@@ -832,7 +885,10 @@ class StreamScreenViewModel @Inject constructor(
                         autoPlayDecided = true,
                         selectedSourceLine = null,
                         directAutoPlayMessage = if (playerSettings.showPlayerLoadingStatus) {
-                            context.getString(R.string.stream_finding_source)
+                            context.getString(
+                                if (hasPrefetchedSource) R.string.player_loading_preparing
+                                else R.string.stream_finding_source
+                            )
                         } else {
                             null
                         }
@@ -1137,9 +1193,12 @@ class StreamScreenViewModel @Inject constructor(
                         }
                         is SelectionOutcome.Live -> {
                             val debridPreferences = latestDebridStreamPreferences
+                            val eligibleStreams = allStreams.filterNot { candidate ->
+                                RecentFailedSourceCooldown.isCoolingDown(candidate.infoHash ?: candidate.url ?: candidate.name)
+                            }.ifEmpty { allStreams }
                             val ranked = withContext(Dispatchers.Default) {
                                 AutoPlaySelection.select(
-                                    streams = allStreams,
+                                    streams = eligibleStreams,
                                     inputs = autoPlayInputs,
                                     debridStreamPreferences = debridPreferences
                                 )
@@ -1212,6 +1271,7 @@ class StreamScreenViewModel @Inject constructor(
                         // Compose observes it.
                         autoPlayStream = selectedAutoPlayStream ?: it.autoPlayStream,
                         error = null,
+                        playbackErrorMessage = if (isAllLoaded && it.playbackErrorMessage == context.getString(R.string.debrid_stale_stream)) null else it.playbackErrorMessage,
                         showDirectAutoPlayOverlay = if (directAutoPlayFlowEnabledForSession || it.autoPlayPlaybackInfo != null) {
                             true
                         } else {
@@ -2107,7 +2167,10 @@ class StreamScreenViewModel @Inject constructor(
             it.copy(
                 showDirectAutoPlayOverlay = true,
                 directAutoPlayMessage = if (showLoadingStatus) {
-                    context.getString(R.string.debrid_resolving_stream)
+                    context.getString(
+                        if (triedKeys.isEmpty() && it.isDirectAutoPlayFlow) R.string.player_loading_preparing
+                        else R.string.debrid_resolving_stream
+                    )
                 } else {
                     null
                 },
@@ -2126,6 +2189,7 @@ class StreamScreenViewModel @Inject constructor(
 
         return when (result) {
             is DirectDebridResolveResult.Success -> {
+                RecentFailedSourceCooldown.clearFailure(stream.infoHash ?: stream.url ?: stream.name)
                 if (!_uiState.value.isDirectAutoPlayFlow) {
                     updateUiStateIfChanged {
                         it.copy(
@@ -2178,39 +2242,38 @@ class StreamScreenViewModel @Inject constructor(
                 null
             }
             DirectDebridResolveResult.NotCached -> {
-                val tried = triedKeys + listOfNotNull(SourceFailoverSelection.failoverKey(stream))
-                val next = if (strictCinema) nextStrictCinemaSource(stream, tried) else nextCachedSourceAfter(stream, tried)
-                if (strictCinema && !cinemaScopeCurrent()) return null
-                if (next != null && tried.size <= MAX_NOT_CACHED_FALLBACKS) {
-                    Log.i(TAG, "resolveStreamForPlayback: not cached, trying the next cached source")
-                    updateUiStateIfChanged {
-                        it.copy(directAutoPlayMessage = context.getString(R.string.debrid_not_cached_trying_next), selectedSourceLine = null)
-                    }
-                    resolveStreamForPlayback(next, tried, strictCinema = strictCinema)?.takeIf {
-                        !strictCinema || cinemaScopeCurrent()
-                    }?.also {
-                        if (playedFallbackSource == null) playedFallbackSource = next
-                        updateUiStateIfChanged { state ->
-                            if (state.isDirectAutoPlayFlow) state.copy(directAutoPlayMessage = null)
-                            else state.copy(showDirectAutoPlayOverlay = false, directAutoPlayMessage = null)
-                        }
-                    }
-                } else {
-                    showDirectDebridPlaybackError(context.getString(R.string.debrid_not_cached), refreshStreams = false)
-                    null
-                }
+                RecentFailedSourceCooldown.recordFailure(stream.infoHash ?: stream.url ?: stream.name)
+                tryNextAutoFailoverSource(
+                    stream = stream,
+                    triedKeys = triedKeys,
+                    strictCinema = strictCinema,
+                    logReason = "not cached",
+                    exhaustedMessage = context.getString(R.string.debrid_not_cached)
+                )
             }
             DirectDebridResolveResult.Stale -> {
-                showDirectDebridPlaybackError(context.getString(R.string.debrid_stale_stream), refreshStreams = true)
-                null
+                RecentFailedSourceCooldown.recordFailure(stream.infoHash ?: stream.url ?: stream.name)
+                tryNextAutoFailoverSource(
+                    stream = stream,
+                    triedKeys = triedKeys,
+                    strictCinema = strictCinema,
+                    logReason = "stale source",
+                    exhaustedMessage = context.getString(R.string.debrid_stale_stream)
+                )
             }
             is DirectDebridResolveResult.Busy -> {
                 showDirectDebridPlaybackError(context.getString(R.string.debrid_busy, result.httpStatus), refreshStreams = false)
                 null
             }
             DirectDebridResolveResult.Error -> {
-                showDirectDebridPlaybackError(context.getString(R.string.debrid_resolution_failed), refreshStreams = false)
-                null
+                RecentFailedSourceCooldown.recordFailure(stream.infoHash ?: stream.url ?: stream.name)
+                tryNextAutoFailoverSource(
+                    stream = stream,
+                    triedKeys = triedKeys,
+                    strictCinema = strictCinema,
+                    logReason = "debrid resolution error",
+                    exhaustedMessage = context.getString(R.string.debrid_resolution_failed)
+                )
             }
         }
     }
@@ -2431,24 +2494,72 @@ class StreamScreenViewModel @Inject constructor(
             cinemaDebridPreferences == preferences && it in _uiState.value.allStreams }
     }
 
-    /** The next entry in the list, after [stream], that is a ready link or a cached debrid source. */
-    private fun nextCachedSourceAfter(stream: Stream, tried: Set<String>): Stream? {
-        val streams = _uiState.value.filteredStreams
-        val index = streams.indexOfFirst { it == stream }.takeIf { it >= 0 }
-            ?: SourceFailoverSelection.failoverKey(stream)?.let { key ->
-                streams.indexOfFirst { SourceFailoverSelection.failoverKey(it) == key }
+    private suspend fun tryNextAutoFailoverSource(
+        stream: Stream,
+        triedKeys: Set<String>,
+        strictCinema: Boolean,
+        logReason: String,
+        exhaustedMessage: String
+    ): StreamPlaybackInfo? {
+        val tried = triedKeys + listOfNotNull(
+            SourceFailoverSelection.failoverKey(stream),
+            SourceFailoverSelection.addressKey(stream.getStreamUrl()),
+            SourceFailoverSelection.debridKey(stream)
+        )
+        val next = if (strictCinema) nextStrictCinemaSource(stream, tried) else nextCachedSourceAfter(stream, tried)
+        if (strictCinema && !cinemaScopeCurrent()) return null
+        if (next != null && tried.size <= MAX_NOT_CACHED_FALLBACKS * 3) {
+            Log.i(TAG, "resolveStreamForPlayback: $logReason, trying next source (${next.addonName})")
+            updateUiStateIfChanged {
+                it.copy(directAutoPlayMessage = context.getString(R.string.debrid_not_cached_trying_next), selectedSourceLine = null)
             }
-            ?: -1
-        val startIndex = if (index >= 0) index + 1 else 0
+            return resolveStreamForPlayback(next, tried, strictCinema = strictCinema)?.takeIf {
+                !strictCinema || cinemaScopeCurrent()
+            }?.also {
+                if (playedFallbackSource == null) playedFallbackSource = next
+                updateUiStateIfChanged { state ->
+                    if (state.isDirectAutoPlayFlow) state.copy(directAutoPlayMessage = null)
+                    else state.copy(showDirectAutoPlayOverlay = false, directAutoPlayMessage = null)
+                }
+            }
+        }
+        showDirectDebridPlaybackError(exhaustedMessage, refreshStreams = false)
+        return null
+    }
+
+    /**
+     * Picks the next eligible source across ALL addons keeping the same quality/resolution first
+     * (Debrid Cached -> HTTP Direct -> Usenet -> P2P) before stepping down in quality.
+     * Never selects uncached Debrid entries; returns null to return cleanly to the source list.
+     */
+    private fun nextCachedSourceAfter(stream: Stream, tried: Set<String>): Stream? {
+        val streams = _uiState.value.allStreams.ifEmpty { _uiState.value.filteredStreams }
         val movie = contentType.equals("movie", ignoreCase = true)
         val knownTitle = contentName ?: title
         val currentCut = if (movie) stream.filmCutEvidence(knownTitle) else null
-        return streams.drop(startIndex).firstOrNull { candidate ->
+        val predicate: (Stream) -> Boolean = { candidate ->
             (currentCut == null || FilmCutFallbackPolicy.permits(currentCut, candidate.filmCutEvidence(knownTitle))) &&
-                matchesSessionLanguage(candidate) &&
-                SourceFailoverSelection.isAutoFailoverPlayable(candidate, season, episode) &&
-                SourceFailoverSelection.failoverKey(candidate)?.let { it !in tried } == true
+                matchesSessionLanguage(candidate)
         }
+        return SourceFailoverSelection.selectNextByQualityAndTier(
+            streams = streams,
+            currentStream = stream,
+            triedKeys = tried,
+            season = season,
+            episode = episode,
+            preferences = latestDebridStreamPreferences ?: com.nuvio.tv.domain.model.DebridStreamPreferences()
+        ) { candidate ->
+            predicate(candidate) &&
+                !RecentFailedSourceCooldown.isCoolingDown(candidate.infoHash ?: candidate.url ?: candidate.name)
+        } ?: SourceFailoverSelection.selectNextByQualityAndTier(
+            streams = streams,
+            currentStream = stream,
+            triedKeys = tried,
+            season = season,
+            episode = episode,
+            preferences = latestDebridStreamPreferences ?: com.nuvio.tv.domain.model.DebridStreamPreferences(),
+            predicate = predicate
+        )
     }
 
     private fun showDirectDebridPlaybackError(message: String, refreshStreams: Boolean) {

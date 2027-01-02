@@ -44,6 +44,10 @@ internal class GainAudioProcessor : BaseAudioProcessor() {
         dynamics.setNightMode(level)
     }
 
+    fun setNightModeLfeReduction(enabled: Boolean) {
+        dynamics.setNightModeLfeReduction(enabled)
+    }
+
     fun setCenterGainDb(db: Int) {
         val clampedDb = db.coerceIn(DIALOGUE_BOOST_MIN_DB, DIALOGUE_BOOST_MAX_DB)
         centerGainDb = clampedDb

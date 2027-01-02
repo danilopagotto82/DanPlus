@@ -114,7 +114,18 @@ class HomeViewModel @Inject constructor(
         private const val MAX_RECENT_PROGRESS_ITEMS = 300
         private const val MAX_NEXT_UP_LOOKUPS = 24
         private const val MAX_NEXT_UP_CONCURRENCY = 4
-        private const val MAX_CATALOG_LOAD_CONCURRENCY = 5
+        private const val MAX_CATALOG_LOAD_CONCURRENCY_64BIT = 6
+        private const val MAX_CATALOG_LOAD_CONCURRENCY_MODEST = 3
+        private const val MODEST_HEAP_THRESHOLD_BYTES = 256L * 1024L * 1024L
+
+        internal fun catalogLoadConcurrencyFor(
+            is64Bit: Boolean = com.nuvio.tv.core.player.BufferSizing.is64BitPlaybackProcess,
+            maxHeapBytes: Long = Runtime.getRuntime().maxMemory()
+        ): Int = if (!is64Bit || (maxHeapBytes in 1L until MODEST_HEAP_THRESHOLD_BYTES)) {
+            MAX_CATALOG_LOAD_CONCURRENCY_MODEST
+        } else {
+            MAX_CATALOG_LOAD_CONCURRENCY_64BIT
+        }
         /** How long a home catalog is left alone before a return to Home re-requests it. */
         private const val HOME_CATALOG_REFRESH_TTL_MS = 15L * 60L * 1000L
         internal const val EXTERNAL_META_PREFETCH_FOCUS_DEBOUNCE_MS = 220L
@@ -391,7 +402,7 @@ class HomeViewModel @Inject constructor(
     /** When the waiting [catalogUpdateJob] runs its pass. */
     private var catalogUpdateDueAtMs = 0L
     internal var hasRenderedFirstCatalog = false
-    internal val catalogLoadSemaphore = Semaphore(MAX_CATALOG_LOAD_CONCURRENCY)
+    internal val catalogLoadSemaphore = Semaphore(catalogLoadConcurrencyFor())
     internal var pendingCatalogLoads = 0
     internal val activeCatalogLoadJobs = mutableSetOf<Job>()
     internal var activeCatalogLoadSignature: String? = null

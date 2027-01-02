@@ -276,7 +276,11 @@ internal fun PlayerRuntimeController.applyNightMode(level: NightModeLevel) {
         it.copy(nightMode = level, nightModeLastOn = rememberedNightModeLevel(it.nightMode, level, it.nightModeLastOn))
     }
     if (isUsingMpvEngine()) {
-        mpvView?.applyAudioAmplificationDb(_uiState.value.audioAmplificationDb, level)
+        mpvView?.applyAudioAmplificationDb(
+            _uiState.value.audioAmplificationDb,
+            level,
+            nightModeLfeReduction
+        )
     }
 }
 
@@ -2026,6 +2030,7 @@ fun PlayerRuntimeController.onEvent(
                 if (playing) {
                     userPausedManually = true
                     pausedNow = true
+                    lastPausedAtElapsedMs = android.os.SystemClock.elapsedRealtime()
                     setPlaybackPaused(true)
                     stopMpvProgressUpdatesForPause()
                     stopWatchProgressSaving()
@@ -2034,6 +2039,14 @@ fun PlayerRuntimeController.onEvent(
                 } else {
                     userPausedManually = false
                     cancelPauseOverlay()
+                    val currentPos = currentPlaybackPositionMs() ?: 0L
+                    val targetPos = com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.computeResumeRewindPositionMs(
+                        currentPositionMs = currentPos,
+                        pausedDurationMs = if (lastPausedAtElapsedMs > 0L) android.os.SystemClock.elapsedRealtime() - lastPausedAtElapsedMs else 0L,
+                        rewindSeconds = resumeRewindSeconds
+                    )
+                    lastPausedAtElapsedMs = 0L
+                    if (targetPos != null && targetPos < currentPos) mpvView?.seekToMs(targetPos)
                     setPlaybackPaused(false)
                     startProgressUpdates()
                     startWatchProgressSaving()
@@ -2045,6 +2058,7 @@ fun PlayerRuntimeController.onEvent(
                     if (player.isPlaying) {
                         userPausedManually = true
                         pausedNow = true
+                        lastPausedAtElapsedMs = android.os.SystemClock.elapsedRealtime()
                         player.pause()
                         schedulePauseOverlay()
                         schedulePausedOutputCheck()
@@ -2055,6 +2069,14 @@ fun PlayerRuntimeController.onEvent(
                         userPausedManually = false
                         cancelPauseOverlay()
                         cancelPausedOutputCheck()
+                        val currentPos = player.currentPosition.coerceAtLeast(0L)
+                        val targetPos = com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.computeResumeRewindPositionMs(
+                            currentPositionMs = currentPos,
+                            pausedDurationMs = if (lastPausedAtElapsedMs > 0L) android.os.SystemClock.elapsedRealtime() - lastPausedAtElapsedMs else 0L,
+                            rewindSeconds = resumeRewindSeconds
+                        )
+                        lastPausedAtElapsedMs = 0L
+                        if (targetPos != null && targetPos < currentPos) player.seekTo(targetPos)
                         player.play()
                     }
                 }
@@ -2260,6 +2282,7 @@ fun PlayerRuntimeController.onEvent(
             pendingAudioSelectionAfterSubtitleRefresh = null
             resetSubtitleAutoSyncState()
             cancelAutomaticSubtitleSync() // AutoSync hook
+            cancelAiSubtitleTranslation()
             if (_uiState.value.serverSubtitleTracks.isNotEmpty()) {
                 selectServerSubtitle(event.index)
             } else {
@@ -2289,6 +2312,7 @@ fun PlayerRuntimeController.onEvent(
             pendingAudioSelectionAfterSubtitleRefresh = null
             resetSubtitleAutoSyncState()
             cancelAutomaticSubtitleSync() // AutoSync hook
+            cancelAiSubtitleTranslation()
             rememberSubtitleDisabled()
             disableSubtitles()
             if (hasBurnedInServerSubtitle) clearServerSubtitle()
@@ -2309,6 +2333,7 @@ fun PlayerRuntimeController.onEvent(
                 stage = "event-select-subtitle-addon",
                 message = "addonId=${event.subtitle.id} addonLang=${event.subtitle.lang} addonName=${event.subtitle.addonName}"
             )
+            cancelAiSubtitleTranslation()
             autoSubtitleSelected = true
             rememberAddonSubtitleSelection(event.subtitle)
             selectAddonSubtitle(event.subtitle)
@@ -2323,6 +2348,9 @@ fun PlayerRuntimeController.onEvent(
                     showControls = event.openPanel || it.showControls
                 )
             }
+        }
+        PlayerEvent.OnTranslateSelectedSubtitleAi -> {
+            translateSelectedAddonSubtitleAi()
         }
         is PlayerEvent.OnSetPlaybackSpeed -> {
             if (event.speed != 1f && !canChangePlaybackSpeed()) {

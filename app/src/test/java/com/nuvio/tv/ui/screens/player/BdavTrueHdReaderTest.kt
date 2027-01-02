@@ -121,4 +121,24 @@ class BdavTrueHdReaderTest {
         assertEquals(BdavTrueHdReader.MajorSyncInfo(44100, 6), parse(0x0F, 0, rate = 8))
         assertNull(parse(0x0F, 0, rate = 0xF))
     }
+
+    @Test fun `truncated major sync unit is ignored safely without crashing`() {
+        val output = CapturingOutput()
+        val reader = reader(output)
+        // Craft a 12-byte unit carrying the TrueHD major sync word but shorter than TRUEHD_SYNCFRAME_PREFIX_LENGTH (10+)
+        // or with invalid rate code 0xF; must never throw or emit a corrupt format.
+        val malformed = ByteArray(12).apply {
+            val words = 12 / 2
+            this[0] = ((words ushr 8) and 0x0F).toByte()
+            this[1] = (words and 0xFF).toByte()
+            this[4] = 0xF8.toByte()
+            this[5] = 0x72.toByte()
+            this[6] = 0x6F.toByte()
+            this[7] = 0xBA.toByte()
+            this[8] = 0xF0.toByte() // invalid rateCode 0xF
+        }
+        reader.pes(1_000_000, malformed, end = true)
+        assertNull(output.format)
+        assertEquals(0, output.samples.size)
+    }
 }

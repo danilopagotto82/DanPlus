@@ -26,7 +26,7 @@ internal object ScoutCelebrationPolicy {
     ): String? {
         if (mode != ScoutCelebrationMode.AUTOMATIC) return null
         return priority.firstOrNull {
-            it in availableThemes && ScoutSeasonCalendar.activeYear(it, today) != null
+            it in availableThemes && ScoutSeasonCalendar.visualActiveYear(it, today) != null
         }
     }
     /** An explicit unavailable preview must never be replaced by a different event. */

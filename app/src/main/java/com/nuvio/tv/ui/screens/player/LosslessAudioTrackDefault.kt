@@ -104,7 +104,8 @@ internal object LosslessAudioTrackDefault {
         tracks: List<TrackInfo>,
         preferredLanguages: List<String>,
         languageMatches: (String?, String) -> Boolean,
-        outputs: AudioTrackOutputs? = null
+        outputs: AudioTrackOutputs? = null,
+        is64BitProcess: Boolean = true
     ): Int? {
         if (tracks.isEmpty()) return null
 
@@ -126,13 +127,34 @@ internal object LosslessAudioTrackDefault {
             if (clean.isNotEmpty()) {
                 val pick = mostChannels(clean)
                 val pickTrack = clean.first { it.index == pick }
-                if (outputs?.isTranscoded(pickTrack.codec) == true) {
+                if (outputs != null && shouldPreferDirectSurroundOverLossless(pickTrack, outputs, is64BitProcess)) {
                     pickDirectSurround(pool, outputs)?.let { return it }
                 }
                 return pick
             }
         }
         return null
+    }
+
+    /**
+     * Prefers a direct surround companion track (E-AC-3 Atmos / E-AC-3 / DTS / AC-3) over a lossless
+     * track when the lossless track would be transcoded, OR on 32-bit processes (e.g. Fire TV armeabi-v7a)
+     * where TrueHD/DTS-HD cannot pass through directly and software decoding risks SIGSEGV or heavy RAM pressure.
+     * 64-bit devices (e.g. NVIDIA Shield TV Pro) keep full lossless passthrough/decode behavior untouched.
+     */
+    internal fun shouldPreferDirectSurroundOverLossless(
+        track: TrackInfo,
+        outputs: AudioTrackOutputs,
+        is64BitProcess: Boolean
+    ): Boolean {
+        if (outputs.isTranscoded(track.codec)) return true
+        if (!is64BitProcess &&
+            (track.codec == "TrueHD" || track.codec == "DTS-HD") &&
+            !outputs.passesDirectly(track.codec)
+        ) {
+            return true
+        }
+        return false
     }
 
     private fun pickDirectSurround(pool: List<TrackInfo>, outputs: AudioTrackOutputs): Int? {
@@ -245,7 +267,8 @@ internal fun PlayerRuntimeController.applyLosslessAudioDefaultIfUnset(
         },
         outputs = lastAppliedSurroundResolve
             ?.takeUnless { isUsingMpvEngine() }
-            ?.let { AudioTrackOutputs(it.resolution.policy, it.deniedTranscodeMimes, it.forceAc3) }
+            ?.let { AudioTrackOutputs(it.resolution.policy, it.deniedTranscodeMimes, it.forceAc3) },
+        is64BitProcess = com.nuvio.tv.core.player.BufferSizing.is64BitPlaybackProcess
     )
     val selectedIndex = audioTracks.indexOfFirst { it.isSelected }
         .takeIf { it >= 0 } ?: _uiState.value.selectedAudioTrackIndex

@@ -1,13 +1,76 @@
 package com.nuvio.tv.core.scout
 
 import java.time.LocalDate
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Shared calendar for existing editorial mixes and future opt-in seasonal visuals.
- * Visual seasons are presentation windows, not claims of official holiday dates.
+ * Shared calendar for existing editorial mixes and Brazilian seasonal visuals.
+ * Visual seasons are non-overlapping presentation windows computed deterministically
+ * for any year, with automatic rollover on December 31 to prepare the upcoming year in Brazil.
  * Award ceremonies must use explicitly verified, year-specific dates.
  */
 internal object ScoutSeasonCalendar {
+    internal data class BrazilianFestiveCalendar(
+        val year: Int,
+        val windows: Map<String, ClosedRange<LocalDate>>
+    )
+
+    private val brazilianCalendars = ConcurrentHashMap<Int, BrazilianFestiveCalendar>()
+
+    private fun aroundThreeDays(anchor: LocalDate): ClosedRange<LocalDate> =
+        anchor.minusDays(3)..anchor.plusDays(3)
+
+    /**
+     * Computes and caches the non-overlapping Brazilian festive visual calendar for [year].
+     * Every festivity runs strictly 3 days before through 3 days after its main date:
+     * - Carnaval BR: Terça de Carnaval ± 3 dias (Sábado a Sexta pós-Carnaval)
+     * - Páscoa: Domingo de Páscoa ± 3 dias (Quinta Santa a Quarta pós-Páscoa)
+     * - Dia dos Namorados BR: 12/06 ± 3 dias (09/06..15/06)
+     * - Festa Junina (São João): 24/06 ± 3 dias (21/06..27/06)
+     * - Halloween: 31/10 ± 3 dias (28/10..03/11)
+     * - Natal: 25/12 ± 3 dias (22/12..28/12)
+     * - Ano Novo: 01/01 ± 3 dias (29/12..04/01)
+     */
+    fun brazilianCalendarForYear(year: Int): BrazilianFestiveCalendar =
+        brazilianCalendars.computeIfAbsent(year) { y ->
+            val easter = scoutEaster(y)
+            val carnival = easter.minusDays(47)
+            BrazilianFestiveCalendar(
+                year = y,
+                windows = linkedMapOf(
+                    "carnival_br" to aroundThreeDays(carnival),
+                    "easter" to aroundThreeDays(easter),
+                    "valentines_br" to aroundThreeDays(LocalDate.of(y, 6, 12)),
+                    "festa_junina" to aroundThreeDays(LocalDate.of(y, 6, 24)),
+                    "halloween" to aroundThreeDays(LocalDate.of(y, 10, 31)),
+                    "christmas" to aroundThreeDays(LocalDate.of(y, 12, 25)),
+                    "new_year" to aroundThreeDays(LocalDate.of(y + 1, 1, 1))
+                )
+            )
+        }
+
+    /** Every December 31 automatically prepares and refreshes the upcoming year's Brazilian calendar. */
+    fun targetBrazilianYear(today: LocalDate): Int =
+        if (today.monthValue == 12 && today.dayOfMonth == 31) today.year + 1 else today.year
+
+    fun syncBrazilianCalendarFor(today: LocalDate): BrazilianFestiveCalendar {
+        brazilianCalendarForYear(today.year)
+        if (today.monthValue == 1 && today.dayOfMonth <= 4) {
+            brazilianCalendarForYear(today.year - 1)
+        }
+        return brazilianCalendarForYear(targetBrazilianYear(today))
+    }
+
+    fun visualWindow(code: String, year: Int): ClosedRange<LocalDate>? =
+        brazilianCalendarForYear(year).windows[code]
+            ?: awardEdition(code, year)?.let { it.start..it.end }
+
+    fun visualActiveYear(code: String, today: LocalDate): Int? {
+        syncBrazilianCalendarFor(today)
+        return sequenceOf(today.year, today.year - 1).firstOrNull { year ->
+            visualWindow(code, year)?.contains(today) == true
+        }
+    }
     // Public organizer announcements, verified 2026-12-11.
     // This is dated editorial evidence, never an annually repeating rule.
     internal const val awardRevision = "2026-12-11.1"

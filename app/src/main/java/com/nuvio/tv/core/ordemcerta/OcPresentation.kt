@@ -13,7 +13,8 @@ internal data class OcCardModel(
     val editorialSegment: String? = null, val absoluteLabel: String? = null,
     val editorialImportance: String? = null, val releaseStatus: String? = null,
     val orderKind: String? = null, val editorialCoordinates: String? = null,
-    val contentId: String? = null, val entryCount: Int? = null, val inheritedArtwork: Boolean = false
+    val contentId: String? = null, val entryCount: Int? = null, val inheritedArtwork: Boolean = false,
+    val division: String? = null, val divisionOrder: Int? = null, val editorialDetail: String? = null
 )
 internal fun ocArtworkRepresentative(cards: Sequence<OcCardModel>): OcCardModel? {
     val candidates = cards.filter { it.navigation != null && it.releaseStatus != "upcoming" }.toList()
@@ -70,7 +71,10 @@ internal fun ocCard(item: JsonObject, kind: OcKind): OcCardModel? {
                 entry.txt("episodeStart")?.let { start -> entry.txt("episodeEnd")?.let { end -> "E$start-$end" } })
                 .joinToString(" ").takeIf { it.isNotBlank() }
         } else null, contentId = entry.txt("contentId"),
-        entryCount = if (kind == OcKind.JOURNEYS) entry.txt("total")?.toIntOrNull()?.takeIf { it > 0 } else null)
+        entryCount = if (kind == OcKind.JOURNEYS) entry.txt("total")?.toIntOrNull()?.takeIf { it > 0 } else null,
+        division = entry.txt("division"),
+        divisionOrder = entry.txt("divisionOrder")?.toIntOrNull(),
+        editorialDetail = entry.txt("editorialDetail"))
 }
 /** Compact neighbors carry identity, position and explicit navigation, not editorial prose. */
 internal fun ocLookupNeighborCard(entry: JsonObject): OcCardModel? = runCatching {
@@ -194,4 +198,60 @@ internal fun ocNeighbors(cards: List<OcCardModel>, entryId: String): List<OcCard
     val index = cards.indexOfFirst { it.id == entryId }
     if (index < 0) return emptyList()
     return cards.subList((index - 1).coerceAtLeast(0), (index + 2).coerceAtMost(cards.size))
+}
+
+/**
+ * DP-EXP-04: Resolves the next navigable step in an Ordem Certa journey for PostPlay reuse,
+ * preserving the editorial sequence without modifying the addon or creating a parallel engine.
+ */
+internal data class OcNextStepSuggestion(
+    val entryId: String,
+    val title: String,
+    val position: Int?,
+    val reason: String?,
+    val navigation: OcNavigation,
+    val poster: String? = null,
+    val backdrop: String? = null
+)
+
+internal fun ocNextNavigableStep(cards: List<OcCardModel>, currentEntryId: String): OcNextStepSuggestion? {
+    val index = cards.indexOfFirst { it.id == currentEntryId }
+    if (index < 0) return null
+    val next = cards.drop(index + 1).firstOrNull { it.navigation != null && it.releaseStatus != "upcoming" }
+        ?: return null
+    val nav = next.navigation ?: return null
+    return OcNextStepSuggestion(
+        entryId = next.id,
+        title = next.title,
+        position = next.position,
+        reason = next.reason,
+        navigation = nav,
+        poster = next.poster,
+        backdrop = next.backdrop
+    )
+}
+
+internal object OcActiveJourneyBridge {
+    @Volatile
+    private var lastJourneyCards: List<OcCardModel> = emptyList()
+
+    @Volatile
+    private var lastOpenedEntryId: String? = null
+
+    fun record(cards: List<OcCardModel>, currentEntryId: String) {
+        lastJourneyCards = cards
+        lastOpenedEntryId = currentEntryId
+    }
+
+    fun nextStepFor(contentId: String?): OcNextStepSuggestion? {
+        val cards = lastJourneyCards
+        if (cards.isEmpty()) return null
+        val matchedEntryId = contentId?.takeIf { it.isNotBlank() }?.let { cid ->
+            cards.firstOrNull { card ->
+                card.navigation?.imdbId.equals(cid, ignoreCase = true) ||
+                    card.id.equals(cid, ignoreCase = true)
+            }?.id
+        } ?: lastOpenedEntryId ?: return null
+        return ocNextNavigableStep(cards, matchedEntryId)
+    }
 }

@@ -329,4 +329,125 @@ class SourceFailoverSelectionTest {
         // Only Usenet left: nothing is picked, so the error shows and the user chooses.
         assertNull(SourceFailoverSelection.selectNext(streams.take(3), 0, key, key, emptySet(), null, null))
     }
+
+    @Test
+    fun qualityFirstFailoverExhaustsSameResolutionAcrossAddonsAndTierOrderBeforeSteppingDown() {
+        val failed4k = stream(
+            url = "https://debrid-a.example/4k.mkv",
+            clientResolve = torboxResolve(season = null, episode = null),
+            cacheState = StreamDebridCacheState.CACHED,
+            name = "Movie 2160p REMUX"
+        ).copy(addonName = "AddonA")
+        val addonA1080 = stream(
+            url = "https://debrid-a.example/1080p.mkv",
+            clientResolve = torboxResolve(season = null, episode = null).copy(fileIdx = 10),
+            cacheState = StreamDebridCacheState.CACHED,
+            name = "Movie 1080p WEB-DL"
+        ).copy(addonName = "AddonA")
+        val addonB4kDebridCached = stream(
+            url = "https://debrid-b.example/4k.mkv",
+            clientResolve = torboxResolve(season = null, episode = null).copy(fileIdx = 11),
+            cacheState = StreamDebridCacheState.CACHED,
+            name = "Movie 2160p WEB-DL"
+        ).copy(addonName = "AddonB")
+        val addonC4kHttp = stream(
+            url = "https://http-c.example/4k.mkv",
+            name = "Movie 2160p WEB-DL"
+        ).copy(addonName = "AddonC")
+        val addonD4kUsenet = stream(
+            url = "https://aio.example/usenet/4k.mkv",
+            name = "NZBgeek 2160p"
+        ).copy(addonName = "AddonD")
+        val addonE4kP2p = stream(
+            infoHash = "1111111111111111111111111111111111111111",
+            name = "Movie 2160p P2P"
+        ).copy(addonName = "AddonE")
+        val addonF4kDebridUncached = stream(
+            url = "https://debrid-f.example/uncached-4k.mkv",
+            clientResolve = torboxResolve(season = null, episode = null, cached = false).copy(fileIdx = 12),
+            cacheState = StreamDebridCacheState.NOT_CACHED,
+            name = "Movie 2160p REMUX"
+        ).copy(addonName = "AddonF")
+
+        val pool = listOf(
+            failed4k,
+            addonA1080,
+            addonF4kDebridUncached,
+            addonE4kP2p,
+            addonD4kUsenet,
+            addonC4kHttp,
+            addonB4kDebridCached
+        )
+
+        val tried = mutableSetOf<String>()
+        val order = listOf(addonB4kDebridCached, addonC4kHttp, addonD4kUsenet, addonE4kP2p, addonA1080)
+        for (expected in order) {
+            val pick = SourceFailoverSelection.selectNextByQualityAndTier(pool, failed4k, tried, null, null)
+            assertSame(expected, pick)
+            tried += listOfNotNull(
+                SourceFailoverSelection.failoverKey(expected),
+                SourceFailoverSelection.addressKey(expected.getStreamUrl()),
+                SourceFailoverSelection.debridKey(expected)
+            )
+        }
+        // Only uncached Debrid remains -> must return null so UI returns to source search window.
+        assertNull(SourceFailoverSelection.selectNextByQualityAndTier(pool, failed4k, tried, null, null))
+    }
+
+    @Test
+    fun inPlayerQuickSwitchPicksSameQualityOrLighterVersionWithoutUncachedDebrid() {
+        val current4kRemux = stream(
+            url = "https://debrid-a.example/4k-remux.mkv",
+            clientResolve = torboxResolve(season = null, episode = null).copy(fileIdx = 20),
+            cacheState = StreamDebridCacheState.CACHED,
+            name = "Movie 2160p REMUX"
+        ).copy(addonName = "AddonA")
+        val other4kRemux = stream(
+            url = "https://debrid-b.example/4k-remux.mkv",
+            clientResolve = torboxResolve(season = null, episode = null).copy(fileIdx = 21),
+            cacheState = StreamDebridCacheState.CACHED,
+            name = "Movie 2160p REMUX"
+        ).copy(addonName = "AddonB")
+        val lighter4kWebDl = stream(
+            url = "https://debrid-c.example/4k-webdl.mkv",
+            clientResolve = torboxResolve(season = null, episode = null).copy(fileIdx = 22),
+            cacheState = StreamDebridCacheState.CACHED,
+            name = "Movie 2160p WEB-DL"
+        ).copy(addonName = "AddonC")
+        val lighter1080p = stream(
+            url = "https://debrid-d.example/1080p.mkv",
+            clientResolve = torboxResolve(season = null, episode = null).copy(fileIdx = 23),
+            cacheState = StreamDebridCacheState.CACHED,
+            name = "Movie 1080p WEB-DL"
+        ).copy(addonName = "AddonD")
+        val uncached1080p = stream(
+            url = "https://debrid-e.example/uncached-1080p.mkv",
+            clientResolve = torboxResolve(season = null, episode = null, cached = false).copy(fileIdx = 24),
+            cacheState = StreamDebridCacheState.NOT_CACHED,
+            name = "Movie 1080p WEB-DL"
+        ).copy(addonName = "AddonE")
+
+        val pool = listOf(current4kRemux, uncached1080p, lighter1080p, lighter4kWebDl, other4kRemux)
+
+        // Same quality picks the other 4K Remux
+        assertSame(
+            other4kRemux,
+            SourceFailoverSelection.selectNextSameQualityInPlayer(pool, current4kRemux, emptySet(), null, null)
+        )
+        // Lighter version steps down from 4K Remux -> 4K WEB-DL (never uncached)
+        assertSame(
+            lighter4kWebDl,
+            SourceFailoverSelection.selectLighterVersionInPlayer(pool, current4kRemux, emptySet(), null, null)
+        )
+        // Stepping down again skips uncached 1080p and picks cached 1080p
+        val tried = listOfNotNull(
+            SourceFailoverSelection.failoverKey(lighter4kWebDl),
+            SourceFailoverSelection.addressKey(lighter4kWebDl.getStreamUrl()),
+            SourceFailoverSelection.debridKey(lighter4kWebDl)
+        ).toSet()
+        assertSame(
+            lighter1080p,
+            SourceFailoverSelection.selectLighterVersionInPlayer(pool, current4kRemux, tried, null, null)
+        )
+    }
 }

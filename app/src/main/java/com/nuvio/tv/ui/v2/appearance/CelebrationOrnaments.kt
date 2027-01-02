@@ -43,6 +43,142 @@ internal fun HomeCelebrationOrnaments(modifier: Modifier = Modifier) {
     SignatureFooter(edition, modifier)
 }
 
+/** Lightweight, zero-allocation top seasonal frame per celebration (Shield + Fire TV safe). */
+@Composable
+internal fun HomeCelebrationTopOrnaments(modifier: Modifier = Modifier) {
+    val edition = currentSignatureEdition() ?: return
+    val theme = SignatureEditions.themeOf(edition) ?: return
+    val colors = SeasonalIntroPolicy.colors(theme)
+    if (colors.isEmpty()) return
+    val primary = Color(colors[0])
+    val secondary = Color(colors.getOrElse(1) { colors[0] })
+    val tertiary = Color(colors.getOrElse(2) { colors[0] })
+    Canvas(modifier.fillMaxWidth().height(28.dp)) {
+        val w = size.width
+        val h = size.height
+        when (theme) {
+            "christmas" -> {
+                // Soft accumulated snow cornice along the top edge with warm fairy light accents
+                val snowPath = Path().apply {
+                    moveTo(0f, 0f)
+                    lineTo(w, 0f)
+                    lineTo(w, h * 0.58f)
+                    cubicTo(w * 0.85f, h * 0.88f, w * 0.72f, h * 0.30f, w * 0.56f, h * 0.55f)
+                    cubicTo(w * 0.40f, h * 0.80f, w * 0.24f, h * 0.28f, w * 0.12f, h * 0.62f)
+                    cubicTo(w * 0.05f, h * 0.76f, 0f, h * 0.50f, 0f, h * 0.50f)
+                    close()
+                }
+                drawPath(snowPath, Color(0xFFEAF4FF).copy(alpha = 0.24f))
+                drawPath(snowPath, Color(0xFFFFFFFF).copy(alpha = 0.34f), style = Stroke(width = 1.2.dp.toPx()))
+                val dots = floatArrayOf(0.08f, 0.22f, 0.38f, 0.62f, 0.78f, 0.92f)
+                dots.forEachIndexed { idx, frac ->
+                    val cx = w * frac
+                    val cy = h * (if (idx % 2 == 0) 0.42f else 0.30f)
+                    drawCircle(Color(0xFFFFE7A0).copy(alpha = 0.28f), 6.dp.toPx(), Offset(cx, cy))
+                    drawCircle(Color(0xFFFFF4CC).copy(alpha = 0.82f), 2.dp.toPx(), Offset(cx, cy))
+                }
+            }
+            "new_year" -> {
+                // Art-Deco champagne-gold double hairline + central diamond crest
+                val y1 = 4.dp.toPx()
+                val y2 = 8.dp.toPx()
+                drawLine(primary.copy(alpha = 0.45f), Offset(w * 0.06f, y1), Offset(w * 0.94f, y1), 1.dp.toPx())
+                drawLine(secondary.copy(alpha = 0.28f), Offset(w * 0.14f, y2), Offset(w * 0.86f, y2), 0.8.dp.toPx())
+                val cx = w * 0.5f
+                val d = Path().apply {
+                    moveTo(cx, 1.dp.toPx())
+                    lineTo(cx + 8.dp.toPx(), 7.dp.toPx())
+                    lineTo(cx, 13.dp.toPx())
+                    lineTo(cx - 8.dp.toPx(), 7.dp.toPx())
+                    close()
+                }
+                drawPath(d, secondary.copy(alpha = 0.65f), style = Stroke(width = 1.2.dp.toPx()))
+                drawCircle(primary.copy(alpha = 0.85f), 2.dp.toPx(), Offset(cx, 7.dp.toPx()))
+            }
+            "carnival_br" -> {
+                // Flowing serpentine ribbons on both upper corners
+                for (side in 0..1) {
+                    val startX = if (side == 0) 0f else w
+                    val dir = if (side == 0) 1f else -1f
+                    val ribbon1 = Path().apply {
+                        moveTo(startX, 4.dp.toPx())
+                        cubicTo(startX + dir * w * 0.08f, h * 0.85f, startX + dir * w * 0.16f, 2.dp.toPx(), startX + dir * w * 0.24f, h * 0.60f)
+                    }
+                    val ribbon2 = Path().apply {
+                        moveTo(startX, 10.dp.toPx())
+                        cubicTo(startX + dir * w * 0.06f, 2.dp.toPx(), startX + dir * w * 0.14f, h * 0.92f, startX + dir * w * 0.20f, h * 0.35f)
+                    }
+                    drawPath(ribbon1, primary.copy(alpha = 0.55f), style = Stroke(width = 2.dp.toPx()))
+                    drawPath(ribbon2, secondary.copy(alpha = 0.50f), style = Stroke(width = 1.6.dp.toPx()))
+                    drawCircle(tertiary.copy(alpha = 0.72f), 2.5.dp.toPx(), Offset(startX + dir * w * 0.24f, h * 0.60f))
+                }
+            }
+            "easter" -> {
+                // Soft pastel festoon arcs with pearlescent beads
+                val segs = 6
+                val step = w / segs
+                for (i in 0 until segs) {
+                    val x0 = i * step
+                    val x1 = x0 + step
+                    val arc = Path().apply {
+                        moveTo(x0, 2.dp.toPx())
+                        cubicTo(x0 + step * 0.33f, h * 0.65f, x0 + step * 0.67f, h * 0.65f, x1, 2.dp.toPx())
+                    }
+                    drawPath(arc, (if (i % 2 == 0) primary else secondary).copy(alpha = 0.38f), style = Stroke(width = 1.3.dp.toPx()))
+                    drawCircle(Color.White.copy(alpha = 0.55f), 2.dp.toPx(), Offset(x0 + step * 0.5f, h * 0.48f))
+                }
+            }
+            "festa_junina" -> {
+                // Pennant garland flags anchored cleanly at both top corners
+                for (side in 0..1) {
+                    val count = 6
+                    for (k in 0 until count) {
+                        val fx = if (side == 0) 20.dp.toPx() + k * 28.dp.toPx() else w - 20.dp.toPx() - k * 28.dp.toPx()
+                        val fy = 2.dp.toPx() + k * 1.5.dp.toPx()
+                        val fw = 9.dp.toPx()
+                        val fh = 15.dp.toPx()
+                        val flag = Path().apply {
+                            moveTo(fx - fw, fy)
+                            lineTo(fx + fw, fy)
+                            lineTo(fx + fw * 0.85f, fy + fh)
+                            lineTo(fx, fy + fh * 0.65f)
+                            lineTo(fx - fw * 0.85f, fy + fh)
+                            close()
+                        }
+                        drawPath(flag, (if (k % 2 == 0) primary else secondary).copy(alpha = 0.55f))
+                    }
+                }
+            }
+            "valentines_br" -> {
+                // Soft champagne & rose canopy line with subtle center sparkle
+                drawLine(primary.copy(alpha = 0.40f), Offset(w * 0.10f, 5.dp.toPx()), Offset(w * 0.90f, 5.dp.toPx()), 1.1.dp.toPx())
+                drawCircle(secondary.copy(alpha = 0.24f), 11.dp.toPx(), Offset(w * 0.5f, 5.dp.toPx()))
+                drawCircle(primary.copy(alpha = 0.78f), 2.5.dp.toPx(), Offset(w * 0.5f, 5.dp.toPx()))
+            }
+            "halloween" -> {
+                // Delicate corner spiderweb lines on upper corners
+                for (side in 0..1) {
+                    val ox = if (side == 0) 0f else w
+                    val dir = if (side == 0) 1f else -1f
+                    val rays = arrayOf(
+                        Offset(ox + dir * 72.dp.toPx(), 6.dp.toPx()),
+                        Offset(ox + dir * 56.dp.toPx(), 16.dp.toPx()),
+                        Offset(ox + dir * 32.dp.toPx(), 24.dp.toPx())
+                    )
+                    rays.forEach { end ->
+                        drawLine(secondary.copy(alpha = 0.36f), Offset(ox, 0f), end, 0.9.dp.toPx())
+                    }
+                    val web = Path().apply {
+                        moveTo(ox + dir * 48.dp.toPx(), 4.dp.toPx())
+                        cubicTo(ox + dir * 40.dp.toPx(), 12.dp.toPx(), ox + dir * 28.dp.toPx(), 16.dp.toPx(), ox + dir * 18.dp.toPx(), 20.dp.toPx())
+                    }
+                    drawPath(web, primary.copy(alpha = 0.35f), style = Stroke(width = 0.9.dp.toPx()))
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun CelebrationPreview(previewTheme: String? = null) {
     val theme = ScoutCelebrationPolicy.previewTheme(LocalDate.now(), previewTheme, SignatureEditions.themes)

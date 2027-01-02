@@ -253,7 +253,12 @@ internal fun V2PreferenceControls(initialFocusRequester: FocusRequester? = null)
                     V2AppearancePreferenceStore.update(context) { it.copy(celebrationMode = value) }
                 }
             )
-            var previewTheme by remember { mutableStateOf("") }
+            val initialPreviewTheme = remember {
+                com.nuvio.tv.core.scout.ScoutCelebrationPolicy.previewTheme(
+                    java.time.LocalDate.now(), null, com.nuvio.tv.ui.brand.SignatureEditions.themes
+                ) ?: "christmas"
+            }
+            var previewTheme by remember { mutableStateOf(initialPreviewTheme) }
             V2ChoiceRow(
                 title = stringResource(R.string.danplus_celebrations_preview_choose),
                 selected = previewTheme,
@@ -273,6 +278,7 @@ internal fun V2PreferenceControls(initialFocusRequester: FocusRequester? = null)
             val launchTest = com.nuvio.tv.ui.v2.appearance.LocalCelebrationTestLauncher.current
             val testTheme = com.nuvio.tv.core.scout.ScoutCelebrationPolicy.previewTheme(
                 java.time.LocalDate.now(), previewTheme.ifEmpty { null }, com.nuvio.tv.ui.brand.SignatureEditions.themes)
+                ?: previewTheme.ifEmpty { "christmas" }
             if (launchTest != null) {
                 SettingsActionRow(stringResource(R.string.signature_test_intro), null,
                     enabled = testTheme != null, onClick = {

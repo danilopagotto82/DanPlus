@@ -49,6 +49,9 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import com.nuvio.tv.core.ordemcerta.OcCardModel
+import com.nuvio.tv.core.ordemcerta.OcCharacterStats
+import com.nuvio.tv.core.ordemcerta.ocBuildIntroducingCharacters
+import com.nuvio.tv.core.ordemcerta.ocGroupJourneyChapters
 import com.nuvio.tv.core.ordemcerta.ocNeighbors
 import com.nuvio.tv.core.ordemcerta.ocFocusAfterUpdate
 import com.nuvio.tv.core.ordemcerta.ocShouldRestoreFocus
@@ -121,21 +124,31 @@ internal fun OcIsolatedRow(
     journeyControls: (@Composable () -> Unit)? = null,
     onLongSelect: ((OcCardModel) -> Unit)? = null,
     showHeading: Boolean = true,
-    headingSubtitle: String? = null
+    headingSubtitle: String? = null,
+    editorialPosterMenu: Boolean = false
 ) {
+    val chapters = remember(cards, watchedEntries, journeyStyle) {
+        if (journeyStyle) ocGroupJourneyChapters(cards, watchedEntries) else emptyList()
+    }
+    var selectedChapterIndex by remember(cards) { mutableStateOf<Int?>(null) }
+    val visibleCards = remember(cards, chapters, selectedChapterIndex, journeyStyle) {
+        if (journeyStyle && selectedChapterIndex != null) {
+            chapters.getOrNull(selectedChapterIndex!!)?.entries ?: cards
+        } else cards
+    }
     var focusId by remember { mutableStateOf<String?>(null) }
-    val selected = cards.firstOrNull { it.id == ocFocusAfterUpdate(cards,focusId ?: requestedFocusId) }
+    val selected = visibleCards.firstOrNull { it.id == ocFocusAfterUpdate(visibleCards, focusId ?: requestedFocusId) }
     var rowHasFocus by remember { mutableStateOf(false) }
     var reasonOverflow by remember(selected?.id, selected?.reason) { mutableStateOf(false) }
     val rowState = rememberLazyListState()
     val landscapeWidth = com.nuvio.tv.ui.v2.appearance.LocalUiScaleDecision.current
         .posterSizeDp(LocalOcHomePosterWidth.current).dp * 1.24f * 1.34f
     val focusRequester = remember { FocusRequester() }
-    val target = ocFocusAfterUpdate(cards,requestedFocusId)
+    val target = ocFocusAfterUpdate(visibleCards, requestedFocusId)
     var handledRequest by remember { mutableIntStateOf(focusRequestToken) }
-    LaunchedEffect(target, cards.map { it.id }, focusRequestToken, restoreFocus) {
-        if (restoreFocus && ocShouldRestoreFocus(target,focusId,focusRequestToken,handledRequest)) {
-            val index = cards.indexOfFirst { it.id == target }
+    LaunchedEffect(target, visibleCards.map { it.id }, focusRequestToken, restoreFocus) {
+        if (restoreFocus && ocShouldRestoreFocus(target, focusId, focusRequestToken, handledRequest)) {
+            val index = visibleCards.indexOfFirst { it.id == target }
             if (index >= 0) {
                 rowState.scrollToItem(index)
                 withFrameNanos { }
@@ -144,6 +157,37 @@ internal fun OcIsolatedRow(
         }
     }
     if (journeyStyle) OcLoadJourneyFacts(cards, selected)
+        val activeChapter = remember(chapters, selectedChapterIndex, selected) {
+            selectedChapterIndex?.let { chapters.getOrNull(it) }
+                ?: chapters.firstOrNull { ch -> selected != null && ch.entries.any { it.id == selected.id } }
+                ?: chapters.firstOrNull()
+        }
+        if (journeyStyle && activeChapter != null) OcLoadChapterCast(activeChapter.entries)
+        val chapterCastMap = if (journeyStyle) LocalOcChapterCast.current else null
+        val chapterCastSnapshot = chapterCastMap?.toMap().orEmpty()
+        val (introducingCharacters, characterStats) = remember(chapters, activeChapter, chapterCastSnapshot, watchedEntries, journeyStyle) {
+            if (!journeyStyle || activeChapter == null || chapterCastSnapshot.isEmpty()) {
+                emptyList<com.nuvio.tv.core.ordemcerta.OcChapterCharacter>() to null
+            } else {
+                val priorKeys = mutableSetOf<String>()
+                var totalMet = 0
+                var totalChars = 0
+                var activeList = emptyList<com.nuvio.tv.core.ordemcerta.OcChapterCharacter>()
+                for (chap in chapters) {
+                    val (list, stats) = ocBuildIntroducingCharacters(
+                        chapterEntries = chap.entries,
+                        creditsByEntryId = chapterCastSnapshot,
+                        watchedEntries = watchedEntries,
+                        alreadyIntroducedKeys = priorKeys
+                    )
+                    list.forEach { priorKeys.add(it.identityKey) }
+                    totalMet += stats.met
+                    totalChars += stats.total
+                    if (chap.id == activeChapter.id) activeList = list
+                }
+                activeList to OcCharacterStats(met = totalMet, total = totalChars).takeIf { it.total > 0 }
+            }
+        }
         val facts = if (journeyStyle) LocalOcHeroFacts.current else null
         val focusedFacts = selected?.let { facts?.get(it.id) }
         val durations by remember(facts) { derivedStateOf { facts?.mapNotNull { (id, value) -> value.minutes?.let { id to it } }?.toMap().orEmpty() } }
@@ -158,11 +202,11 @@ internal fun OcIsolatedRow(
                 if (backdrop != null && journeyHeroArtwork != null) journeyHeroArtwork(backdrop, Modifier.fillMaxSize(), false)
                 else if (backdrop != null && cardArtwork != null) cardArtwork(backdrop, false, Modifier.fillMaxSize())
                 else artwork(backdrop?.backdrop, Modifier.fillMaxSize())
-                // Balanced horizontal and vertical theme scrim so the backdrop stays clearly visible like Home.
+                // OC-P01: Extra directional scrim so bright/white backdrops (e.g. 007) keep crisp contrast behind text.
                 Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(
-                    listOf(Navy.copy(alpha = .86f), Navy.copy(alpha = .45f), Color.Transparent))))
+                    listOf(Navy.copy(alpha = .94f), Navy.copy(alpha = .72f), Navy.copy(alpha = .24f)))))
                 Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-                    listOf(Navy.copy(alpha = .35f), Color.Transparent, Navy.copy(alpha = .85f)))))
+                    listOf(Navy.copy(alpha = .55f), Color.Transparent, Navy.copy(alpha = .92f)))))
                 ModernHeroGradientLayer(Navy, { true }, modifier = Modifier.fillMaxSize())
             }
         }
@@ -222,32 +266,28 @@ internal fun OcIsolatedRow(
             }
                     journeyProgress?.let { progress ->
                     val remaining = remember(cards, durations, progress.watchedEntries) { ocRuntimeTotal(cards, durations, progress.watchedEntries) }
-                    Row(Modifier.align(Alignment.CenterHorizontally).fillMaxWidth(.80f).padding(horizontal = 30.dp).background(Color(0xCC111827), RoundedCornerShape(12.dp))
-                        .border(1.dp, Gold, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        val complete = progress.total > 0 && progress.completed == progress.total
-                        OcTrophy(complete)
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OcMetric("${progress.completed}/${progress.total}", "Assistidos", Modifier.weight(1f))
-                                    OcMetric(remaining?.let(::ocFormatMinutes) ?: "—",
-                                        "Restante", Modifier.weight(1f))
-                                    OcMetric(if (progress.total > 0) "${progress.completed * 100 / progress.total}%" else "—",
-                                        "Concluído", Modifier.weight(1f))
-                                }
-                                if (progress.total > 0) LinearProgressIndicator(
-                                    progress = { (progress.completed.toFloat() / progress.total).coerceIn(0f, 1f) },
-                                    modifier = Modifier.fillMaxWidth().height(5.dp), color = if (complete) Color(0xFF83DFA2) else Gold,
-                                    trackColor = Color(0xFF29374A))
-                            }
-                            if (progress.next != null) Card(onClick = onContinueJourney,
-                            scale = CardDefaults.scale(focusedScale = 1f, pressedScale = 1f),
-                            colors = CardDefaults.colors(containerColor = Surface, focusedContainerColor = Color(0xFF26334B)),
-                            border = CardDefaults.border(focusedBorder = Border(BorderStroke(2.dp, Gold)))) {
-                            Text("Continuar", Modifier.padding(8.dp), color = Color(0xFFF3E5AB),
-                                style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
+                    OcSignatureSegmentedProgressBar(
+                        cards = cards,
+                        progress = progress,
+                        remainingLabel = remaining?.let(::ocFormatMinutes),
+                        characterStats = characterStats,
+                        onContinueJourney = {
+                            selectedChapterIndex = null
+                            onContinueJourney()
+                        },
+                        modifier = Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .fillMaxWidth(.84f)
+                            .padding(horizontal = 24.dp)
+                    )
+                }
+                if (chapters.isNotEmpty()) {
+                    OcChapterOverviewStrip(
+                        chapters = chapters,
+                        selectedChapterIndex = selectedChapterIndex,
+                        onSelectChapter = { selectedChapterIndex = it },
+                        characters = introducingCharacters
+                    )
                 }
         } else if (showHero) Box(Modifier.fillMaxWidth().height(if (portrait) 174.dp else 210.dp)) {
             val backdropCard = selected ?: universeHeader
@@ -284,23 +324,33 @@ internal fun OcIsolatedRow(
             LazyRow(state = rowState, modifier = Modifier.onFocusChanged { rowHasFocus = it.hasFocus },
             contentPadding = if (journeyStyle) PaddingValues(start = 36.dp, end = 36.dp, top = 4.dp, bottom = 12.dp) else PaddingValues(0.dp),
             horizontalArrangement = Arrangement.spacedBy(if (journeyStyle) 10.dp else if (imageOnly) NuvioTheme.spacing.md else 12.dp)) {
-            items(cards, key = { it.id }) { item ->
+            items(visibleCards, key = { it.id }) { item ->
                 var focused by remember(item.id) { mutableStateOf(false) }
                 val featured = universeStyle && item.id == featuredJourneyId
+                val useEditorialPoster = imageOnly && editorialPosterMenu
+                val isUpNext = journeyStyle && item.id == journeyProgress?.next?.id
                 Card(
                     onClick = { onSelect(item) },
                     onLongClick = onLongSelect?.let { handler -> { handler(item) } },
-                    modifier = Modifier.width(if (journeyStyle) journeyPosterWidth else if (portrait) 150.dp else if (imageOnly) landscapeWidth else if (featured) 350.dp else if (universeStyle) 264.dp else 220.dp)
+                    modifier = Modifier.width(if (journeyStyle) journeyPosterWidth else if (useEditorialPoster) 146.dp else if (portrait) 150.dp else if (imageOnly) landscapeWidth else if (featured) 350.dp else if (universeStyle) 264.dp else 220.dp)
                         .then(if (imageOnly || journeyStyle) Modifier.semantics { contentDescription = item.title } else Modifier)
                         .then(if (item.id == target) Modifier.focusRequester(focusRequester) else Modifier)
                         .onFocusChanged { focused = it.isFocused; if (focused) { focusId = item.id; onFocused(item.id) } },
                     shape = CardDefaults.shape(RoundedCornerShape(12.dp)),
                     colors = CardDefaults.colors(containerColor = Surface, focusedContainerColor = Surface),
                     border = CardDefaults.border(
-                        border = Border(BorderStroke(if (featured) 2.dp else 1.dp, if (featured) Gold else Color(0xFF29374A)), shape = RoundedCornerShape(12.dp)),
+                        border = Border(BorderStroke(if (featured || isUpNext) 2.dp else 1.dp, if (isUpNext) Color(0xFF2DD4BF) else if (featured) Gold else Color(0xFF29374A)), shape = RoundedCornerShape(12.dp)),
                         focusedBorder = Border(BorderStroke(2.dp, Gold), shape = RoundedCornerShape(12.dp))),
                     scale = CardDefaults.scale(focusedScale = 1f, pressedScale = 1f)
                 ) {
+                    if (useEditorialPoster) {
+                        OcEditorialUniversePosterContent(
+                            card = item,
+                            metaLabel = cardLabels[item.id],
+                            focused = focused,
+                            cardArtwork = cardArtwork
+                        )
+                    } else {
                     Box(Modifier.fillMaxWidth().aspectRatio(if (portrait) 2f/3f else if (imageOnly) 1.77f else 16f/9f)) {
                         if (cardArtwork != null) cardArtwork(item, portrait, Modifier.fillMaxSize())
                         else artwork(if (portrait) item.poster else item.backdrop,Modifier.fillMaxSize())
@@ -316,6 +366,15 @@ internal fun OcIsolatedRow(
                             Text(p.toString(),Modifier.align(Alignment.TopStart).background(Navy).padding(6.dp),
                                 color = Gold,style = MaterialTheme.typography.titleMedium)
                         }
+                        if (isUpNext) {
+                            OcUpNextBadge(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(bottom = 6.dp)
+                                    .zIndex(2f)
+                            )
+                        }
+                    }
                     }
                     if (imageOnly && portrait) {
                         Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
@@ -391,7 +450,7 @@ private fun OcMetric(value: String, label: String, modifier: Modifier = Modifier
     }
 
     @Composable
-    private fun OcEditorialMark(modifier: Modifier = Modifier) {
+    internal fun OcEditorialMark(modifier: Modifier = Modifier) {
     Canvas(modifier) {
         val colors = listOf(Color(0xFF997022), Gold, Color(0xFFF3E5AB))
         colors.forEachIndexed { i, tint ->
@@ -462,11 +521,32 @@ internal fun OcSignatureShelfBrowser(
     onChooseMainJourney: (() -> Unit)? = null
 ) {
     var query by remember { mutableStateOf("") }
-    val shownShelves = remember(shelves, query, visibleJourneyNames, menu) {
-        if (menu) ocFilterMenuShelves(shelves, query, visibleJourneyNames) else shelves
+    var editorialPosterMode by remember { mutableStateOf(true) }
+    val universeStyle = !menu && universeHeader != null
+    val shownShelves = remember(shelves, query, visibleJourneyNames, menu, universeStyle, chosenJourneyId, completeJourneyId, primaryJourneyId) {
+        val base = if (menu) ocFilterMenuShelves(shelves, query, visibleJourneyNames) else shelves
+        if (universeStyle && base.size > 1) {
+            val allCards = base.flatMap { it.cards }.distinctBy { it.id }
+            val leadId = chosenJourneyId?.takeIf { id -> allCards.any { it.id == id } }
+                ?: completeJourneyId?.takeIf { id -> allCards.any { it.id == id } }
+                ?: primaryJourneyId?.takeIf { id -> allCards.any { it.id == id } }
+                ?: base.firstOrNull { it.id == "main" }?.cards?.firstOrNull()?.id
+            val ordered = if (leadId != null) {
+                allCards.filter { it.id == leadId } + allCards.filter { it.id != leadId }
+            } else allCards
+            listOf(
+                base.first().copy(
+                    id = "main",
+                    title = "Escolha sua jornada",
+                    subtitle = base.firstOrNull { !it.subtitle.isNullOrBlank() }?.subtitle,
+                    cards = ordered
+                )
+            )
+        } else {
+            base
+        }
     }
     val cards = remember(shownShelves) { shownShelves.flatMap { it.cards } }
-    val universeStyle = !menu && universeHeader != null
     val featuredJourneyId = chosenJourneyId?.takeIf { id -> cards.any { it.id == id } }
         ?: completeJourneyId?.takeIf { id -> cards.any { it.id == id } }
         ?: primaryJourneyId?.takeIf { id -> cards.any { it.id == id } }
@@ -485,8 +565,8 @@ internal fun OcSignatureShelfBrowser(
     } else null
     val selected = if (universeStyle) previewJourney ?: universeHeader else focusedCard
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-    LaunchedEffect(shelves, initial, focusRequestToken) {
-        val index = shelves.indexOfFirst { shelf -> shelf.cards.any { it.id == initial } }
+    LaunchedEffect(shownShelves, initial, focusRequestToken) {
+        val index = shownShelves.indexOfFirst { shelf -> shelf.cards.any { it.id == initial } }
         if (index >= 0) listState.scrollToItem(index)
     }
     LaunchedEffect(query) {
@@ -554,8 +634,19 @@ internal fun OcSignatureShelfBrowser(
                     Text(selected?.reason ?: subtitle, modifier = Modifier.weight(1f, fill = false), color = Color.White,
                         style = MaterialTheme.typography.bodyMedium, maxLines = if (compactHero) 2 else 3,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    if (selected != null && onChooseCover != null) androidx.tv.material3.Button(
-                        onClick = { onChooseCover(selected.id) }) { Text("Escolher filme de capa") }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        androidx.tv.material3.Button(
+                            onClick = { editorialPosterMode = !editorialPosterMode }
+                        ) {
+                            Text(if (editorialPosterMode) "Capa Editorial ✓" else "Clássico ✓")
+                        }
+                        if (selected != null && onChooseCover != null) androidx.tv.material3.Button(
+                            onClick = { onChooseCover(selected.id) }
+                        ) { Text("Escolher filme de capa") }
+                    }
                 }
                 if (connectionStatus != null) Box(Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 36.dp)) {
                     OcConnectionBadge(connectionStatus, true, false)
@@ -608,8 +699,15 @@ internal fun OcSignatureShelfBrowser(
                                 cardLabels[card.id]?.split(" · ", "  ·  ")?.filter { it.isNotBlank() }?.forEach { OcJourneyBadge(it.trim(), false) }
                             }
                         }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        previewJourney?.let { card ->
+                            androidx.tv.material3.Button(onClick = { onSelect(card) }) {
+                                Text("▶ Começar")
+                            }
+                        }
                         if (onChooseMainJourney != null) androidx.tv.material3.Button(onClick = onChooseMainJourney) {
-                        Text("Escolher jornada principal")
+                            Text("Escolher jornada principal")
+                        }
                     }
                     editorialDefaultLabel?.takeIf { previewJourney != null && previewJourney.id == editorialDefaultJourneyId && it != previewJourney.title }?.let {
                         Text(it, color = Color(0xFFF3E5AB), style = MaterialTheme.typography.labelMedium, maxLines = 2)
@@ -648,6 +746,7 @@ internal fun OcSignatureShelfBrowser(
         val mainShelf = shownShelves.firstOrNull()?.takeIf { universeStyle && it.id == "main" }
         val mainLabel = mainShelf?.let { shelf ->
             when {
+                shelf.title == "Escolha sua jornada" -> "Escolha sua jornada"
                 chosenJourneyId != null && chosenJourneyId != completeJourneyId -> "Minha jornada principal"
                 shelf.cards.any { it.id == completeJourneyId } ->
                     if (shelf.cards.size == 1) "Ordem completa" else "Ordem completa e principais"
@@ -705,7 +804,8 @@ internal fun OcSignatureShelfBrowser(
                     universeStyle = universeStyle, featuredJourneyId = featuredJourneyId, completeJourneyId = completeJourneyId,
                     chosenJourneyId = chosenJourneyId,
                     showHeading = shelf.id != mainShelf?.id, headingSubtitle = shelf.subtitle,
-                    onLongSelect = onChooseCover?.let { choose -> { card -> choose(card.id) } })
+                    onLongSelect = onChooseCover?.let { choose -> { card -> choose(card.id) } },
+                    editorialPosterMenu = menu && editorialPosterMode)
             }
             if (menu && menuAttribution != null) item {
                 var credits by remember { mutableStateOf(false) }

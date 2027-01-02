@@ -476,6 +476,7 @@ fun PlayerScreen(
         }
     }
 
+    var lastPlayerBackPressMs by remember { mutableStateOf(0L) }
     val handleBackPress = handleBackPress@{
         if (externalHandoffInProgress) return@handleBackPress
         if (viewModel.cancelSeekSettle()) return@handleBackPress
@@ -546,7 +547,23 @@ fun PlayerScreen(
         } else if (uiState.discExtraId != null) {
             viewModel.onEvent(PlayerEvent.OnReturnFromDiscExtra)
         } else {
-            exitPlayer()
+            val nowMs = android.os.SystemClock.elapsedRealtime()
+            val shouldExit = com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.shouldExitOnBackPress(
+                doubleBackEnabled = viewModel.controller.doubleBackToExitPlayer,
+                lastBackPressElapsedMs = lastPlayerBackPressMs,
+                nowElapsedMs = nowMs
+            )
+            if (shouldExit) {
+                lastPlayerBackPressMs = 0L
+                exitPlayer()
+            } else {
+                lastPlayerBackPressMs = nowMs
+                android.widget.Toast.makeText(
+                    context,
+                    "Pressione Voltar novamente para sair",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
+            }
         }
     }
 
@@ -1437,13 +1454,18 @@ fun PlayerScreen(
                     if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
                         when (subtitleDelayFocusTarget) {
                             SubtitleDelayFocusTarget.SLIDER -> {
+                                val delayStepMs = if (keyEvent.nativeKeyEvent.repeatCount == 0) {
+                                    SUBTITLE_DELAY_FINE_STEP_MS
+                                } else {
+                                    SUBTITLE_DELAY_STEP_MS
+                                }
                                 when (keyEvent.nativeKeyEvent.keyCode) {
                                     KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                        viewModel.onEvent(PlayerEvent.OnAdjustSubtitleDelay(-SUBTITLE_DELAY_STEP_MS))
+                                        viewModel.onEvent(PlayerEvent.OnAdjustSubtitleDelay(-delayStepMs))
                                         return@onKeyEvent true
                                     }
                                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                        viewModel.onEvent(PlayerEvent.OnAdjustSubtitleDelay(SUBTITLE_DELAY_STEP_MS))
+                                        viewModel.onEvent(PlayerEvent.OnAdjustSubtitleDelay(delayStepMs))
                                         return@onKeyEvent true
                                     }
                                     KeyEvent.KEYCODE_DPAD_DOWN -> {
@@ -2997,6 +3019,8 @@ fun PlayerScreen(
                 isLoadingAddons = uiState.isLoadingAddonSubtitles,
                 useLibass = uiState.useLibass,
                 isUsingMpv = uiState.internalPlayerEngine == InternalPlayerEngine.MVP_PLAYER,
+                aiSubtitleTranslating = uiState.aiSubtitleTranslating,
+                aiSubtitleStatus = uiState.aiSubtitleStatus,
                 onInternalTrackSelected = { viewModel.onEvent(PlayerEvent.OnSelectSubtitleTrack(it)) },
                 onAddonSubtitleSelected = { viewModel.onEvent(PlayerEvent.OnSelectAddonSubtitle(it)) },
                 onDisableSubtitles = { viewModel.onEvent(PlayerEvent.OnDisableSubtitles) },

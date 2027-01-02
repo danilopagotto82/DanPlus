@@ -643,7 +643,8 @@ internal fun PlayerRuntimeController.retryCurrentStreamWithoutNativeFel(fromPosi
 internal fun PlayerRuntimeController.scheduleOwnedPlaybackRecovery(
     positionMs: Long,
     delayMs: Long,
-    awaitOutputFor: Int? = null
+    awaitOutputFor: Int? = null,
+    restoreLiveSelection: Boolean = false
 ) {
     val url = currentStreamUrl
     val headers = currentHeaders.toMap()
@@ -653,7 +654,25 @@ internal fun PlayerRuntimeController.scheduleOwnedPlaybackRecovery(
     val position = _uiState.value.pendingSeekPosition ?: positionMs.coerceAtLeast(0L)
     // The track that plays is kept: a restored choice is cleared once it matched, so it is not always remembered.
     val playingAudio = _uiState.value.audioTracks.firstOrNull { it.isSelected }
-    val preference = (rememberedTrackPreference ?: persistedTrackPreference).let { base ->
+    val trackSnapshot = if (restoreLiveSelection) {
+        val state = _uiState.value
+        val addon = state.selectedAddonSubtitle
+        val embedded = state.subtitleTracks.getOrNull(state.selectedSubtitleTrackIndex)
+        val saved = currentTrackPreferenceForPersistence()
+        val activeSubtitle = when {
+            addon != null -> PlayerRuntimeController.RememberedSubtitleSelection.Addon(
+                addon.id, addon.url, PlayerSubtitleUtils.normalizeLanguageCode(addon.lang), addon.addonName
+            )
+            embedded != null -> PlayerRuntimeController.RememberedSubtitleSelection.Internal(
+                PlayerRuntimeController.RememberedTrackSelection(
+                    embedded.language, embedded.name, embedded.trackId, isForcedHint = embedded.isForced
+                )
+            )
+            else -> PlayerRuntimeController.RememberedSubtitleSelection.Disabled
+        }
+        saved.copy(subtitle = activeSubtitle)
+    } else rememberedTrackPreference ?: persistedTrackPreference
+    val preference = trackSnapshot.let { base ->
         if (playingAudio == null) base else (base ?: currentTrackPreferenceForPersistence()).copy(
             audio = PlayerRuntimeController.RememberedTrackSelection(
                 language = playingAudio.language,
@@ -672,6 +691,12 @@ internal fun PlayerRuntimeController.scheduleOwnedPlaybackRecovery(
     val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
         kotlinx.coroutines.yield()
         if (!playbackRecoveryGate.isCurrent(generation, url, headers)) return@launch
+        if (restoreLiveSelection && (pausedByUser || isInBackground || _exoPlayer?.playWhenReady != true ||
+                _exoPlayer?.playbackState != Player.STATE_BUFFERING || _uiState.value.pendingSeekPosition != null)) {
+            playbackRecoveryJob = null
+            _uiState.update { it.copy(showLoadingOverlay = false) }
+            return@launch
+        }
         releasePlayer(flushPlaybackState = false, preserveRecovery = true)
         delay(delayMs)
         if (!playbackRecoveryGate.isCurrent(generation, url, headers) || currentStreamUrl != url || currentHeaders != headers) return@launch

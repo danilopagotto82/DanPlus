@@ -631,6 +631,7 @@ class PlayerRuntimeController internal constructor(
     internal var automaticSubtitleSyncJob: Job? = null // AutoSync hook
     /** mpv: the add-on subtitle download and sub-add in flight, which AutoSync lets land first. */
     internal var mpvAddonSubtitleSelectionJob: Job? = null // AutoSync hook
+    internal var aiSubtitleTranslationJob: Job? = null
     /** ExoPlayer sidecar path: external addon cues without setMediaSource (preserves buffer). */
     internal var sidecarSubtitleJob: Job? = null
     internal var sidecarGenerationCounter: Long = 0L // AutoSync hook
@@ -789,6 +790,10 @@ class PlayerRuntimeController internal constructor(
     internal var pausedFromOutside: Boolean = false
     internal val onSessionPlayPause: (Boolean) -> Unit = { playing -> pausedFromOutside = !playing }
     internal var releaseDecoderOnBackground: Boolean = false
+    internal var nightModeLfeReduction: Boolean = false
+    internal var resumeRewindSeconds: Int = 0
+    internal var doubleBackToExitPlayer: Boolean = false
+    internal var lastPausedAtElapsedMs: Long = 0L
     internal var pendingBackgroundCrashRecovery: Boolean = false
     internal var backgroundCrashSavedPositionMs: Long = 0L
 
@@ -1209,6 +1214,9 @@ class PlayerRuntimeController internal constructor(
         observeDeviceLocalTransparentLetterbox()
         observeDeviceLocalTunneledSurfaceFill()
         observeDeviceLocalReleaseDecoderOnBackground()
+        observeDeviceLocalNightModeLfeReduction()
+        observeDeviceLocalResumeRewindSeconds()
+        observeDeviceLocalDoubleBackToExitPlayer()
         observeStreamDelayTrackSelection()
     }
 
@@ -1271,6 +1279,7 @@ class PlayerRuntimeController internal constructor(
         startupLoadingReportJob?.cancel()
         vodTelemetryJob?.cancel()
         mediaSourceFactory.shutdown()
+        com.nuvio.tv.core.image.PictureMemoryRelease.releaseAfterPlayback(context)
         sourceChipErrorDismissJob?.cancel()
         sourceStreamsScope?.cancel()
         sourceStreamsScope = null

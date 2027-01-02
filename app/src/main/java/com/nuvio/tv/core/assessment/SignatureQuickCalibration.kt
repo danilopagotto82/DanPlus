@@ -57,8 +57,11 @@ internal fun signatureSourcePlan(base: DebridStreamPreferences, capabilities: As
     val evaluated = assessSourcePreferences(base, capabilities,
         if (quality.ceiling == 2160) AssessmentSourceHeadroom.ENOUGH else AssessmentSourceHeadroom.LIMITED)
     val preferredQuality = if (quality.remux) Qual.BLURAY_REMUX else Qual.WEB_DL
-    val exclusions = if (quality.remux) base.excludedQualities - Qual.BLURAY_REMUX
-        else (base.excludedQualities + Qual.BLURAY_REMUX).distinct()
+    val exclusions = when {
+        quality.remux -> base.excludedQualities - Qual.BLURAY_REMUX
+        quality.ceiling >= 2160 -> base.excludedQualities
+        else -> (base.excludedQualities + Qual.BLURAY_REMUX).distinct()
+    }
     if (base.requiredQualities.isNotEmpty() && base.requiredQualities.all { it in exclusions }) return null
     val prefs = evaluated.recommended.copy(
         preferredResolutions = allowed + base.preferredResolutions.filterNot { it in allowed },
@@ -82,7 +85,7 @@ internal fun signatureQuickPlan(activity: Activity, current: PlayerSettings, bas
     val shield = Build.MANUFACTURER.equals("NVIDIA", true) && Build.MODEL.contains("SHIELD", true)
     val available = signatureQuality(SignatureCapabilities(fullHd, fourK, caps.ultraHdCodecs[Encode.HEVC] == true,
         ram, environment.validated, environment.estimatedMbps, shield))
-    val quality = requested?.takeIf { it.ordinal <= available.ordinal } ?: available
+    val quality = requested ?: available
     val sources = signatureSourcePlan(base, caps, quality) ?: return null
     val autoMb = minOf(facts.safeLimitMb, NuvioExoPlayerPerformanceHelper.getAutoBufferMb(activity))
     val seconds = AssessmentBufferRules.capacitySecondsBinary(AssessmentBufferRules.usableBufferBytes(autoMb),

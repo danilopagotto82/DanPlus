@@ -128,10 +128,10 @@ internal class BdavTrueHdReader(
             // Each access unit starts with a check nibble and its length in 16-bit words.
             val unitLength = (((packet[position].toInt() and 0x0F) shl 8) or (packet[position + 1].toInt() and 0xFF)) * 2
             if (unitLength < 4 || position + unitLength > packetLength) break
-            if (isMajorSync(packet, position, unitLength)) onMajorSync(position)
+            if (isMajorSync(packet, position, unitLength)) onMajorSync(position, unitLength)
             if (synced && unitTimeUs != C.TIME_UNSET) {
                 appendToChunk(position, unitLength, unitTimeUs)
-                if (chunkUnits == Ac3Util.TRUEHD_RECHUNK_SAMPLE_COUNT) flushChunk()
+                if (chunkUnits == Ac3Util.TRUEHD_RECHUNK_SAMPLE_COUNT || chunkLength >= MAX_TRUEHD_CHUNK_BYTES) flushChunk()
             }
             if (unitTimeUs != C.TIME_UNSET && unitDurationUs > 0) unitTimeUs += unitDurationUs
             position += unitLength
@@ -139,7 +139,11 @@ internal class BdavTrueHdReader(
         nextUnitTimeUs = unitTimeUs
     }
 
-    private fun onMajorSync(position: Int) {
+    private fun onMajorSync(position: Int, unitLength: Int) {
+        if (unitLength < Ac3Util.TRUEHD_SYNCFRAME_PREFIX_LENGTH ||
+            position + Ac3Util.TRUEHD_SYNCFRAME_PREFIX_LENGTH > packetLength ||
+            position + Ac3Util.TRUEHD_SYNCFRAME_PREFIX_LENGTH > packet.size
+        ) return
         if (!formatEmitted) {
             val info = parseMajorSync(packet, position) ?: return
             sampleRate = info.sampleRate
@@ -156,7 +160,9 @@ internal class BdavTrueHdReader(
             )
             formatEmitted = true
         }
-        val samples = Ac3Util.parseTrueHdSyncframeAudioSampleCount(packet.copyOfRange(position, position + Ac3Util.TRUEHD_SYNCFRAME_PREFIX_LENGTH))
+        val samples = Ac3Util.parseTrueHdSyncframeAudioSampleCount(
+            packet.copyOfRange(position, position + Ac3Util.TRUEHD_SYNCFRAME_PREFIX_LENGTH)
+        )
         if (samples > 0 && sampleRate > 0) unitDurationUs = samples * C.MICROS_PER_SECOND / sampleRate
         synced = true
     }
@@ -187,6 +193,9 @@ internal class BdavTrueHdReader(
     data class MajorSyncInfo(val sampleRate: Int, val channelCount: Int)
 
     companion object {
+        /** Upper cap on a single rechunked TrueHD sample to protect 32-bit native decoders from malformed PES bursts. */
+        private const val MAX_TRUEHD_CHUNK_BYTES = 256 * 1024
+
         /** Channels each bit of a TrueHD channel arrangement adds, lowest bit first (as FFmpeg's mlp_parse). */
         private val CHANNELS_PER_BIT = intArrayOf(2, 1, 1, 2, 2, 2, 2, 1, 1, 2, 2, 1, 1)
 

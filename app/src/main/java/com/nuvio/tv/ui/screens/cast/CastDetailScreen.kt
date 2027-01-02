@@ -189,9 +189,22 @@ private fun CastDetailContent(
     val backgroundColor = NuvioTheme.colors.Background
     val accentColor = NuvioTheme.colors.Secondary
 
-    var showSeries by rememberSaveable(person.tmdbId) { mutableStateOf(person.movieCredits.isEmpty()) }
-    val credits = remember(person, showSeries) {
-        (if (showSeries) person.tvCredits else person.movieCredits).distinctBy { it.id }
+    var creditFilter by rememberSaveable(person.tmdbId) {
+        mutableStateOf(
+            when {
+                person.movieCredits.isNotEmpty() && person.tvCredits.isNotEmpty() -> CastCreditFilter.ALL
+                person.movieCredits.isEmpty() -> CastCreditFilter.SERIES
+                else -> CastCreditFilter.MOVIES
+            }
+        )
+    }
+    val credits = remember(person, creditFilter) {
+        val raw = when (creditFilter) {
+            CastCreditFilter.ALL -> person.movieCredits + person.tvCredits
+            CastCreditFilter.MOVIES -> person.movieCredits
+            CastCreditFilter.SERIES -> person.tvCredits
+        }
+        raw.distinctBy { it.id }
             .sortedByDescending { releaseYearSortKey(it.releaseInfo) }
     }
 
@@ -280,10 +293,13 @@ private fun CastDetailContent(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 com.nuvio.tv.ui.screens.scout.ScoutChip(
-                                    stringResource(R.string.e05_cast_films), { showSeries = false }, on = !showSeries
+                                    "Todos", { creditFilter = CastCreditFilter.ALL }, on = creditFilter == CastCreditFilter.ALL
                                 )
                                 com.nuvio.tv.ui.screens.scout.ScoutChip(
-                                    stringResource(R.string.e05_cast_series), { showSeries = true }, on = showSeries
+                                    stringResource(R.string.e05_cast_films), { creditFilter = CastCreditFilter.MOVIES }, on = creditFilter == CastCreditFilter.MOVIES
+                                )
+                                com.nuvio.tv.ui.screens.scout.ScoutChip(
+                                    stringResource(R.string.e05_cast_series), { creditFilter = CastCreditFilter.SERIES }, on = creditFilter == CastCreditFilter.SERIES
                                 )
                             }
                         }

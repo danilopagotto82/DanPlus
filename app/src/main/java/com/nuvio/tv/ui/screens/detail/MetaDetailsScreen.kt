@@ -524,6 +524,8 @@ fun MetaDetailsScreen(
     }
     val heroSourceSignal = viewModel.heroSourceSignal.collectAsStateWithLifecycle()
     val heroSourceLineEnabled by viewModel.heroSourceLineEnabled.collectAsStateWithLifecycle()
+    val suppressTrueHdOnlyAtmos by viewModel.suppressTrueHdOnlyAtmos.collectAsStateWithLifecycle()
+    val permanentPlaybackLanguage by viewModel.permanentPlaybackLanguage.collectAsStateWithLifecycle()
     val posterCardCornerRadiusDp by viewModel.posterCardCornerRadiusDp.collectAsStateWithLifecycle()
     LaunchedEffect(viewModel, uiState.heroPresentationToken, drawnHeroToken, settledBackdropUrl, detailBackdrop.url) {
         if (uiState.heroPresentationToken > 0 && drawnHeroToken == uiState.heroPresentationToken &&
@@ -990,6 +992,10 @@ fun MetaDetailsScreen(
                     onLoadRatingSeason = viewModel::loadEpisodeRatingsSeason,
                     heroSourceSignal = heroSourceSignal,
                     heroSourceLineEnabled = heroSourceLineEnabled,
+                    suppressTrueHdOnlyAtmos = suppressTrueHdOnlyAtmos,
+                    permanentPlaybackLanguage = permanentPlaybackLanguage,
+                    onPlayWithOneShotLanguage = viewModel::setOneShotPlaybackLanguage,
+                    onResetPermanentLanguageToAsk = viewModel::resetPermanentPlaybackLanguageToAsk,
                     mdbListRatingOrder = uiState.mdbListRatingOrder,
                     shouldShowCommentsSection = uiState.shouldShowCommentsSection,
                     selectedComment = uiState.selectedComment,
@@ -1360,6 +1366,10 @@ private fun MetaDetailsContent(
     onLoadRatingSeason: suspend (Int) -> Unit,
     heroSourceSignal: State<com.nuvio.tv.core.stream.SourcePrefetchSignal?>,
     heroSourceLineEnabled: Boolean = false,
+    suppressTrueHdOnlyAtmos: Boolean = false,
+    permanentPlaybackLanguage: String = com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_ASK,
+    onPlayWithOneShotLanguage: (String) -> Unit = {},
+    onResetPermanentLanguageToAsk: () -> Unit = {},
     mdbListRatingOrder: List<String> = com.nuvio.tv.domain.model.MDBListSettings.DEFAULT_RATING_ORDER,
     shouldShowCommentsSection: Boolean,
     selectedComment: TmdbReview?,
@@ -2260,7 +2270,11 @@ private fun MetaDetailsContent(
         } else {
             castTabFocusRequester
         }
+    val hasConfirmedLists = secondaryReady &&
+        (confirmedLists.value.isNotEmpty() || confirmedPersonalCollections.value.isNotEmpty())
+    val confirmedListsFocusRequester = remember { FocusRequester() }
     val episodesDownFocusRequester = when {
+        hasConfirmedLists -> confirmedListsFocusRequester
         hasVisiblePeopleTabs -> activePeopleTabFocusRequester
         activePeopleTab == PeopleSectionTab.RATINGS -> ratingsContentFocusRequester
         else -> null
@@ -2286,6 +2300,7 @@ private fun MetaDetailsContent(
     val commentsUpFocusRequester = when {
         splitCollectionVisible -> collectionSectionFocusRequester
         hasVisiblePeopleSection -> activePeopleSectionRequester
+        hasConfirmedLists -> confirmedListsFocusRequester
         isSeries -> seasonDownFocusRequester ?: heroPlayFocusRequester
         else -> heroPlayFocusRequester
     }
@@ -2719,6 +2734,7 @@ private fun MetaDetailsContent(
                                 name == "season_tabs" -> selectedSeasonFocusRequester
                                 name.startsWith("episodes_") ->
                                     seasonDownFocusRequester ?: selectedSeasonFocusRequester
+                                name == "confirmed_lists" -> confirmedListsFocusRequester
                                 name == "cast_more_like_tabs" -> activePeopleTabFocusRequester
                                 name == "cast_or_more_like" -> when (activePeopleTab) {
                                     PeopleSectionTab.CAST -> castSectionFocusRequester
@@ -2796,6 +2812,7 @@ private fun MetaDetailsContent(
                         mdbListRatingOrder = mdbListRatingOrder,
                         sourceSignal = heroSourceSignal.value,
                         sourceLineEnabled = heroSourceLineEnabled,
+                        suppressTrueHdOnlyAtmos = suppressTrueHdOnlyAtmos,
                         hideMetaInfoImdb = !showStandardOverallRatings,
                         tmdbRating = ratings.tmdb.takeIf { showStandardOverallRatings },
                         showFullReleaseDate = showFullReleaseDate,
@@ -2997,10 +3014,16 @@ private fun MetaDetailsContent(
                     }
                 }
 
-                if (secondaryReady && (confirmedLists.value.isNotEmpty() || confirmedPersonalCollections.value.isNotEmpty())) {
+                if (hasConfirmedLists) {
                     detailSection(key = "confirmed_lists", contentType = "confirmed_lists", immediate = revealSecondaryImmediately) {
-                        ConfirmedListBadges(confirmedLists.value, confirmedPersonalCollections.value, resolvePersonalCollection,
-                            revalidateDetailList, onNavigateToDetail)
+                        ConfirmedListBadges(
+                            lists = confirmedLists.value,
+                            personal = confirmedPersonalCollections.value,
+                            resolve = resolvePersonalCollection,
+                            revalidate = revalidateDetailList,
+                            onOpenTitle = onNavigateToDetail,
+                            firstChipFocusRequester = confirmedListsFocusRequester
+                        )
                     }
                 }
 
@@ -3018,7 +3041,11 @@ private fun MetaDetailsContent(
                                 activeTab = activePeopleTab,
                                 tabs = visiblePeopleTabItems,
                                 tabsCanFocus = pendingRestoreType != RestoreTarget.COMPANY_OR_NETWORK,
-                                upFocusRequester = seasonDownFocusRequester ?: heroPlayFocusRequester,
+                                upFocusRequester = if (hasConfirmedLists) {
+                                    confirmedListsFocusRequester
+                                } else {
+                                    seasonDownFocusRequester ?: heroPlayFocusRequester
+                                },
                                 contentFocusRequester = when (activePeopleTab) {
                                     PeopleSectionTab.CAST -> castSectionFocusRequester
                                     PeopleSectionTab.MORE_LIKE_THIS -> moreLikeSectionFocusRequester
@@ -3549,6 +3576,7 @@ private fun MetaDetailsContent(
         }
 
         if (showHeroPlayOptionsDialog && isPlayEnabled) {
+            val alternateLang = com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.alternatePermanentLanguage(permanentPlaybackLanguage)
             PlayManualOverrideDialog(
                 title = meta.name,
                 subtitle = nextToWatch?.displayText ?: stringResource(R.string.hero_play),
@@ -3562,6 +3590,23 @@ private fun MetaDetailsContent(
                 onStartFromBeginning = {
                     showHeroPlayOptionsDialog = false
                     heroPlayStartFromBeginningClick()
+                },
+                alternateLanguageLabel = when (alternateLang) {
+                    com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_DUBBED ->
+                        "Assistir Dublado desta vez"
+                    com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_SUBTITLED ->
+                        "Assistir Legendado desta vez"
+                    else -> null
+                },
+                onPlayAlternateLanguage = {
+                    showHeroPlayOptionsDialog = false
+                    alternateLang?.let { onPlayWithOneShotLanguage(it) }
+                    heroPlayClick()
+                },
+                showResetAskLanguage = permanentPlaybackLanguage != com.nuvio.tv.data.local.DeviceLocalPlayerPreferences.PERMANENT_LANGUAGE_ASK,
+                onResetAskLanguage = {
+                    showHeroPlayOptionsDialog = false
+                    onResetPermanentLanguageToAsk()
                 }
             )
         }
@@ -3774,7 +3819,11 @@ private fun PlayManualOverrideDialog(
     showPlayManually: Boolean = true,
     onPlayManually: () -> Unit,
     showStartFromBeginning: Boolean = false,
-    onStartFromBeginning: () -> Unit = {}
+    onStartFromBeginning: () -> Unit = {},
+    alternateLanguageLabel: String? = null,
+    onPlayAlternateLanguage: () -> Unit = {},
+    showResetAskLanguage: Boolean = false,
+    onResetAskLanguage: () -> Unit = {}
 ) {
     val primaryFocusRequester = remember { FocusRequester() }
 
@@ -3800,6 +3849,21 @@ private fun PlayManualOverrideDialog(
                 label = stringResource(R.string.cw_action_start_from_beginning),
                 onClick = onStartFromBeginning,
                 focusRequester = if (!showPlayManually) primaryFocusRequester else null
+            )
+        }
+
+        if (alternateLanguageLabel != null) {
+            PanelActionRow(
+                label = alternateLanguageLabel,
+                onClick = onPlayAlternateLanguage,
+                focusRequester = if (!showPlayManually && !showStartFromBeginning) primaryFocusRequester else null
+            )
+        }
+
+        if (showResetAskLanguage) {
+            PanelActionRow(
+                label = "Voltar a perguntar idioma sempre",
+                onClick = onResetAskLanguage
             )
         }
     }
@@ -4106,7 +4170,8 @@ private fun ConfirmedListBadges(lists: List<com.nuvio.tv.domain.repository.Confi
     personal: List<com.nuvio.tv.ui.screens.collection.ConfirmedPersonalCollectionBadge>,
     resolve: suspend (com.nuvio.tv.ui.screens.collection.ConfirmedPersonalCollectionBadge) -> com.nuvio.tv.ui.screens.collection.PersonalCollectionLocation?,
     revalidate: suspend (String) -> com.nuvio.tv.domain.repository.ConfirmedDetailList?,
-    onOpenTitle: (String, String, String?) -> Unit) {
+    onOpenTitle: (String, String, String?) -> Unit,
+    firstChipFocusRequester: FocusRequester? = null) {
     if (lists.isEmpty() && personal.isEmpty()) return
     val open = com.nuvio.tv.ui.screens.collection.LocalPersonalCollectionOpen.current
     val scope = rememberCoroutineScope()
@@ -4121,16 +4186,24 @@ private fun ConfirmedListBadges(lists: List<com.nuvio.tv.domain.repository.Confi
         androidx.compose.foundation.layout.FlowRow(
             modifier = Modifier.fillMaxWidth().padding(start = detailStartInset, end = NuvioTheme.spacing.xxxl, top = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            personal.forEach { badge ->
-                DetailListChip(badge.label, Color(0xFFD4AF37)) {
+            personal.forEachIndexed { index, badge ->
+                DetailListChip(
+                    label = badge.label,
+                    accent = Color(0xFFD4AF37),
+                    focusRequester = if (index == 0) firstChipFocusRequester else null
+                ) {
                     if (!pending && open != null) {
                         pending = true
                         scope.launch { try { resolve(badge)?.let(open) } finally { pending = false } }
                     }
                 }
             }
-            lists.forEach { list ->
-                DetailListChip(list.title, Color(0xFF8EE5A4)) {
+            lists.forEachIndexed { index, list ->
+                DetailListChip(
+                    label = list.title,
+                    accent = Color(0xFF8EE5A4),
+                    focusRequester = if (personal.isEmpty() && index == 0) firstChipFocusRequester else null
+                ) {
                     if (!pending) {
                         pending = true
                         scope.launch {
@@ -4173,10 +4246,19 @@ private fun ConfirmedListBadges(lists: List<com.nuvio.tv.domain.repository.Confi
 }
 
 @Composable
-private fun DetailListChip(label: String, accent: Color, onClick: () -> Unit) {
+private fun DetailListChip(
+    label: String,
+    accent: Color,
+    focusRequester: FocusRequester? = null,
+    onClick: () -> Unit
+) {
     val shape = RoundedCornerShape(50)
     val v2 = com.nuvio.tv.ui.v2.appearance.LocalV2Appearance.current != null
-    Card(onClick = onClick, modifier = Modifier.height(36.dp),
+    Card(
+        onClick = onClick,
+        modifier = Modifier
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .height(36.dp),
         shape = CardDefaults.shape(shape),
         colors = CardDefaults.colors(containerColor = if (v2) Color.White.copy(alpha = .09f) else NuvioTheme.colors.BackgroundCard,
             focusedContainerColor = NuvioTheme.colors.BackgroundCard),

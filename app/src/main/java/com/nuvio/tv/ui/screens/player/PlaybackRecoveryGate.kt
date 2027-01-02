@@ -8,13 +8,17 @@ internal class PlaybackRecoveryGate {
     var generation: Long = 0; private set
     private var url: String? = null
     private var headers: Map<String, String> = emptyMap()
+    var lastStallRecoveryMs: Long? = null
     private var audioAttempts = 0
     private val openedAudioGroups = mutableSetOf<AudioPassthroughPolicy.Group>()
     private var lastAudioSinkErrorAtMs = Long.MIN_VALUE
     fun begin(url: String, headers: Map<String, String>): Boolean {
         val changed = this.url != url || this.headers != headers
         generation++
-        if (changed) resetPlaybackAudioState()
+        if (changed) {
+            lastStallRecoveryMs = null
+            resetPlaybackAudioState()
+        }
         this.url = url
         this.headers = headers.toMap()
         return changed
@@ -22,6 +26,7 @@ internal class PlaybackRecoveryGate {
     fun cancel(resetIdentity: Boolean = false) {
         generation++
         if (resetIdentity) {
+            lastStallRecoveryMs = null
             url = null
             headers = emptyMap()
             resetPlaybackAudioState()

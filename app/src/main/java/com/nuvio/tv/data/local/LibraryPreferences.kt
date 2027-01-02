@@ -52,9 +52,16 @@ class LibraryPreferences @Inject constructor(
     }
 
     val libraryItems: Flow<List<SavedLibraryItem>> =
-        profileManager.activeProfileId.flatMapLatest { profileId ->
-            factory.get(profileId, FEATURE).data.map { preferences ->
-                preferences.toLibrarySyncState().items
+        kotlinx.coroutines.flow.combine(
+            profileManager.activeProfileId,
+            com.nuvio.tv.core.tracking.TrackingScrobbleCoordinator.guestModeFlow
+        ) { profileId, guestMode -> profileId to guestMode }.flatMapLatest { (profileId, guestMode) ->
+            if (guestMode) {
+                kotlinx.coroutines.flow.flowOf(emptyList())
+            } else {
+                factory.get(profileId, FEATURE).data.map { preferences ->
+                    preferences.toLibrarySyncState().items
+                }
             }
         }
 
@@ -113,6 +120,7 @@ class LibraryPreferences @Inject constructor(
         item: SavedLibraryItem,
         profileId: Int = profileManager.activeProfileId.value
     ) {
+        if (com.nuvio.tv.core.tracking.TrackingScrobbleCoordinator.isGuestModeGlobal()) return
         store(profileId).edit { preferences ->
             val updated = LibrarySyncReducer.upsertLocal(
                 state = preferences.toLibrarySyncState(),
@@ -128,6 +136,7 @@ class LibraryPreferences @Inject constructor(
         itemType: String,
         profileId: Int = profileManager.activeProfileId.value
     ) {
+        if (com.nuvio.tv.core.tracking.TrackingScrobbleCoordinator.isGuestModeGlobal()) return
         store(profileId).edit { preferences ->
             val updated = LibrarySyncReducer.deleteLocal(
                 state = preferences.toLibrarySyncState(),

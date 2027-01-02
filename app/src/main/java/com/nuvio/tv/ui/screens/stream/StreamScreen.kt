@@ -603,6 +603,7 @@ fun StreamScreen(
                     resumeText = resumeText,
                     dubbedManual = !uiState.isLoading && viewModel.languageChoice == PlaybackLanguageChoice.DUBBED,
                     subtitleManual = !uiState.isLoading && viewModel.languageChoice == PlaybackLanguageChoice.SUBTITLED,
+                    onSwitchLanguage = viewModel::switchLanguageAndRetry,
                     error = uiState.error,
                     streams = uiState.filteredStreams,
                     partyFingerprint = viewModel.partyFingerprint,
@@ -915,6 +916,7 @@ private fun RightStreamSection(
     resumeText: String?,
     dubbedManual: Boolean,
     subtitleManual: Boolean,
+    onSwitchLanguage: ((PlaybackLanguageChoice) -> Unit)? = null,
     error: String?,
     streams: List<Stream>,
     partyFingerprint: com.nuvio.tv.core.party.PartyFingerprint? = null,
@@ -1036,12 +1038,33 @@ private fun RightStreamSection(
             StreamResumePill(text = text, modifier = Modifier.padding(bottom = NuvioTheme.spacing.sm))
         }
         if (dubbedManual || subtitleManual) {
-            Text(
-                text = stringResource(if (subtitleManual) R.string.dp401_sub else R.string.playback_language_dubbed_fallback),
-                style = MaterialTheme.typography.bodySmall,
-                color = NuvioTheme.colors.TextSecondary,
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.padding(bottom = NuvioTheme.spacing.sm)
-            )
+            ) {
+                Text(
+                    text = stringResource(if (subtitleManual) R.string.dp401_sub else R.string.playback_language_dubbed_fallback),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = NuvioTheme.colors.TextSecondary,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                onSwitchLanguage?.let { switchLang ->
+                    val target = if (dubbedManual) PlaybackLanguageChoice.SUBTITLED else PlaybackLanguageChoice.DUBBED
+                    val label = if (dubbedManual) "Tentar Legendado" else "Tentar Dublado"
+                    androidx.tv.material3.Button(
+                        onClick = { switchLang(target) },
+                        colors = androidx.tv.material3.ButtonDefaults.colors(
+                            containerColor = NuvioTheme.colors.BackgroundCard,
+                            contentColor = NuvioTheme.colors.TextPrimary,
+                            focusedContainerColor = NuvioTheme.colors.FocusBackground,
+                            focusedContentColor = NuvioTheme.colors.Primary
+                        )
+                    ) {
+                        Text(label, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
         }
         val chipRowHeight = NuvioTheme.spacing.huge
 

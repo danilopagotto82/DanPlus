@@ -87,7 +87,7 @@ class SeasonalIntroPolicyTest {
         assertEquals(R.drawable.danplus_intro_logo, SignatureEditions.introDrawable(null))
         assertEquals(R.drawable.danplus_intro_logo, SignatureEditions.introDrawable("unknown"))
         assertEquals("christmas", SeasonalIntroPolicy.theme(
-            LocalDate.of(2026, 12, 15), ScoutCelebrationMode.AUTOMATIC, false))
+            LocalDate.of(2026, 12, 25), ScoutCelebrationMode.AUTOMATIC, false))
     }
 
     @Test fun neutralAndUnknownDatesHaveNoEffect() {

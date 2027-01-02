@@ -123,6 +123,13 @@ fun ExperienceModeSelectionScreen(
                     onClick = { choose(ExperienceMode.ADVANCED) },
                     modifier = Modifier.weight(1f)
                 )
+                ExperienceModeCard(
+                    title = "Modo Kids",
+                    subtitle = "Home simplificada, sem menus técnicos e foco em conteúdo dublado para crianças.",
+                    icon = Icons.Default.VideoSettings,
+                    onClick = { choose(ExperienceMode.KIDS) },
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
     }

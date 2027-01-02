@@ -55,10 +55,20 @@ class CatalogRepositoryImpl @Inject constructor(
         // skip-network-on-hit. Keyed on the fully-resolved catalogue URL.
         private const val CATALOG_CACHE_TTL_MS = 90_000L
         private const val CATALOG_CACHE_MAX_ENTRIES = 64
+        private const val SMALL_CATALOG_CACHE_MAX_ENTRIES = 32
 
         // Searches get their own LRU: every typed word asks every search catalog, which would
         // otherwise push the Home rows out of the one above.
         private const val SEARCH_CACHE_MAX_ENTRIES = 48
+        private const val SMALL_SEARCH_CACHE_MAX_ENTRIES = 24
+
+        internal fun catalogCacheCapacityFor(
+            is64Bit: Boolean = com.nuvio.tv.core.player.BufferSizing.is64BitPlaybackProcess
+        ): Pair<Int, Int> = if (is64Bit) {
+            CATALOG_CACHE_MAX_ENTRIES to SEARCH_CACHE_MAX_ENTRIES
+        } else {
+            SMALL_CATALOG_CACHE_MAX_ENTRIES to SMALL_SEARCH_CACHE_MAX_ENTRIES
+        }
 
         // Disk first-paint cache. DIFFERENT purpose to the in-memory cache: it is a
         // stale-while-revalidate FIRST PAINT, not a freshness gate. On a disk hit we
@@ -74,8 +84,9 @@ class CatalogRepositoryImpl @Inject constructor(
 
         // access-ordered LinkedHashMap wrapped for LRU eviction; synchronized
         // because catalogue fetches run concurrently across rows.
-        private val catalogCache: MutableMap<String, CacheEntry> = lruCache(CATALOG_CACHE_MAX_ENTRIES)
-        private val searchCache: MutableMap<String, CacheEntry> = lruCache(SEARCH_CACHE_MAX_ENTRIES)
+        private val cacheCapacities = catalogCacheCapacityFor()
+        private val catalogCache: MutableMap<String, CacheEntry> = lruCache(cacheCapacities.first)
+        private val searchCache: MutableMap<String, CacheEntry> = lruCache(cacheCapacities.second)
 
         private fun lruCache(maxEntries: Int): MutableMap<String, CacheEntry> =
             Collections.synchronizedMap(

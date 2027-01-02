@@ -12,12 +12,18 @@ import kotlin.math.pow
  * With [stereoDownmixBoostDb] (mpv plays surround out as stereo), the downmix to stereo is done
  * here with the same levels as [mpvSwresampleOptions], so the limiter comes after it.
  */
-internal fun mpvSoundFilterChain(gainDb: Int, nightMode: NightModeLevel, stereoDownmixBoostDb: Int? = null): String {
+internal fun mpvSoundFilterChain(
+    gainDb: Int,
+    nightMode: NightModeLevel,
+    stereoDownmixBoostDb: Int? = null,
+    nightModeLfeReduction: Boolean = false
+): String {
     val preset = PcmDynamics.presetFor(nightMode)
     if (gainDb <= 0 && preset == null && stereoDownmixBoostDb == null) return ""
     val filters = buildList {
         if (gainDb > 0) add("volume=volume=${gainDb}dB:precision=float")
         if (preset != null) {
+            if (nightModeLfeReduction) add("highpass=f=80")
             add(
                 "acompressor=threshold=${linear(preset.thresholdDb)}:ratio=${number(preset.ratio)}" +
                     ":attack=10:release=350:knee=2:makeup=${linear(preset.makeupDb)}" +
